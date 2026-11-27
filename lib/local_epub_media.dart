@@ -141,9 +141,45 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
     return completer.future;
   }
 
+  /// Reads up to four cold images from a linked [LocalDocumentInput] using the
+  /// persistent worker (avoiding per-batch Isolate spawn and central-directory
+  /// re-scans via disk/RAM-cached ZIP entry offsets).
+  Future<Map<String, LocalBookImageResult>> readImagesFromInput(
+    String directory,
+    List<String> names,
+    LocalDocumentInput original,
+  ) async {
+    if (names.isEmpty) return {};
+    final port = await _ensureStarted();
+    final id = ++_nextRequestId;
+    final completer = Completer<Map<String, LocalBookImageResult>>();
+    _inflight[id] = completer;
+    port.send(<String, Object?>{
+      'op': 'read_input',
+      'id': id,
+      'directory': directory,
+      'names': names,
+      'original': original,
+    });
+    return completer.future;
+  }
+
   /// Reads a single cold image for [directory] via the persistent worker.
   Future<Uint8List> readImage(String directory, String name) async {
     final batch = await readImages(directory, [name]);
+    final result = batch[name];
+    if (result?.bytes case final bytes?) return bytes;
+    throw FormatException(result?.error ?? '原书插图无法读取');
+  }
+
+  /// Reads a single cold image from a linked [LocalDocumentInput] via the
+  /// persistent worker.
+  Future<Uint8List> readImageFromInput(
+    String directory,
+    String name,
+    LocalDocumentInput original,
+  ) async {
+    final batch = await readImagesFromInput(directory, [name], original);
     final result = batch[name];
     if (result?.bytes case final bytes?) return bytes;
     throw FormatException(result?.error ?? '原书插图无法读取');
@@ -165,6 +201,28 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
       'id': id,
       'directory': directory,
       'names': names,
+    });
+    return completer.future;
+  }
+
+  /// Probes width/height for a linked [LocalDocumentInput] using the persistent
+  /// worker and cached ZIP offsets + `media_sizes.json`.
+  Future<Map<String, ({int width, int height})>> probeImageSizesFromInput(
+    String directory,
+    List<String> names,
+    LocalDocumentInput original,
+  ) async {
+    if (names.isEmpty) return {};
+    final port = await _ensureStarted();
+    final id = ++_nextRequestId;
+    final completer = Completer<Map<String, ({int width, int height})>>();
+    _sizeInflight[id] = completer;
+    port.send(<String, Object?>{
+      'op': 'probe_sizes_input',
+      'id': id,
+      'directory': directory,
+      'names': names,
+      'original': original,
     });
     return completer.future;
   }
@@ -210,10 +268,12 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
     mainPort.send(inbox.sendPort);
 
     final sessions = <String, _WorkerBookSession>{};
+    final linkedCaches = <String, _LinkedBookIndexCache>{};
     Timer? idleTimer;
 
     void closeSession(String directory) {
       sessions.remove(directory)?.close();
+      linkedCaches.remove(directory);
     }
 
     void touchSession(String directory, _WorkerBookSession session) {
@@ -254,7 +314,61 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
           session.close();
         }
         sessions.clear();
+        linkedCaches.clear();
         idleTimer?.cancel();
+        return;
+      }
+      if (op == 'read_input') {
+        final id = message['id'] as int;
+        final directory = message['directory'] as String;
+        final names = (message['names'] as List).cast<String>();
+        final original = message['original'] as LocalDocumentInput;
+        try {
+          final results = _readLocalEpubImagesFromInputCached(
+            directory: directory,
+            names: names,
+            original: original,
+            cache: linkedCaches,
+          );
+          final items = <String, Object>{
+            for (final entry in results.entries)
+              entry.key: entry.value.bytes != null
+                  ? TransferableTypedData.fromList([entry.value.bytes!])
+                  : (entry.value.error ?? '原书插图无法读取'),
+          };
+          mainPort.send(<String, Object?>{'id': id, 'items': items});
+        } on FormatException catch (error) {
+          linkedCaches.remove(directory);
+          mainPort.send(<String, Object?>{'id': id, 'fatal': error.message});
+        } catch (_) {
+          linkedCaches.remove(directory);
+          mainPort.send(<String, Object?>{
+            'id': id,
+            'fatal': '原书插图无法读取，请重新导入完整原书',
+          });
+        }
+        return;
+      }
+      if (op == 'probe_sizes_input') {
+        final id = message['id'] as int;
+        final directory = message['directory'] as String;
+        final names = (message['names'] as List).cast<String>();
+        final original = message['original'] as LocalDocumentInput;
+        final probed = _probeLocalEpubImageSizesFromInputCached(
+          directory: directory,
+          names: names,
+          original: original,
+          cache: linkedCaches,
+        );
+        final sizes = <String, List<int>>{
+          for (final entry in probed.entries)
+            entry.key: [entry.value.width, entry.value.height],
+        };
+        mainPort.send(<String, Object?>{
+          'id': id,
+          'kind': 'sizes',
+          'sizes': sizes,
+        });
         return;
       }
       if (op == 'probe_sizes') {
@@ -395,7 +509,25 @@ class _WorkerBookSession {
     if (!recover) {
       raf = originalFile.openSync(mode: FileMode.read);
       try {
-        zipIndex = indexLocalBookArchiveEntries(raf);
+        zipIndex = _readCachedZipIndex(
+          directory,
+          indexModifiedMs: indexStat.modified.millisecondsSinceEpoch,
+          originalLength: originalStat.size,
+          originalModifiedMs: originalStat.modified.millisecondsSinceEpoch,
+        );
+        if (zipIndex == null) {
+          final full = indexLocalBookArchiveEntries(raf);
+          zipIndex = {
+            for (final path in mediaEntries.values.toSet()) path: ?full[path],
+          };
+          _writeCachedZipIndex(
+            directory,
+            indexModifiedMs: indexStat.modified.millisecondsSinceEpoch,
+            originalLength: originalStat.size,
+            originalModifiedMs: originalStat.modified.millisecondsSinceEpoch,
+            entries: zipIndex,
+          );
+        }
       } catch (_) {
         raf.closeSync();
         rethrow;
@@ -570,43 +702,91 @@ Uint8List readLocalEpubImageFromInput(
 /// encoded bytes leave the worker before the input mapping/lease is released.
 Map<String, LocalBookImageResult> readLocalEpubImagesFromInput(
   ({String directory, List<String> names, LocalDocumentInput original}) request,
-) {
-  if (request.names.isEmpty) return {};
-  if (request.names.length > 4) {
+) => _readLocalEpubImagesFromInputCached(
+  directory: request.directory,
+  names: request.names,
+  original: request.original,
+);
+
+Map<String, LocalBookImageResult> _readLocalEpubImagesFromInputCached({
+  required String directory,
+  required List<String> names,
+  required LocalDocumentInput original,
+  Map<String, _LinkedBookIndexCache>? cache,
+}) {
+  if (names.isEmpty) return {};
+  if (names.length > 4) {
     throw const FormatException('本地插图批次过大');
   }
-  final index = File('${request.directory}/media.json');
-  if (index.lengthSync() > 4 * 1024 * 1024) {
-    throw const FormatException('本地插图索引过大');
-  }
-  final value = jsonDecode(index.readAsStringSync());
-  if (value is! Map || value['version'] != 1 || value['entries'] is! Map) {
+  final indexFile = File('$directory/media.json');
+  final indexStat = indexFile.statSync();
+  if (indexStat.type == FileSystemEntityType.notFound ||
+      indexStat.size > 4 * 1024 * 1024) {
     throw const FormatException('本地插图索引无效');
   }
-  final entries = value['entries'] as Map;
+  final indexModifiedMs = indexStat.modified.millisecondsSinceEpoch;
+  final cachedBook = _loadLinkedBookMeta(
+    directory: directory,
+    indexFile: indexFile,
+    indexModifiedMs: indexModifiedMs,
+    cache: cache,
+  );
+  final entries = cachedBook.mediaEntries;
   final results = <String, LocalBookImageResult>{};
   final paths = <String, String>{};
-  for (final name in request.names) {
+  for (final name in names) {
     final path = entries[name];
-    if (path is String) {
+    if (path != null) {
       paths[name] = path;
     } else {
       results[name] = const LocalBookImageResult.failure('原书中没有这张插图');
     }
   }
   if (paths.isEmpty) return results;
-  final buffer = request.original.open();
+  final buffer = original.open();
   try {
-    final recover = value['recoverDamagedEpub'] == true;
+    final recover = cachedBook.recoverDamagedEpub;
     final fallbackPaths = <String, String>{};
     if (!recover) {
-      final zipIndex = indexLocalBookArchiveFromStream(buffer.stream);
+      final streamLength = buffer.stream.totalLength;
+      var fromCache = false;
+      var zipIndex = cachedBook.zipIndexFor(streamLength);
+      if (zipIndex != null) {
+        fromCache = true;
+      } else {
+        zipIndex = _readCachedZipIndex(
+          directory,
+          indexModifiedMs: indexModifiedMs,
+          originalLength: streamLength,
+        );
+        if (zipIndex != null) {
+          fromCache = true;
+          cachedBook.rememberZipIndex(streamLength, zipIndex);
+        } else {
+          final full = indexLocalBookArchiveFromStream(buffer.stream);
+          zipIndex = {
+            for (final p in entries.values.toSet()) p: ?full[p],
+          };
+          cachedBook.rememberZipIndex(streamLength, zipIndex);
+          _writeCachedZipIndex(
+            directory,
+            indexModifiedMs: indexModifiedMs,
+            originalLength: streamLength,
+            entries: zipIndex,
+          );
+        }
+      }
+      var rescanNeeded = false;
       for (final entry in paths.entries) {
         final name = entry.key, path = entry.value;
         final zipEntry = zipIndex[path];
         if (zipEntry == null ||
             zipEntry.isDirectory ||
             zipEntry.uncompressedSize > maxLocalEpubImageBytes) {
+          if (fromCache && zipEntry == null) {
+            rescanNeeded = true;
+            break;
+          }
           results[name] = LocalBookImageResult.failure(
             '原书插图无效或超过 ${maxLocalEpubImageBytes ~/ (1024 * 1024)} MiB',
           );
@@ -622,10 +802,60 @@ Map<String, LocalBookImageResult> readLocalEpubImagesFromInput(
           results[name] = LocalBookImageResult.success(bytes);
         } on UnsupportedError {
           fallbackPaths[name] = path;
+        } on LocalBookArchiveCorruption {
+          if (fromCache) {
+            rescanNeeded = true;
+            break;
+          }
+          results[name] = const LocalBookImageResult.failure(
+            '原书插图无法读取，请重新导入完整原书',
+          );
         } on FormatException {
           results[name] = const LocalBookImageResult.failure(
             '原书插图无法读取，请重新导入完整原书',
           );
+        }
+      }
+      if (rescanNeeded) {
+        _deleteCachedZipIndex(directory);
+        final full = indexLocalBookArchiveFromStream(buffer.stream);
+        zipIndex = {
+          for (final p in entries.values.toSet()) p: ?full[p],
+        };
+        cachedBook.rememberZipIndex(streamLength, zipIndex);
+        _writeCachedZipIndex(
+          directory,
+          indexModifiedMs: indexModifiedMs,
+          originalLength: streamLength,
+          entries: zipIndex,
+        );
+        fallbackPaths.clear();
+        for (final entry in paths.entries) {
+          final name = entry.key, path = entry.value;
+          final zipEntry = zipIndex[path];
+          if (zipEntry == null ||
+              zipEntry.isDirectory ||
+              zipEntry.uncompressedSize > maxLocalEpubImageBytes) {
+            results[name] = LocalBookImageResult.failure(
+              '原书插图无效或超过 ${maxLocalEpubImageBytes ~/ (1024 * 1024)} MiB',
+            );
+            continue;
+          }
+          try {
+            final bytes = readIndexedLocalBookEntryFromStream(
+              buffer.stream,
+              zipEntry,
+              verifyCrc: false,
+              maxEntryBytes: maxLocalEpubImageBytes,
+            );
+            results[name] = LocalBookImageResult.success(bytes);
+          } on UnsupportedError {
+            fallbackPaths[name] = path;
+          } on FormatException {
+            results[name] = const LocalBookImageResult.failure(
+              '原书插图无法读取，请重新导入完整原书',
+            );
+          }
         }
       }
     } else {
@@ -706,19 +936,30 @@ Map<String, LocalBookImageResult> readLocalEpubImagesFromInput(
 /// disk caching in `media_sizes.json`.
 Map<String, ({int width, int height})> probeLocalEpubImageSizesFromInput(
   ({String directory, List<String> names, LocalDocumentInput original}) request,
-) {
-  if (request.names.isEmpty) return {};
-  final indexFile = File('${request.directory}/media.json');
+) => _probeLocalEpubImageSizesFromInputCached(
+  directory: request.directory,
+  names: request.names,
+  original: request.original,
+);
+
+Map<String, ({int width, int height})> _probeLocalEpubImageSizesFromInputCached({
+  required String directory,
+  required List<String> names,
+  required LocalDocumentInput original,
+  Map<String, _LinkedBookIndexCache>? cache,
+}) {
+  if (names.isEmpty) return {};
+  final indexFile = File('$directory/media.json');
   final indexStat = indexFile.statSync();
   if (indexStat.type == FileSystemEntityType.notFound ||
       indexStat.size > 4 * 1024 * 1024) {
     return {};
   }
   final indexModifiedMs = indexStat.modified.millisecondsSinceEpoch;
-  final cached = _readCachedMediaSizes(request.directory, indexModifiedMs);
+  final cached = _readCachedMediaSizes(directory, indexModifiedMs);
   final result = <String, ({int width, int height})>{};
   final missing = <String>[];
-  for (final name in request.names) {
+  for (final name in names) {
     final hit = cached[name];
     if (hit != null) {
       result[name] = (width: hit[0], height: hit[1]);
@@ -728,25 +969,47 @@ Map<String, ({int width, int height})> probeLocalEpubImageSizesFromInput(
   }
   if (missing.isEmpty) return result;
 
-  final value = jsonDecode(indexFile.readAsStringSync());
-  if (value is! Map ||
-      value['version'] != 1 ||
-      value['entries'] is! Map ||
-      value['recoverDamagedEpub'] == true) {
-    return result;
-  }
-  final entries = value['entries'] as Map;
+  final cachedBook = _loadLinkedBookMeta(
+    directory: directory,
+    indexFile: indexFile,
+    indexModifiedMs: indexModifiedMs,
+    cache: cache,
+  );
+  if (cachedBook.recoverDamagedEpub) return result;
+  final entries = cachedBook.mediaEntries;
   final paths = <String, String>{};
   for (final name in missing) {
     final path = entries[name];
-    if (path is String) paths[name] = path;
+    if (path != null) paths[name] = path;
   }
   if (paths.isEmpty) return result;
 
-  final buffer = request.original.open();
+  final buffer = original.open();
   var dirty = false;
   try {
-    final zipIndex = indexLocalBookArchiveFromStream(buffer.stream);
+    final streamLength = buffer.stream.totalLength;
+    var zipIndex =
+        cachedBook.zipIndexFor(streamLength) ??
+        _readCachedZipIndex(
+          directory,
+          indexModifiedMs: indexModifiedMs,
+          originalLength: streamLength,
+        );
+    if (zipIndex != null) {
+      cachedBook.rememberZipIndex(streamLength, zipIndex);
+    } else {
+      final full = indexLocalBookArchiveFromStream(buffer.stream);
+      zipIndex = {
+        for (final p in entries.values.toSet()) p: ?full[p],
+      };
+      cachedBook.rememberZipIndex(streamLength, zipIndex);
+      _writeCachedZipIndex(
+        directory,
+        indexModifiedMs: indexModifiedMs,
+        originalLength: streamLength,
+        entries: zipIndex,
+      );
+    }
     for (final entry in paths.entries) {
       final zipEntry = zipIndex[entry.value];
       if (zipEntry == null) continue;
@@ -771,9 +1034,177 @@ Map<String, ({int width, int height})> probeLocalEpubImageSizesFromInput(
     buffer.close();
   }
   if (dirty) {
-    _writeCachedMediaSizes(request.directory, indexModifiedMs, cached);
+    _writeCachedMediaSizes(directory, indexModifiedMs, cached);
   }
   return result;
+}
+
+class _LinkedBookIndexCache {
+  _LinkedBookIndexCache({
+    required this.indexModifiedMs,
+    required this.recoverDamagedEpub,
+    required this.mediaEntries,
+  });
+
+  final int indexModifiedMs;
+  final bool recoverDamagedEpub;
+  final Map<String, String> mediaEntries;
+  int? _streamLength;
+  Map<String, LocalBookZipEntryIndex>? _zipIndex;
+
+  Map<String, LocalBookZipEntryIndex>? zipIndexFor(int streamLength) =>
+      _streamLength == streamLength ? _zipIndex : null;
+
+  void rememberZipIndex(
+    int streamLength,
+    Map<String, LocalBookZipEntryIndex> index,
+  ) {
+    _streamLength = streamLength;
+    _zipIndex = index;
+  }
+}
+
+_LinkedBookIndexCache _loadLinkedBookMeta({
+  required String directory,
+  required File indexFile,
+  required int indexModifiedMs,
+  Map<String, _LinkedBookIndexCache>? cache,
+}) {
+  final existing = cache?[directory];
+  if (existing != null && existing.indexModifiedMs == indexModifiedMs) {
+    cache!.remove(directory);
+    cache[directory] = existing;
+    return existing;
+  }
+  final decoded = jsonDecode(indexFile.readAsStringSync());
+  if (decoded is! Map ||
+      decoded['version'] != 1 ||
+      decoded['entries'] is! Map) {
+    throw const FormatException('本地插图索引无效');
+  }
+  final rawEntries = decoded['entries'] as Map;
+  final mediaEntries = <String, String>{};
+  for (final entry in rawEntries.entries) {
+    if (entry.key is String && entry.value is String) {
+      mediaEntries[entry.key as String] = entry.value as String;
+    }
+  }
+  final next = _LinkedBookIndexCache(
+    indexModifiedMs: indexModifiedMs,
+    recoverDamagedEpub: decoded['recoverDamagedEpub'] == true,
+    mediaEntries: mediaEntries,
+  );
+  if (cache != null) {
+    cache.remove(directory);
+    cache[directory] = next;
+    while (cache.length > 4) {
+      cache.remove(cache.keys.first);
+    }
+  }
+  return next;
+}
+
+Map<String, LocalBookZipEntryIndex>? _readCachedZipIndex(
+  String directory, {
+  required int indexModifiedMs,
+  required int originalLength,
+  int? originalModifiedMs,
+}) {
+  try {
+    final file = File('$directory/media_zip_index.json');
+    if (!file.existsSync() || file.lengthSync() > 8 * 1024 * 1024) return null;
+    final decoded = jsonDecode(file.readAsStringSync());
+    if (decoded is! Map ||
+        decoded['v'] != 1 ||
+        decoded['im'] != indexModifiedMs ||
+        decoded['ol'] != originalLength ||
+        (originalModifiedMs != null && decoded['om'] != originalModifiedMs) ||
+        decoded['e'] is! Map) {
+      return null;
+    }
+    final result = <String, LocalBookZipEntryIndex>{};
+    for (final entry in (decoded['e'] as Map).entries) {
+      final path = entry.key;
+      final raw = entry.value;
+      if (path is! String || raw is! List || raw.length < 6) continue;
+      final offset = raw[0];
+      final comp = raw[1];
+      final uncomp = raw[2];
+      final method = raw[3];
+      final crc = raw[4];
+      final flags = raw[5];
+      if (offset is! int ||
+          comp is! int ||
+          uncomp is! int ||
+          method is! int ||
+          crc is! int ||
+          flags is! int ||
+          offset < 0 ||
+          comp < 0 ||
+          uncomp < 0) {
+        continue;
+      }
+      result[path] = LocalBookZipEntryIndex(
+        filename: path,
+        localHeaderOffset: offset,
+        compressedSize: comp,
+        uncompressedSize: uncomp,
+        compressionMethod: method,
+        crc32: crc,
+        generalPurposeBitFlag: flags,
+        isSymbolicLink: false,
+      );
+    }
+    return result.isEmpty ? null : result;
+  } catch (_) {
+    return null;
+  }
+}
+
+void _writeCachedZipIndex(
+  String directory, {
+  required int indexModifiedMs,
+  required int originalLength,
+  int? originalModifiedMs,
+  required Map<String, LocalBookZipEntryIndex> entries,
+}) {
+  if (entries.isEmpty) return;
+  try {
+    final encoded = <String, List<int>>{
+      for (final e in entries.entries)
+        if (!e.value.isDirectory && !e.value.isSymbolicLink)
+          e.key: [
+            e.value.localHeaderOffset,
+            e.value.compressedSize,
+            e.value.uncompressedSize,
+            e.value.compressionMethod,
+            e.value.crc32,
+            e.value.generalPurposeBitFlag,
+          ],
+    };
+    if (encoded.isEmpty) return;
+    final tmp = File('$directory/media_zip_index.json.tmp');
+    final target = File('$directory/media_zip_index.json');
+    tmp.writeAsStringSync(
+      jsonEncode(<String, Object?>{
+        'v': 1,
+        'im': indexModifiedMs,
+        'ol': originalLength,
+        'om': ?originalModifiedMs,
+        'e': encoded,
+      }),
+    );
+    tmp.renameSync(target.path);
+  } catch (_) {
+    // Disk cache write failures are non-fatal.
+  }
+}
+
+void _deleteCachedZipIndex(String directory) {
+  try {
+    final file = File('$directory/media_zip_index.json');
+    if (file.existsSync()) file.deleteSync();
+  } catch (_) {}
 }
 
 Map<String, List<int>> _readCachedMediaSizes(

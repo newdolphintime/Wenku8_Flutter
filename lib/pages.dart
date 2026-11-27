@@ -10163,6 +10163,31 @@ class _ReaderPageState extends State<ReaderPage>
   ) {
     final prefs = _readerPreferences, paragraphs = content.paragraphs;
     final index = content.readingOrder?[row] ?? row;
+    final totalRows = content.readingOrder?.length ?? paragraphs.length;
+    if (content.illustrations.isNotEmpty) {
+      final upcoming = <String>[];
+      final unmeasured = <String>[];
+      final endRow = math.min(totalRows, row + 8);
+      final cache = ReaderIllustrationCache.shared;
+      for (var look = row + 1; look < endRow; look++) {
+        final targetIndex = content.readingOrder?[look] ?? look;
+        final url = readerIllustrationUrl(paragraphs[targetIndex]);
+        if (url == null || !url.startsWith('wenku-local:')) continue;
+        if (upcoming.length < 3 && cache.peek(url) == null) {
+          upcoming.add(url);
+        } else if (cache.sizeOf(url) == null) {
+          unmeasured.add(url);
+        }
+      }
+      if (unmeasured.isNotEmpty) {
+        unawaited(
+          cache.measureLocalImages(unmeasured, current: () => mounted),
+        );
+      }
+      if (upcoming.isNotEmpty) {
+        cache.prefetchLocal(upcoming);
+      }
+    }
     final registry = _scrollStream.registryFor(chapter)!;
     final cacheKey = (chapter, index, content, registry);
     if (_paragraphWidgets.remove(cacheKey) case final cached?) {

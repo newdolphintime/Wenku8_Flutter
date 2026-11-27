@@ -11,6 +11,7 @@ import 'app_interactions.dart';
 import 'local_platform.dart';
 import 'legacy_transport.dart';
 import 'local_book_media.dart';
+import 'local_epub_media.dart' show maxLocalEpubImageBytes;
 import 'local_image_layout.dart';
 import 'reader_book_layout.dart';
 import 'gallery_save_button.dart';
@@ -401,6 +402,34 @@ class ReaderIllustrationCache {
     return request;
   }
 
+  /// Warms upcoming local EPUB images into the 128 MiB encoded cache during
+  /// scrolling without evicting already-resident visible images.
+  void prefetchLocal(Iterable<String> urls, {int maxCount = 3}) {
+    final cold = <String>[];
+    for (final url in urls) {
+      if (!url.startsWith('wenku-local:')) continue;
+      if (peek(url) != null || _pendingFor(url) != null) continue;
+      if (!cold.contains(url)) cold.add(url);
+      if (cold.length >= maxCount) break;
+    }
+    if (cold.isEmpty) return;
+    final reads = LocalBookMedia.loadBatch(cold);
+    for (final url in cold) {
+      final read = _requestFor(url, input: reads[url], retain: false);
+      unawaited(
+        read.future
+            .then((bytes) async {
+              if (!_current(url, read.source)) return;
+              _rememberBytes(url, bytes, read.source, allowEviction: false);
+              if (sizeOf(url) == null) {
+                await _rememberSize(url, bytes, read.source);
+              }
+            })
+            .catchError((Object _) {}),
+      );
+    }
+  }
+
   Future<Uint8List> _receive(String url, Future<Uint8List>? input) async {
     try {
       final bytes = input != null
@@ -408,7 +437,10 @@ class ReaderIllustrationCache {
           : url.startsWith('wenku-local:')
           ? await LocalBookMedia.load(url)
           : await offlineReader?.call(url) ?? await _request(url);
-      if (bytes.isEmpty || bytes.length > 8 * 1024 * 1024) {
+      final limit = url.startsWith('wenku-local:')
+          ? maxLocalEpubImageBytes
+          : 8 * 1024 * 1024;
+      if (bytes.isEmpty || bytes.length > limit) {
         throw const FormatException('插图大小无效');
       }
       return bytes;

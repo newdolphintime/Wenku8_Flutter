@@ -2284,33 +2284,33 @@ class LocalBookStore extends ChangeNotifier
     LocalBookMedia.externalImage = (id, name) => _directOriginal(id)
         ? _withOriginalInput(
             id,
-            (input) => compute(readLocalEpubImageFromInput, (
-              directory: '${directory.path}/$id',
-              name: name,
-              original: input,
-            )),
+            (input) => LocalEpubMediaWorker.shared.readImageFromInput(
+              '${directory.path}/$id',
+              name,
+              input,
+            ),
           )
         : null;
     LocalBookMedia.externalImages = (id, names) => _directOriginal(id)
         ? _withOriginalInput(
             id,
-            (input) => compute(readLocalEpubImagesFromInput, (
-              directory: '${directory.path}/$id',
-              names: names,
-              original: input,
-            ), debugLabel: 'local-epub-image-batch'),
+            (input) => LocalEpubMediaWorker.shared.readImagesFromInput(
+              '${directory.path}/$id',
+              names,
+              input,
+            ),
           )
         : null;
     LocalBookMedia.externalImageSizes = (id, names) => _directOriginal(id)
         ? _withOriginalInput(
-          id,
-      (input) => compute(probeLocalEpubImageSizesFromInput, (
-          directory: '${directory.path}/$id',
-        names: names,
-        original: input,
-      ), debugLabel: 'local-epub-image-sizes'),
-      )
-      : null;
+            id,
+            (input) => LocalEpubMediaWorker.shared.probeImageSizesFromInput(
+              '${directory.path}/$id',
+              names,
+              input,
+            ),
+          )
+        : null;
     _epubLayouts
       ..clear()
       ..addAll(loaded.epubLayouts);

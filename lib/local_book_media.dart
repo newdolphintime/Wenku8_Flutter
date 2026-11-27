@@ -24,6 +24,14 @@ class LocalBookMedia {
     _revisions.clear();
     _covers.clear();
     _coverPending.clear();
+    final dropped = Map<String, Completer<Uint8List>>.of(_coalesceQueue);
+    _coalesceQueue.clear();
+    _coalesceScheduled = false;
+    for (final completer in dropped.values) {
+      if (!completer.isCompleted) {
+        completer.completeError(const FormatException('书库已重载'));
+      }
+    }
     _pending.clear();
     _coverBytes = 0;
     externalImages = null;
@@ -52,6 +60,8 @@ class LocalBookMedia {
   )?
   externalImageSizes;
   static final _pending = <String, Future<Uint8List>>{};
+  static final _coalesceQueue = <String, Completer<Uint8List>>{};
+  static bool _coalesceScheduled = false;
   static const _maxCoverBytes = 8 * 1024 * 1024;
   static const _maxCoverEntries = 256;
   static final _covers = <String, _LocalCoverEntry>{};
@@ -306,12 +316,95 @@ class LocalBookMedia {
 
   static Future<Uint8List> _loadSource(String source) {
     if (_pending[source] case final future?) return future;
+    final uri = Uri.tryParse(source);
+    if (root == null || uri == null || !valid(uri)) {
+      return Future.error(const FormatException('本地插图地址无效'));
+    }
+    if (uri.path.startsWith('/cover.')) {
+      late final Future<Uint8List> future;
+      future = _read(source).whenComplete(() {
+        if (identical(_pending[source], future)) _pending.remove(source);
+      });
+      _pending[source] = future;
+      return future;
+    }
+    final completer = Completer<Uint8List>();
     late final Future<Uint8List> future;
-    future = _read(source).whenComplete(() {
+    future = completer.future.whenComplete(() {
       if (identical(_pending[source], future)) _pending.remove(source);
     });
     _pending[source] = future;
+    _coalesceQueue[source] = completer;
+    if (!_coalesceScheduled) {
+      _coalesceScheduled = true;
+      scheduleMicrotask(_flushCoalesceQueue);
+    }
     return future;
+  }
+
+  static void _flushCoalesceQueue() {
+    _coalesceScheduled = false;
+    if (_coalesceQueue.isEmpty) return;
+    final queued = Map<String, Completer<Uint8List>>.of(_coalesceQueue);
+    _coalesceQueue.clear();
+    final directory = root;
+    if (directory == null) {
+      for (final completer in queued.values) {
+        if (!completer.isCompleted) {
+          completer.completeError(const FormatException('本地插图地址无效'));
+        }
+      }
+      return;
+    }
+    final batchReader = externalImages, singleReader = externalImage;
+    final groups = <int, Map<String, Completer<Uint8List>>>{};
+    for (final entry in queued.entries) {
+      final uri = Uri.tryParse(entry.key);
+      if (uri == null || !valid(uri)) {
+        if (!entry.value.isCompleted) {
+          entry.value.completeError(const FormatException('本地插图地址无效'));
+        }
+        continue;
+      }
+      (groups[int.parse(uri.host)] ??= {})[entry.key] = entry.value;
+    }
+    for (final group in groups.entries) {
+      unawaited(() async {
+        final entries = group.value.entries.toList();
+        for (var start = 0; start < entries.length; start += 4) {
+          final chunk = entries.skip(start).take(4).toList();
+          try {
+            final values = await _readBatch(
+              directory,
+              group.key,
+              chunk.map((entry) => entry.key).toList(),
+              batchReader,
+              singleReader,
+            );
+            for (final entry in chunk) {
+              if (entry.value.isCompleted) continue;
+              final name = Uri.parse(entry.key).path.substring(1);
+              final image = values.images[name];
+              if (values.failures[name] case final failure?) {
+                entry.value.completeError(failure.$1, failure.$2);
+              } else if (image?.bytes case final bytes?) {
+                entry.value.complete(bytes);
+              } else {
+                entry.value.completeError(
+                  FormatException(image?.error ?? '原书中没有这张插图'),
+                );
+              }
+            }
+          } catch (error, stack) {
+            for (final entry in chunk) {
+              if (!entry.value.isCompleted) {
+                entry.value.completeError(error, stack);
+              }
+            }
+          }
+        }
+      }());
+    }
   }
 
   /// Older EPUBs can use img-N.jpg as their cover. Cache by role, not filename;

@@ -334,6 +334,8 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
   final _art = <ReaderLeaf, PreparedLeafArt>{};
   final _preparing = <ReaderLeaf, Future<void>>{};
   int _navigation = 0;
+  int _turnSign = 1;
+  int? _lastReportedSpread;
   double _drag = 0;
 
   Iterable<ReaderLeaf> _leaves(
@@ -410,9 +412,18 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     widget.onChanged();
     if (!mounted || _pagination == null) return;
     final spread = _spreadFor(_page);
-    final nearby = {
-      for (final n in [spread, spread + 1, spread - 1]) ..._spreadLeaves(n),
+    if (_lastReportedSpread != null && spread != _lastReportedSpread) {
+      _turnSign = spread > _lastReportedSpread! ? 1 : -1;
+    }
+    _lastReportedSpread = spread;
+    final dir = _turnSign;
+    final priority = {
+      for (final n in [spread, spread + dir]) ..._spreadLeaves(n),
     };
+    final lookahead = {
+      for (final n in [spread + dir * 2, spread - dir]) ..._spreadLeaves(n),
+    };
+    final nearby = {...priority, ...lookahead};
     if (_swipeOrigin case final n?) nearby.addAll(_spreadLeaves(n));
     nearby.addAll(_spreadLeaves(_spreadFor(_target)));
     for (final leaf
@@ -420,7 +431,24 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
       _art.remove(leaf)!.dispose();
       _preparing.remove(leaf);
     }
-    _prepareLeaves(nearby);
+    final firstWave = _prepareLeaves(priority);
+    final secondary = nearby.difference(priority);
+    if (secondary.isNotEmpty) {
+      if (firstWave == null) {
+        _prepareLeaves(secondary);
+      } else {
+        final generation = _generation;
+        unawaited(
+          firstWave.whenComplete(() {
+            if (!mounted || generation != _generation) return;
+            _prepareLeaves([
+              for (final leaf in secondary)
+                if (!_art.containsKey(leaf)) leaf,
+            ]);
+          }),
+        );
+      }
+    }
   }
 
   void _whenPrepared(int spread, VoidCallback turn) {
@@ -1177,11 +1205,26 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         await Future<void>.value();
         if (!current()) return;
         final sizes = <String, Size>{};
+        bool measuredHead = false;
         bool measuredTail = false;
         final attempted = <String>{};
         Future<Size?> measure(String url) async {
           if (imageCache.sizeOf(url) case final known?) return known;
           if (!attempted.add(url)) return null;
+          if (!measuredHead && preview && !found) {
+            measuredHead = true;
+            final head = content.illustrations.take(16).toList();
+            if (!head.contains(url)) head.insert(0, url);
+            sizes.addAll(
+              await imageCache.measureLocalImages(
+                head,
+                current: current,
+                prioritize: [url],
+                retainPriority: false,
+              ),
+            );
+            if (sizes[url] case final measured?) return measured;
+          }
           if (!measuredTail && (!preview || found)) {
             measuredTail = true;
             sizes.addAll(
