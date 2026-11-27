@@ -20,6 +20,7 @@ class ReaderContent {
     this.notes = const {},
     this.revision = '',
     this.coordinateMap,
+    this.heading,
     this.languageFilter = '',
   });
   final List<String> paragraphs;
@@ -30,6 +31,7 @@ class ReaderContent {
   final Map<String, String> notes;
   final String revision;
   final ReaderCoordinateMap? coordinateMap;
+  final ReaderRichParagraph? heading;
   final String languageFilter;
   Set<String> get languages => {
     for (final f in formats.values)
@@ -71,6 +73,7 @@ class ReaderContent {
       notes: notes,
       revision: revision,
       coordinateMap: coordinateMap,
+      heading: heading,
       languageFilter: names.join(','),
     );
   }
@@ -97,6 +100,7 @@ class ReaderContent {
       notes: notes,
       revision: revision,
       coordinateMap: coordinateMap,
+      heading: heading,
       languageFilter: languageFilter,
     );
   }
@@ -112,6 +116,7 @@ class ReaderContent {
       notes: rich.notes,
       revision: rich.revision,
       coordinateMap: rich.coordinateMap,
+      heading: rich.heading,
     );
   }
 
@@ -140,6 +145,7 @@ class ReaderContent {
       notes: notes,
       revision: revision,
       coordinateMap: coordinateMap,
+      heading: heading,
       languageFilter: languageFilter,
     );
   }

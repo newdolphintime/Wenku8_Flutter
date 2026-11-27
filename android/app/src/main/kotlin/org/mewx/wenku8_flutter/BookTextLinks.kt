@@ -1,9 +1,12 @@
 package org.mewx.wenku8_flutter
 
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import org.json.JSONObject
 import java.io.File
@@ -46,6 +49,143 @@ internal class BookTextLinks(private val context: Context) {
             context.contentResolver.releasePersistableUriPermission(grant, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (_: SecurityException) { /* Already revoked by the user. */ }
     }
+    fun displayPath(reference: String): String? {
+        val raw = records().optJSONObject(reference)?.optString("uri")?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val uri = Uri.parse(raw)
+        if (uri.scheme == "file") return uri.path?.takeIf { it.isNotEmpty() } ?: raw
+        if (uri.scheme == "content") return formatContentUriPath(uri, raw)
+        return raw
+    }
+    private fun formatContentUriPath(uri: Uri, raw: String): String {
+        val authority = uri.authority.orEmpty()
+        if (authority == "com.android.externalstorage.documents") {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?: Uri.decode(uri.lastPathSegment ?: "")
+            val colon = docId.indexOf(':')
+            if (colon > 0) {
+                val volume = docId.substring(0, colon)
+                val rel = docId.substring(colon + 1).trimStart('/')
+                return when {
+                    volume.equals("primary", ignoreCase = true) ->
+                        if (rel.isEmpty()) "/storage/emulated/0" else "/storage/emulated/0/$rel"
+                    volume.equals("home", ignoreCase = true) ->
+                        if (rel.isEmpty()) "/storage/emulated/0/Documents" else "/storage/emulated/0/Documents/$rel"
+                    else ->
+                        if (rel.isEmpty()) "/storage/$volume" else "/storage/$volume/$rel"
+                }
+            }
+        }
+        if (authority == "com.android.providers.downloads.documents") {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?: Uri.decode(uri.lastPathSegment ?: "")
+            if (docId.startsWith("raw:")) {
+                val rawPath = docId.removePrefix("raw:")
+                if (rawPath.isNotEmpty()) return rawPath
+            }
+            val fdPath = resolveViaDescriptor(uri)
+            if (!fdPath.isNullOrEmpty()) return fdPath
+            val displayName = queryDisplayName(uri)
+            if (!displayName.isNullOrEmpty()) return "/storage/emulated/0/Download/$displayName"
+        }
+        if (authority == "com.android.providers.media.documents") {
+            val mediaPath = resolveMediaDocumentPath(uri)
+            if (!mediaPath.isNullOrEmpty()) return mediaPath
+        }
+        val fdPath = resolveViaDescriptor(uri)
+        if (!fdPath.isNullOrEmpty()) return fdPath
+        val decodedPath = Uri.decode(uri.path ?: "")
+        val storageIndex = decodedPath.indexOf("/storage/")
+        if (storageIndex >= 0) return decodedPath.substring(storageIndex)
+        val displayName = queryDisplayName(uri)
+        if (!displayName.isNullOrEmpty()) return displayName
+        return Uri.decode(raw)
+    }
+    private fun resolveMediaDocumentPath(uri: Uri): String? {
+        val mediaUris = mutableListOf<Uri>()
+        if (Build.VERSION.SDK_INT >= 29) {
+            runCatching { MediaStore.getMediaUri(context, uri) }.getOrNull()?.let { mediaUris.add(it) }
+        }
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+            ?: Uri.decode(uri.lastPathSegment ?: "")
+        val parts = docId.split(':')
+        val numericId = parts.lastOrNull()?.toLongOrNull()
+        if (numericId != null) {
+            val contentUri = when (parts.firstOrNull()?.lowercase()) {
+                "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                else -> MediaStore.Files.getContentUri("external")
+            }
+            mediaUris.add(ContentUris.withAppendedId(contentUri, numericId))
+        }
+        for (target in mediaUris) {
+            val found = runCatching {
+                val projection = if (Build.VERSION.SDK_INT >= 29) {
+                    arrayOf(
+                        MediaStore.MediaColumns.DATA,
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                    )
+                } else {
+                    arrayOf(MediaStore.MediaColumns.DATA)
+                }
+                context.contentResolver.query(target, projection, null, null, null)?.use { cursor ->
+                    if (!cursor.moveToFirst()) return@use null
+                    val data = if (cursor.isNull(0)) null else cursor.getString(0)
+                    if (!data.isNullOrEmpty()) return@use normalizeAndroidPath(data)
+                    if (projection.size >= 3) {
+                        val rel = if (cursor.isNull(1)) null else cursor.getString(1)
+                        val name = if (cursor.isNull(2)) null else cursor.getString(2)
+                        if (!rel.isNullOrEmpty() && !name.isNullOrEmpty()) {
+                            return@use "/storage/emulated/0/${rel.trim('/')}/$name"
+                        }
+                    }
+                    null
+                }
+            }.getOrNull()
+            if (!found.isNullOrEmpty()) return found
+        }
+        return resolveViaDescriptor(uri)
+    }
+    private fun resolveViaDescriptor(uri: Uri): String? = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val link = android.system.Os.readlink("/proc/self/fd/${pfd.fd}")
+            normalizeAndroidPath(link)
+        }
+    }.getOrNull()
+    private fun normalizeAndroidPath(raw: String): String? {
+        val path = raw.trim()
+        if (!path.startsWith("/") ||
+            path.startsWith("/proc/") ||
+            path.startsWith("/dev/") ||
+            path.startsWith("/sys/") ||
+            path.endsWith(" (deleted)")
+        ) {
+            return null
+        }
+        val patterns = listOf(
+            Regex("^/mnt/(?:pass_through|user)/\\d+/emulated/(\\d+)/(.*)$") to { m: MatchResult ->
+                "/storage/emulated/${m.groupValues[1]}/${m.groupValues[2]}"
+            },
+            Regex("^/data/media/(\\d+)/(.*)$") to { m: MatchResult ->
+                "/storage/emulated/${m.groupValues[1]}/${m.groupValues[2]}"
+            },
+            Regex("^/mnt/media_rw/([^/]+)/(.*)$") to { m: MatchResult ->
+                "/storage/${m.groupValues[1]}/${m.groupValues[2]}"
+            },
+        )
+        for ((regex, transform) in patterns) {
+            val match = regex.matchEntire(path)
+            if (match != null) return transform(match)
+        }
+        return path
+    }
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getString(0) else null
+        }
+    }.getOrNull()
     private fun source(reference: String): Uri = records().optJSONObject(reference)?.getString("uri")?.let(Uri::parse)
         ?: error("原文件授权已失效，请重新定位原文件")
 

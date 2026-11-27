@@ -104,7 +104,18 @@ Future<_StoredNavigation> _readStoredNavigation(
       final before = ReaderRichBody.decode(stored),
           after = ReaderRichBody.decode(parsedBody);
       final formats = {...before.formats};
+      final nextParagraphs = List<String>.of(before.paragraphs);
       var changed = false;
+      if (source['richText'] == 2 &&
+          before.paragraphs.length == after.paragraphs.length) {
+        for (var k = 0; k < nextParagraphs.length; k++) {
+          if (readerIllustrationUrl(nextParagraphs[k]) != null &&
+              nextParagraphs[k] != after.paragraphs[k]) {
+            nextParagraphs[k] = after.paragraphs[k];
+            changed = true;
+          }
+        }
+      }
       final indices = {
         ...after.formats.keys,
         // A corrected language-only format can disappear from the new body.
@@ -142,6 +153,13 @@ Future<_StoredNavigation> _readStoredNavigation(
           changed = true;
         }
       }
+      var nextHeading = before.heading;
+      if (source['richText'] == 2 &&
+          jsonEncode(before.heading?.toJson()) !=
+              jsonEncode(after.heading?.toJson())) {
+        nextHeading = after.heading;
+        changed = true;
+      }
       if (changed) {
         final plain = File('${folder.path}/${prefix}c${chapters[i]['id']}.txt');
         final compressed = !await plain.exists();
@@ -149,11 +167,12 @@ Future<_StoredNavigation> _readStoredNavigation(
         final pending = File('${staging.path}/link-${chapters[i]['id']}');
         final bytes = utf8.encode(
           ReaderRichBody(
-            before.paragraphs,
+            nextParagraphs,
             formats: formats,
             notes: before.notes,
             revision: before.revision,
             coordinateMap: before.coordinateMap,
+            heading: nextHeading,
           ).encode(),
         );
         await pending.writeAsBytes(
@@ -282,6 +301,7 @@ Future<_StoredNavigation> _restoreMarkupBody(
       fresh.paragraphs,
       formats: fresh.formats,
       notes: fresh.notes,
+      heading: fresh.heading,
       revision: 'epub-markup-v1',
       coordinateMap: ReaderCoordinateMap.between(
         before?.paragraphs ?? fresh.paragraphs,

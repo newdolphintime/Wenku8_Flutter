@@ -62,6 +62,7 @@ import 'listening/custom_tts_page.dart';
 import 'listening/reader_target.dart';
 import 'local_platform.dart';
 import 'local_books.dart';
+import 'reader_heading_style.dart';
 import 'local_library_page.dart';
 import 'local_library_preferences.dart';
 import 'local_book_editor.dart';
@@ -7464,14 +7465,17 @@ class _ReaderPageState extends State<ReaderPage>
             _annotationTextMarks(chapter, index, 0, paragraphs[index].length),
       );
     }
+    final allowIndent =
+        _readerPreferences.indent &&
+        format?.allowsIndentFor(
+              epubHeadingStyles: _readerPreferences.epubHeadingStyles,
+            ) !=
+            false;
     return ReaderSelectionFragment(
       controller: _selection,
       chapter: chapter,
       text: paragraphs[index],
-      selectableOffset:
-          _readerPreferences.indent && format?.allowsIndent != false
-          ? readerIndentLength
-          : 0,
+      selectableOffset: allowIndent ? readerIndentLength : 0,
       anchorForOffset: (offset) =>
           (paragraph: index, offset: offset.clamp(0, paragraphs[index].length)),
       child: ReaderHighlightText(
@@ -7485,10 +7489,14 @@ class _ReaderPageState extends State<ReaderPage>
         style: style,
         format: format,
         onNote: onNote,
-        indent: _readerPreferences.indent && format?.allowsIndent != false,
+        indent: allowIndent,
         textAlign: _readerPreferences.justify
             ? TextAlign.justify
             : TextAlign.start,
+        epubHeadingStyles: _readerPreferences.epubHeadingStyles,
+        paperBackground: _readerPreferences.background(
+          Theme.of(context).brightness == Brightness.dark,
+        ),
       ),
     );
   }
@@ -8051,6 +8059,16 @@ class _ReaderPageState extends State<ReaderPage>
         clipBehavior: Clip.none,
         children: [
           Positioned.fill(child: body),
+          if (page.heading case final heading?)
+            Positioned.fromRect(
+              rect: heading.rect,
+              child: _pagedChapterHeading(
+                context,
+                heading,
+                style,
+                vertical: true,
+              ),
+            ),
           for (final (index, fragment) in page.fragments.indexed)
             if (fragment.image)
               Positioned.fromRect(
@@ -8110,6 +8128,16 @@ class _ReaderPageState extends State<ReaderPage>
         return Stack(
           clipBehavior: Clip.none,
           children: [
+            if (page.heading case final heading?)
+              Positioned.fromRect(
+                rect: heading.rect,
+                child: _pagedChapterHeading(
+                  context,
+                  heading,
+                  style,
+                  vertical: false,
+                ),
+              ),
             for (final (index, fragment) in page.fragments.indexed)
               Positioned.fromRect(
                 rect: fragment.rect,
@@ -8152,6 +8180,87 @@ class _ReaderPageState extends State<ReaderPage>
         );
       },
     );
+  }
+
+  Widget _pagedChapterHeading(
+    BuildContext context,
+    ReaderPageHeading heading,
+    TextStyle style, {
+    required bool vertical,
+  }) {
+    final prefs = _readerPreferences;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final paperBg = prefs.background(dark);
+    final format = heading.format;
+    final hStyle = format.heading;
+    final baseFont = MediaQuery.textScalerOf(context).scale(style.fontSize ?? 19);
+    final resolved = hStyle != null
+        ? format.textStyle(
+            style,
+            epubHeadingStyles: true,
+            paperBackground: paperBg,
+          )
+        : format.textStyle(
+            style.copyWith(fontSize: 23, fontWeight: FontWeight.w700),
+          );
+    final localizedTitle = appText(context, heading.title);
+    final displayTitle =
+        hStyle?.transformText(localizedTitle) ?? localizedTitle;
+    final textColor = resolved.color ?? prefs.foreground(dark);
+    if (vertical) {
+      final align = switch (format.alignment) {
+        'center' => MainAxisAlignment.center,
+        'right' || 'end' => MainAxisAlignment.end,
+        _ => MainAxisAlignment.start,
+      };
+      Widget column = Center(
+        child: SingleChildScrollView(
+          physics: const NeverScrollableScrollPhysics(),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: align,
+            children: [
+              for (final ch in displayTitle.characters)
+                Text(
+                  ch,
+                  style: resolved.copyWith(height: 1.15),
+                  textAlign: TextAlign.center,
+                ),
+            ],
+          ),
+        ),
+      );
+      if (hStyle != null && hStyle.hasBoxDecoration) {
+        column = ReaderHeadingBox(
+          heading: hStyle,
+          baseFont: baseFont,
+          resolvedTextColor: textColor,
+          paperBackground: paperBg,
+          child: column,
+        );
+      }
+      return SizedBox.expand(child: column);
+    }
+    Widget label = Text.rich(
+      readerParagraphSpan(
+        children: format.spans(displayTitle),
+        style: resolved,
+        indent: false,
+      ),
+      key: const ValueKey('reader-paged-chapter-heading'),
+      style: resolved,
+      textAlign: format.textAlign(TextAlign.start),
+    );
+    if (hStyle != null && hStyle.hasBoxDecoration) {
+      label = ReaderHeadingBox(
+        heading: hStyle,
+        baseFont: baseFont,
+        resolvedTextColor: textColor,
+        paperBackground: paperBg,
+        child: label,
+      );
+    }
+    return SizedBox(width: double.infinity, child: label);
   }
 
   Widget _horizontalFragment(
@@ -8211,6 +8320,13 @@ class _ReaderPageState extends State<ReaderPage>
             textAlign: _readerPreferences.justify
                 ? TextAlign.justify
                 : TextAlign.start,
+            epubHeadingStyles: _readerPreferences.epubHeadingStyles,
+            paperBackground: _readerPreferences.background(
+              Theme.of(context).brightness == Brightness.dark,
+            ),
+            firstSlice: fragment.start == 0,
+            lastSlice:
+                fragment.end >= content.paragraphs[fragment.paragraph].length,
           ),
         );
         return _listening == null
@@ -9914,61 +10030,113 @@ class _ReaderPageState extends State<ReaderPage>
     bool dark, {
     bool continuation = false,
     bool showTitle = true,
-  }) => Padding(
-    padding: EdgeInsets.fromLTRB(
-      prefs.leftMargin,
-      continuation ? 24 : 0,
-      prefs.rightMargin,
-      28,
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            AppText(
-              _authoredDirectory
-                  ? '目录 ${_sourceBook.directoryIndexFor(index) + 1} / ${_sourceBook.directory.length}'
-                  : '第 ${index + 1} 章',
-              style: TextStyle(
-                color: prefs.foreground(dark).withValues(alpha: .65),
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: ArchiveCode(
-                  _authoredDirectory
-                      ? 'EPUB / TEXT'
-                      : 'CH.${(index + 1).toString().padLeft(3, '0')} / TEXT',
+    ReaderRichParagraph? headingFormat,
+    TextStyle? baseStyle,
+  }) {
+    final title = _sourceBook.readingTitleFor(index);
+    final key = ValueKey(
+      index == _chapter ? 'reader-chapter-title' : 'reader-chapter-title-$index',
+    );
+    Widget buildTitle(BuildContext context) {
+      if (headingFormat != null && prefs.epubHeadingStyles) {
+        final paperBg = prefs.background(dark);
+        final hStyle = headingFormat.heading;
+        final fallback =
+            baseStyle ??
+            TextStyle(
+              color: prefs.foreground(dark),
+              fontSize: _fontSize,
+              height: _lineHeight,
+            );
+        final resolved = hStyle != null
+            ? headingFormat.textStyle(
+                fallback,
+                epubHeadingStyles: true,
+                paperBackground: paperBg,
+              )
+            : headingFormat.textStyle(
+                fallback.copyWith(fontSize: 23, fontWeight: FontWeight.w700),
+              );
+        final display = hStyle?.transformText(title) ?? title;
+        final alignment = headingFormat.textAlign(TextAlign.start);
+        Widget text = SizedBox(
+          width: double.infinity,
+          child: AppText(
+            display,
+            key: key,
+            textAlign: alignment,
+            style: resolved,
+          ),
+        );
+        if (hStyle != null && hStyle.hasBoxDecoration) {
+          final baseFont = MediaQuery.textScalerOf(
+            context,
+          ).scale(fallback.fontSize ?? 19);
+          text = ReaderHeadingBox(
+            heading: hStyle,
+            baseFont: baseFont,
+            resolvedTextColor: resolved.color ?? prefs.foreground(dark),
+            paperBackground: paperBg,
+            child: text,
+          );
+        }
+        return text;
+      }
+      return AppText(
+        title,
+        key: key,
+        style: TextStyle(
+          color: prefs.foreground(dark),
+          fontSize: 23,
+          fontWeight: FontWeight.w700,
+        ),
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        prefs.leftMargin,
+        continuation ? 24 : 0,
+        prefs.rightMargin,
+        headingFormat != null && prefs.epubHeadingStyles ? 16 : 28,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              AppText(
+                _authoredDirectory
+                    ? '目录 ${_sourceBook.directoryIndexFor(index) + 1} / ${_sourceBook.directory.length}'
+                    : '第 ${index + 1} 章',
+                style: TextStyle(
                   color: prefs.foreground(dark).withValues(alpha: .65),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
-            ),
-          ],
-        ),
-        if (showTitle) ...[
-          const SizedBox(height: 12),
-          AppText(
-            _sourceBook.readingTitleFor(index),
-            key: ValueKey(
-              index == _chapter
-                  ? 'reader-chapter-title'
-                  : 'reader-chapter-title-$index',
-            ),
-            style: TextStyle(
-              color: prefs.foreground(dark),
-              fontSize: 23,
-              fontWeight: FontWeight.w700,
-            ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: ArchiveCode(
+                    _authoredDirectory
+                        ? 'EPUB / TEXT'
+                        : 'CH.${(index + 1).toString().padLeft(3, '0')} / TEXT',
+                    color: prefs.foreground(dark).withValues(alpha: .65),
+                  ),
+                ),
+              ),
+            ],
           ),
+          if (showTitle) ...[
+            const SizedBox(height: 12),
+            Builder(builder: buildTitle),
+          ],
         ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   Widget _scrollFailure(Object? error, VoidCallback retry) => Column(
     mainAxisSize: MainAxisSize.min,
@@ -10012,7 +10180,7 @@ class _ReaderPageState extends State<ReaderPage>
       padding: EdgeInsets.only(
         top: (content.formats[index] ?? const ReaderRichParagraph()).gapBefore(
           row == 0
-              ? null
+              ? (prefs.epubHeadingStyles ? content.heading : null)
               : (content.formats[content.readingOrder?[row - 1] ?? row - 1] ??
                     const ReaderRichParagraph()),
           font: MediaQuery.textScalerOf(context).scale(style.fontSize ?? 19),
@@ -10245,6 +10413,8 @@ class _ReaderPageState extends State<ReaderPage>
                         prefs,
                         dark,
                         continuation: chapter != _scrollStream.originChapter,
+                        headingFormat: data.content.heading,
+                        baseStyle: style,
                         showTitle:
                             !isLocalBook(widget.novel.id) ||
                             !readerHasLeadingChapterTitle(
@@ -10363,6 +10533,12 @@ class _ReaderPageState extends State<ReaderPage>
               paragraphStyle,
               prefs.indent,
               prefs.justify,
+              prefs.epubHeadingStyles,
+              prefs.paper,
+              dark,
+              ReaderBookLayout.portraitTabletImageMaxHeight(
+                MediaQuery.sizeOf(context),
+              ),
               prefs.tapImagePreview,
               prefs.paragraphGap,
               prefs.paragraphGapOverride,

@@ -546,4 +546,21 @@ class BookDocuments {
     });
     return path == null ? null : File(path);
   }
+
+  /// Resolves a human-readable display path for an opaque linked-document
+  /// reference on demand. Returned paths are for local UI display only and are
+  /// never persisted into book metadata or sync bundles.
+  Future<String?> linkedDocumentPath(String reference) async {
+    if (reference.isEmpty) return null;
+    try {
+      final value = await channel.invokeMethod<String>('linkedDocumentPath', {
+        'reference': reference,
+      });
+      return value?.trim().isNotEmpty == true ? value!.trim() : null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
 }

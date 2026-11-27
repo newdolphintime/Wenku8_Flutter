@@ -28,6 +28,14 @@ class ReaderBookLayout {
   static bool landscapeTablet(Size window) =>
       window.width > window.height && window.shortestSide >= 600;
 
+  static bool portraitTablet(Size window) =>
+      window.height > window.width && window.shortestSide >= 600;
+
+  /// On portrait tablets (shortestSide >= 600, height > width), inline reading
+  /// illustrations are capped to at most half the tablet's portrait length.
+  static double? portraitTabletImageMaxHeight(Size window) =>
+      portraitTablet(window) ? window.height / 2 : null;
+
   factory ReaderBookLayout.resolve({
     required Size viewport,
     required double margin,

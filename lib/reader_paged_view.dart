@@ -878,6 +878,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     _layoutStyle,
     widget.preferences.layoutKey,
     scaler.scale(widget.style.fontSize ?? 19),
+    ReaderBookLayout.portraitTabletImageMaxHeight(MediaQuery.sizeOf(context)),
     (pageBreak?.paragraph, pageBreak?.offset),
   );
 
@@ -980,7 +981,13 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
       _adjacentLayoutStarts++;
       final padding = widget.padding,
           style = _layoutStyle,
-          prefs = widget.preferences;
+          prefs = widget.preferences,
+          paperBackground = widget.preferences.background(
+            Theme.of(context).brightness == Brightness.dark,
+          ),
+          maxImageHeight = ReaderBookLayout.portraitTabletImageMaxHeight(
+            MediaQuery.sizeOf(context),
+          );
       unawaited(() async {
         bool current() => mounted && _adjacentRequests[direction] == key;
         try {
@@ -1001,6 +1008,9 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
             scaler: scaler,
             current: current,
             localImageSizes: images,
+            headingTitle: chapter.title,
+            paperBackground: paperBackground,
+            maxImageHeight: maxImageHeight,
           );
           if (!current() || pages == null) return;
           _rememberLayout(key, pages, 0);
@@ -1091,6 +1101,12 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     final content = widget.content;
     final preferences = widget.preferences;
     final padding = widget.padding;
+    final paperBackground = preferences.background(
+      Theme.of(context).brightness == Brightness.dark,
+    );
+    final maxImageHeight = ReaderBookLayout.portraitTabletImageMaxHeight(
+      MediaQuery.sizeOf(context),
+    );
     final landed = _landingLayout;
     final reuseLanded =
         landed != null &&
@@ -1197,6 +1213,9 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
           localImageSizes: sizes,
           measureImage: measure,
           onLeaf: preview ? completed : null,
+          headingTitle: widget.title,
+          paperBackground: paperBackground,
+          maxImageHeight: maxImageHeight,
         );
       }
     } catch (_) {

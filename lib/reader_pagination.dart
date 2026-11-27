@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:tategaki/tategaki.dart'
     show CharacterClassifier, RotationRules, KinsokuProcessor;
 import 'reader_content.dart';
+import 'reader_chapter_heading.dart';
 import 'reader_text.dart';
 import 'reader_preferences.dart';
 import 'local_image_layout.dart';
@@ -84,6 +85,17 @@ class ReaderFragmentLines {
   }
 }
 
+class ReaderPageHeading {
+  const ReaderPageHeading({
+    required this.title,
+    required this.format,
+    required this.rect,
+  });
+  final String title;
+  final ReaderRichParagraph format;
+  final Rect rect;
+}
+
 class ReaderVerticalGlyph {
   const ReaderVerticalGlyph({
     required this.text,
@@ -98,6 +110,9 @@ class ReaderVerticalGlyph {
     this.note,
     this.emphasis = 0,
     this.opacity = 1,
+    this.fontSize,
+    this.fontWeight,
+    this.color,
   });
   final String text;
   final int start, end, paragraph, sourceStart, sourceEnd;
@@ -107,6 +122,9 @@ class ReaderVerticalGlyph {
   final String? note;
   final int emphasis;
   final double opacity;
+  final double? fontSize;
+  final FontWeight? fontWeight;
+  final int? color;
 }
 
 class ReaderLeaf {
@@ -115,6 +133,7 @@ class ReaderLeaf {
     this.text = '',
     List<ReaderVerticalGlyph> glyphs = const [],
     this.vertical = false,
+    this.heading,
   }) : fragments = List.unmodifiable(fragments),
        _glyphs = List.unmodifiable(glyphs),
        _columns = const [],
@@ -123,14 +142,16 @@ class ReaderLeaf {
     List<ReaderPageFragment> fragments,
     this.text,
     List<_VerticalColumn> columns,
-    this._glyphCache,
-  ) : vertical = true,
-      fragments = List.unmodifiable(fragments),
-      _columns = List.unmodifiable(columns),
-      _glyphs = const [];
+    this._glyphCache, {
+    this.heading,
+  }) : vertical = true,
+       fragments = List.unmodifiable(fragments),
+       _columns = List.unmodifiable(columns),
+       _glyphs = const [];
   final List<ReaderPageFragment> fragments;
   final bool vertical;
   final String text;
+  final ReaderPageHeading? heading;
   final List<ReaderVerticalGlyph> _glyphs;
   final List<_VerticalColumn> _columns;
   final _ReaderVerticalPageCache? _glyphCache;
@@ -218,11 +239,17 @@ class _VerticalColumn {
     required this.font,
     required this.extra,
     required this.format,
+    this.headingFont,
+    this.headingWeight,
+    this.headingColor,
   });
   final _VerticalMetrics metrics;
   final int paragraph, first, end, pageStart;
   final double left, indent, font, extra;
   final ReaderRichParagraph format;
+  final double? headingFont;
+  final FontWeight? headingWeight;
+  final int? headingColor;
 }
 
 /// Keep complete page boundaries for progress, seeking and bookmarks, but build
@@ -264,6 +291,9 @@ class _ReaderVerticalPageCache {
             rotation: metrics.rotations[c],
             emphasis: annotations?.emphasisAt(metrics.offsets[c]) ?? 0,
             opacity: column.format.opacity,
+            fontSize: column.headingFont,
+            fontWeight: column.headingWeight,
+            color: column.headingColor,
             ruby:
                 annotations?.rubyAt(
                   metrics.offsets[c],
@@ -324,10 +354,14 @@ Future<ReaderPagination?> paginateReader({
   Map<String, Size> localImageSizes = const {},
   Future<Size?> Function(String)? measureImage,
   void Function(ReaderLeaf leaf)? onLeaf,
+  String? headingTitle,
+  Color? paperBackground,
+  double? maxImageHeight,
 }) async {
   final pages = <ReaderLeaf>[];
   var fragments = <ReaderPageFragment>[];
   var columns = <_VerticalColumn>[];
+  ReaderPageHeading? pageHeading;
   var pageText = StringBuffer();
   var previousParagraph = -1;
   var y = 0.0;
@@ -369,21 +403,34 @@ Future<ReaderPagination?> paginateReader({
         vertical ? null : preferences.indent,
         vertical ? null : preferences.justify,
         vertical ? preferences.letterSpacing : null,
+        preferences.epubHeadingStyles,
         scaler.scale(style.fontSize ?? 19),
       )) ??
       _ReaderMeasurements();
   final glyphMetrics = measured.glyphs;
   void flush() {
-    if (fragments.isEmpty) return;
+    if (fragments.isEmpty && pageHeading == null) return;
     final text = pageText.toString();
     pages.add(
       columns.isEmpty
-          ? ReaderLeaf(fragments, text: text, vertical: vertical)
-          : ReaderLeaf._vertical(fragments, text, columns, glyphCache),
+          ? ReaderLeaf(
+              fragments,
+              text: text,
+              vertical: vertical,
+              heading: pageHeading,
+            )
+          : ReaderLeaf._vertical(
+              fragments,
+              text,
+              columns,
+              glyphCache,
+              heading: pageHeading,
+            ),
     );
     onLeaf?.call(pages.last);
     fragments = [];
     columns = [];
+    pageHeading = null;
     pageText = StringBuffer();
     previousParagraph = -1;
     y = 0;
@@ -391,6 +438,90 @@ Future<ReaderPagination?> paginateReader({
   }
 
   try {
+    if (preferences.epubHeadingStyles &&
+        content.heading != null &&
+        headingTitle != null &&
+        headingTitle.trim().isNotEmpty &&
+        !readerHasLeadingChapterTitle(content, headingTitle)) {
+      final headingFormat = content.heading!;
+      final headingStyle = headingFormat.heading;
+      final leadGap = headingFormat.gapBefore(
+        null,
+        font: font,
+        lineHeight: style.height ?? 1.72,
+        width: vertical ? size.height : size.width,
+        defaultGap: 0,
+        overrideGap: preferences.paragraphGapOverride,
+      );
+      if (!vertical) {
+        y += math.min(leadGap, size.height * 0.25);
+        final boxInsets =
+            headingStyle?.boxInsets(font, size.width) ?? EdgeInsets.zero;
+        final headingTextStyle = headingStyle != null
+            ? headingFormat.textStyle(
+                style,
+                epubHeadingStyles: true,
+                paperBackground: paperBackground,
+              )
+            : headingFormat.textStyle(
+                style.copyWith(fontSize: 23, fontWeight: FontWeight.w700),
+              );
+        final displayTitle =
+            headingStyle?.transformText(headingTitle) ?? headingTitle;
+        final titleBuilder = ui.ParagraphBuilder(
+          headingTextStyle.getParagraphStyle(
+            textDirection: TextDirection.ltr,
+            textAlign: headingFormat.textAlign(TextAlign.start),
+            textScaler: scaler,
+          ),
+        );
+        readerParagraphSpan(
+          children: headingFormat.spans(displayTitle),
+          style: headingTextStyle,
+          indent: false,
+        ).build(titleBuilder, textScaler: scaler);
+        final titleParagraph = titleBuilder.build();
+        try {
+          titleParagraph.layout(
+            ui.ParagraphConstraints(
+              width: math.max(1.0, size.width - boxInsets.horizontal),
+            ),
+          );
+          final boxHeight = math.min(
+            size.height * 0.65,
+            titleParagraph.height + boxInsets.vertical,
+          );
+          pageHeading = ReaderPageHeading(
+            title: headingTitle,
+            format: headingFormat,
+            rect: Rect.fromLTWH(0, y, size.width, boxHeight),
+          );
+          y += boxHeight;
+        } finally {
+          titleParagraph.dispose();
+        }
+      } else {
+        right -= math.min(leadGap, size.width * 0.25);
+        final headingFont = headingStyle != null
+            ? headingStyle.resolveFontSize(font)
+            : font * 1.25;
+        final boxInsets =
+            headingStyle?.boxInsets(font, size.height) ?? EdgeInsets.zero;
+        final colExtent = math.min(
+          size.width * 0.45,
+          headingFont * (headingStyle?.lineHeight ?? 1.5) +
+              boxInsets.horizontal +
+              8,
+        );
+        right = math.max(0.0, right - colExtent);
+        pageHeading = ReaderPageHeading(
+          title: headingTitle,
+          format: headingFormat,
+          rect: Rect.fromLTWH(right, 0, colExtent, size.height),
+        );
+      }
+      previousFormat = headingFormat;
+    }
     for (final index in content.order) {
       if (!current()) return null;
       final text = content.paragraphs[index];
@@ -464,11 +595,15 @@ Future<ReaderPagination?> paginateReader({
         if (!current()) return null;
       }
       if (natural != null) {
+        final imageAvailable = maxImageHeight == null
+            ? size
+            : Size(size.width, math.min(size.height, maxImageHeight));
         final imageSize = LocalImageLayout.fromParagraph(
           text,
-        ).resolve(natural: natural, available: size, fontSize: font);
+        ).resolve(natural: natural, available: imageAvailable, fontSize: font);
         if (!vertical) {
-          if (y + imageSize.height > size.height + .1 && fragments.isNotEmpty) {
+          if (y + imageSize.height > size.height + .1 &&
+              (fragments.isNotEmpty || pageHeading != null)) {
             flush();
           }
           fragments.add(
@@ -496,7 +631,10 @@ Future<ReaderPagination?> paginateReader({
             math.min(columnWidth, size.width),
             imageSize.width,
           );
-          if (right < width - .1 && fragments.isNotEmpty) flush();
+          if (right < width - .1 &&
+              (fragments.isNotEmpty || pageHeading != null)) {
+            flush();
+          }
           fragments.add(
             ReaderPageFragment(
               paragraph: index,
@@ -518,13 +656,22 @@ Future<ReaderPagination?> paginateReader({
       }
       if (imageUrl != null || text.trim() == '[插图]') {
         flush();
+        final imageRect =
+            maxImageHeight != null && size.height > maxImageHeight
+            ? Rect.fromLTWH(
+                0,
+                (size.height - maxImageHeight) / 2,
+                size.width,
+                maxImageHeight,
+              )
+            : Offset.zero & size;
         fragments.add(
           ReaderPageFragment(
             paragraph: index,
             start: 0,
             end: text.length,
             text: text,
-            rect: Offset.zero & size,
+            rect: imageRect,
             image: true,
           ),
         );
@@ -533,15 +680,30 @@ Future<ReaderPagination?> paginateReader({
       }
       if (text.isEmpty) continue;
       if (!vertical) {
-        final indent = preferences.indent && format.allowsIndent;
+        final activeHeading = preferences.epubHeadingStyles
+            ? format.heading
+            : null;
+        final indent =
+            preferences.indent &&
+            format.allowsIndentFor(
+              epubHeadingStyles: preferences.epubHeadingStyles,
+            );
         final prefix = indent ? readerIndentPlaceholder : '';
-        final display = '$prefix$text';
+        final displaySource = activeHeading?.transformText(text) ?? text;
+        final display = '$prefix$displaySource';
+        final boxInsets =
+            activeHeading?.boxInsets(font, size.width) ?? EdgeInsets.zero;
+        final contentWidth = math.max(1.0, size.width - boxInsets.horizontal);
         var metrics = measured.horizontal[index];
         if (metrics == null) {
           if (cache != null) cache.paragraphMeasurements++;
-          final paragraphStyle = format.textStyle(style);
+          final paragraphStyle = format.textStyle(
+            style,
+            epubHeadingStyles: preferences.epubHeadingStyles,
+            paperBackground: paperBackground,
+          );
           final span = readerParagraphSpan(
-            children: format.spans(text),
+            children: format.spans(displaySource),
             style: paragraphStyle,
             indent: indent,
           );
@@ -561,7 +723,7 @@ Future<ReaderPagination?> paginateReader({
           );
           final paragraph = builder.build();
           try {
-            paragraph.layout(ui.ParagraphConstraints(width: size.width));
+            paragraph.layout(ui.ParagraphConstraints(width: contentWidth));
             final lines = paragraph.computeLineMetrics();
             final starts = <int>[0];
             // getLineBoundary copies the whole native line-metrics vector on
@@ -616,16 +778,29 @@ Future<ReaderPagination?> paginateReader({
         var line = 0;
         while (line < heights.length) {
           if (line == breakLine) flush();
-          if (y + heights[line] > size.height + .1 && fragments.isNotEmpty) {
+          final topInset = line == 0 ? boxInsets.top : 0.0;
+          final singleLineBottom =
+              line + 1 == heights.length ? boxInsets.bottom : 0.0;
+          if (y + topInset + heights[line] + singleLineBottom >
+                  size.height + .1 &&
+              (fragments.isNotEmpty || pageHeading != null)) {
             flush();
           }
           final first = line;
           var height = 0.0;
           while (line < heights.length &&
-              (line == first || line != breakLine) &&
-              (height == 0 || y + height + heights[line] <= size.height + .1)) {
+              (line == first || line != breakLine)) {
+            final extraBottom =
+                line + 1 == heights.length ? boxInsets.bottom : 0.0;
+            if (height > 0 &&
+                y + topInset + height + heights[line] + extraBottom >
+                    size.height + .1) {
+              break;
+            }
             height += heights[line++];
           }
+          final bottomInset = line == heights.length ? boxInsets.bottom : 0.0;
+          final totalHeight = topInset + height + bottomInset;
           final start = (starts[first] - prefix.length).clamp(0, text.length);
           final end = (starts[line] - prefix.length).clamp(start, text.length);
           if (end > start) {
@@ -635,7 +810,7 @@ Future<ReaderPagination?> paginateReader({
                 start: start,
                 end: end,
                 text: text.substring(start, end),
-                rect: Rect.fromLTWH(0, y, size.width, height),
+                rect: Rect.fromLTWH(0, y, size.width, totalHeight),
                 indent: start == 0 && indent,
                 lineMetrics: ReaderFragmentLines._(
                   metrics,
@@ -646,20 +821,48 @@ Future<ReaderPagination?> paginateReader({
                 ),
               ),
             );
-            y += height;
+            y += totalHeight;
           }
           if (line < heights.length) flush();
         }
       } else {
+        final activeHeading = preferences.epubHeadingStyles
+            ? format.heading
+            : null;
+        final colFont = activeHeading != null
+            ? activeHeading.resolveFontSize(font)
+            : font;
+        final colWeight = activeHeading?.resolveFontWeight(style.fontWeight);
+        final colColor = activeHeading?.color != null
+            ? activeHeading!
+                .resolveTextColor(
+                  style.color ?? const Color(0xFF30352F),
+                  paperBackground,
+                )
+                .toARGB32()
+            : null;
+        final colSpacing = activeHeading != null
+            ? (activeHeading.resolveLetterSpacing(
+                    colFont,
+                    preferences.letterSpacing,
+                  ) ??
+                  preferences.letterSpacing)
+            : preferences.letterSpacing;
+        final baseColWidth = activeHeading != null
+            ? colFont *
+                  (activeHeading.lineHeight ??
+                      math.min(style.height ?? 1.72, 1.55))
+            : columnWidth;
         var metrics = measured.vertical[index];
         final paragraphColumnWidth = format.ruby.isEmpty
-            ? columnWidth
-            : math.max(columnWidth, font * 1.6);
+            ? baseColWidth
+            : math.max(baseColWidth, colFont * 1.6);
         if (metrics == null) {
           if (cache != null) cache.paragraphMeasurements++;
           // Simple characters already use the runtime's single-character
           // strings. Share only complex graphemes, within this layout cache.
-          final clusters = text.characters
+          final verticalText = activeHeading?.transformText(text) ?? text;
+          final clusters = verticalText.characters
               .map(
                 (cluster) => cluster.length == 1
                     ? cluster
@@ -678,38 +881,79 @@ Future<ReaderPagination?> paginateReader({
                   format.references.isEmpty
               ? null
               : ReaderRichParagraphIndex(format);
+          final headingVerticalStyle = activeHeading == null
+              ? verticalStyle
+              : verticalStyle.copyWith(
+                  fontSize: colFont,
+                  fontWeight: colWeight,
+                );
           painter.textScaler = TextScaler.noScaling;
           var c = 0;
           for (final cluster in clusters) {
             offsets[c + 1] = offsets[c] + cluster.length;
             final emphasis = annotations?.emphasisAt(offsets[c]) ?? 0;
-            final metric = glyphMetrics.putIfAbsent((cluster, emphasis), () {
-              final display = _verticalCluster(cluster);
-              final rotation = RotationRules.getRotationAngle(
-                display,
-                CharacterClassifier.classify(display),
-                latinOrientation == ReaderVerticalLatinOrientation.rotated,
-              );
-              if (rotation == 0) {
-                return (
-                  advance:
-                      font + 1 + scaler.scale(preferences.letterSpacing - .1),
-                  rotation: rotation,
-                );
-              }
-              painter.text = TextSpan(
-                text: display,
-                style: ReaderRichParagraph.emphasized(verticalStyle, emphasis),
-              );
-              painter.layout();
-              return (
-                advance:
-                    painter.width +
-                    1 +
-                    scaler.scale(preferences.letterSpacing - .1),
-                rotation: rotation,
-              );
-            });
+            final metric = activeHeading == null
+                ? glyphMetrics.putIfAbsent((cluster, emphasis), () {
+                    final display = _verticalCluster(cluster);
+                    final rotation = RotationRules.getRotationAngle(
+                      display,
+                      CharacterClassifier.classify(display),
+                      latinOrientation ==
+                          ReaderVerticalLatinOrientation.rotated,
+                    );
+                    if (rotation == 0) {
+                      return (
+                        advance:
+                            font +
+                            1 +
+                            scaler.scale(preferences.letterSpacing - .1),
+                        rotation: rotation,
+                      );
+                    }
+                    painter.text = TextSpan(
+                      text: display,
+                      style: ReaderRichParagraph.emphasized(
+                        verticalStyle,
+                        emphasis,
+                      ),
+                    );
+                    painter.layout();
+                    return (
+                      advance:
+                          painter.width +
+                          1 +
+                          scaler.scale(preferences.letterSpacing - .1),
+                      rotation: rotation,
+                    );
+                  })
+                : () {
+                    final display = _verticalCluster(cluster);
+                    final rotation = RotationRules.getRotationAngle(
+                      display,
+                      CharacterClassifier.classify(display),
+                      latinOrientation ==
+                          ReaderVerticalLatinOrientation.rotated,
+                    );
+                    if (rotation == 0) {
+                      return (
+                        advance: colFont + 1 + scaler.scale(colSpacing - .1),
+                        rotation: rotation,
+                      );
+                    }
+                    painter.text = TextSpan(
+                      text: display,
+                      style: ReaderRichParagraph.emphasized(
+                        headingVerticalStyle,
+                        emphasis,
+                      ),
+                    );
+                    painter.layout();
+                    return (
+                      advance:
+                          painter.width + 1 + scaler.scale(colSpacing - .1),
+                      rotation: rotation,
+                    );
+                  }();
             rotations[c] = metric.rotation;
             advances[c] = metric.advance;
             c++;
@@ -735,11 +979,17 @@ Future<ReaderPagination?> paginateReader({
             : -1;
         while (first < clusters.length) {
           if (first == breakCluster) flush();
-          if (right < paragraphColumnWidth - .1 && fragments.isNotEmpty) {
+          if (right < paragraphColumnWidth - .1 &&
+              (fragments.isNotEmpty || pageHeading != null)) {
             flush();
           }
-          final indent = first == 0 && preferences.indent && format.allowsIndent
-              ? font * 2
+          final indent =
+              first == 0 &&
+                  preferences.indent &&
+                  format.allowsIndentFor(
+                    epubHeadingStyles: preferences.epubHeadingStyles,
+                  )
+              ? colFont * 2
               : 0.0;
           var height = indent;
           var end = first;
@@ -766,7 +1016,8 @@ Future<ReaderPagination?> paginateReader({
             }
             end = adjusted;
           }
-          final sourceStart = offsets[first], sourceEnd = offsets[end];
+          final sourceStart = offsets[first].clamp(0, text.length),
+              sourceEnd = offsets[end].clamp(sourceStart, text.length);
           if (previousParagraph != -1 && previousParagraph != index) {
             pageText.write('\n\n');
           }
@@ -809,11 +1060,15 @@ Future<ReaderPagination?> paginateReader({
               pageStart: pageStart,
               left:
                   left +
-                  (width - font - (format.ruby.isEmpty ? 0 : font * .52)) / 2,
+                  (width - colFont - (format.ruby.isEmpty ? 0 : colFont * .52)) /
+                      2,
               indent: indent + alignmentOffset,
-              font: font,
+              font: colFont,
               extra: extra,
               format: format,
+              headingFont: activeHeading != null ? colFont : null,
+              headingWeight: colWeight,
+              headingColor: colColor,
             ),
           );
           fragments.add(

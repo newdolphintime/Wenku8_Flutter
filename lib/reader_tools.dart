@@ -1616,6 +1616,14 @@ class _ReaderToolsState extends State<ReaderTools>
               _readerPreferences.justify,
               (v) => _preferences(_readerPreferences.copyWith(justify: v)),
             ),
+            _switch(
+              context,
+              'EPUB 章节标题样式',
+              _readerPreferences.epubHeadingStyles,
+              (v) => _preferences(
+                _readerPreferences.copyWith(epubHeadingStyles: v),
+              ),
+            ),
           ],
         ),
       ),

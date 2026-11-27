@@ -1,8 +1,9 @@
 import 'package:html/dom.dart';
+import 'reader_heading_style.dart';
 import 'reader_rich_content.dart';
 import 'reader_languages.dart';
 
-const epubPublisherLanguageVersion = 3;
+const epubPublisherLanguageVersion = 5;
 
 String epubSemantic(Element node) =>
     '${node.attributes['epub:type'] ?? ''} ${node.attributes['role'] ?? ''}';
@@ -38,6 +39,8 @@ class EpubRichText {
   String _align = '', _writing = '';
   String _language = '';
   double _opacity = 1;
+  ReaderHeadingStyle? _heading;
+  Element? _headingNode;
   bool get isNotEmpty => _text.isNotEmpty;
   int get length => _text.length;
   String inherited(Element? node, String name) {
@@ -132,9 +135,11 @@ class EpubRichText {
     return cjk >= 32 && cjk * 10 >= letters * 9 ? '' : language;
   }
 
-  void begin(Element node) {
+  void begin(Element node, {bool isLeadingTitle = false}) {
     _language = _documentLanguage;
     _opacity = 1;
+    _heading = null;
+    _headingNode = null;
     var languageFound = false;
     var documentDefault = false;
     for (Element? at = node; at != null; at = at.parent) {
@@ -159,22 +164,142 @@ class EpubRichText {
         : writing.startsWith('vertical')
         ? 'vertical'
         : 'horizontal';
+    final resolvedHeading = resolveHeadingStyle(
+      node,
+      isLeadingTitle: isLeadingTitle,
+    );
+    if (resolvedHeading != null) {
+      _heading = resolvedHeading;
+      _headingNode = node;
+    }
+  }
+
+  /// Resolves a [ReaderHeadingStyle] if [node] is a semantic heading (`h1`–`h6`)
+  /// or a styled chapter-title block, including common single-child wrapper
+  /// patterns such as `<div class="chapter-head"><h1>...</h1></div>` and
+  /// `<h1><span class="accent">...</span></h1>`.
+  ReaderHeadingStyle? resolveHeadingStyle(
+    Element node, {
+    bool isLeadingTitle = false,
+  }) {
+    final tag = node.localName ?? '';
+    final level = ReaderHeadingStyle.headingLevelForTag(tag);
+    final own = <String, String>{...?styles[node]};
+    final parent = node.parent;
+    final parentTag = parent?.localName ?? '';
+    // Carry wrapper box styling (border/background/padding) when a heading is
+    // the sole block child of a dedicated heading wrapper (`header`/`div`/`section`).
+    if (parent != null &&
+        const {'div', 'header', 'section'}.contains(parentTag) &&
+        parent.children.length == 1 &&
+        styles[parent] != null) {
+      final parentStyles = styles[parent]!;
+      final parentIsHeader =
+          parentTag == 'header' ||
+          ReaderHeadingStyle.isHeadingCandidate(
+            tag: parentTag,
+            className: parent.className,
+            id: parent.id,
+            semantic: epubSemantic(parent),
+            ownStyles: parentStyles,
+            isLeadingTitle: isLeadingTitle,
+          );
+      if (level > 0 || parentIsHeader) {
+        for (final entry in parentStyles.entries) {
+          own.putIfAbsent(entry.key, () => entry.value);
+        }
+      }
+    }
+    // Carry inline single-span typography when the entire heading text is
+    // wrapped in a styled span (`<h1><span class="ch">...</span></h1>`).
+    if (node.children.length == 1 &&
+        node.children.first.localName == 'span' &&
+        node.text.trim().isNotEmpty &&
+        node.text.trim() == node.children.first.text.trim()) {
+      final spanStyles = styles[node.children.first];
+      if (spanStyles != null) {
+        for (final entry in spanStyles.entries) {
+          own[entry.key] = entry.value;
+        }
+      }
+    }
+    final textLength = node.text.trim().length;
+    final candidate = ReaderHeadingStyle.isHeadingCandidate(
+      tag: tag,
+      className: node.className,
+      id: node.id,
+      semantic: epubSemantic(node),
+      ownStyles: own,
+      isLeadingTitle: isLeadingTitle && textLength > 0 && textLength <= 120,
+    );
+    if (!candidate) return null;
+    // Avoid misclassifying long body prose inside a `<div class="chapter">`
+    // wrapper when `node` itself is a generic `<p>` without heading class/id.
+    if (level == 0 &&
+        textLength > 160 &&
+        !ReaderHeadingStyle.isHeadingCandidate(
+          tag: tag,
+          className: node.className,
+          id: node.id,
+          semantic: epubSemantic(node),
+          ownStyles: const {},
+          isLeadingTitle: false,
+        )) {
+      return null;
+    }
+    const inheritedKeys = [
+      'font-size',
+      'font-weight',
+      'font-style',
+      'line-height',
+      'letter-spacing',
+      'text-decoration',
+      'text-transform',
+      'text-indent',
+      'color',
+    ];
+    final inheritedProps = <String, String>{};
+    for (final key in inheritedKeys) {
+      final value = inherited(node, key);
+      if (value.isNotEmpty) inheritedProps[key] = value;
+    }
+    return ReaderHeadingStyle.fromProperties(
+      own,
+      inherited: inheritedProps,
+      level: level,
+    );
   }
 
   int _mask(Element? node) {
     var mask = 0;
-    final weight = inherited(node, 'font-weight');
-    if (weight == 'bold' ||
-        weight == 'bolder' ||
-        (int.tryParse(weight) ?? 0) >= 600) {
-      mask |= 1;
+    if (_heading == null) {
+      final weight = inherited(node, 'font-weight');
+      if (weight == 'bold' ||
+          weight == 'bolder' ||
+          (int.tryParse(weight) ?? 0) >= 600) {
+        mask |= 1;
+      }
+      if (inherited(node, 'font-style').contains('italic') ||
+          inherited(node, 'font-style') == 'oblique') {
+        mask |= 2;
+      }
+      if (inherited(node, 'text-decoration').contains('underline')) mask |= 4;
     }
-    if (inherited(node, 'font-style').contains('italic') ||
-        inherited(node, 'font-style') == 'oblique') {
-      mask |= 2;
-    }
-    if (inherited(node, 'text-decoration').contains('underline')) mask |= 4;
     for (var at = node; at != null; at = at.parent) {
+      if (_heading != null && identical(at, _headingNode)) break;
+      if (_heading != null) {
+        final weight = styles[at]?['font-weight'] ?? '';
+        if (weight == 'bold' ||
+            weight == 'bolder' ||
+            (int.tryParse(weight) ?? 0) >= 600) {
+          mask |= 1;
+        }
+        final fontStyle = styles[at]?['font-style'] ?? '';
+        if (fontStyle.contains('italic') || fontStyle == 'oblique') mask |= 2;
+        if ((styles[at]?['text-decoration'] ?? '').contains('underline')) {
+          mask |= 4;
+        }
+      }
       if ({'b', 'strong'}.contains(at.localName)) mask |= 1;
       if ({'i', 'em'}.contains(at.localName)) mask |= 2;
       if (at.localName == 'u') mask |= 4;
@@ -291,6 +416,7 @@ class EpubRichText {
         writing: _writing,
         language: _language,
         opacity: _opacity,
+        heading: _heading,
         ruby: List.unmodifiable(_ruby),
         references: List.unmodifiable(_refs),
         emphasis: List.unmodifiable(_emphasis),

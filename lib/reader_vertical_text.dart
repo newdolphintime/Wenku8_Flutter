@@ -18,7 +18,7 @@ import 'reader_rich_content.dart';
 class ReaderGlyphCache {
   ReaderGlyphCache({this.capacity = 1024});
   final int capacity;
-  final _painters = <(String, int, double, bool), TextPainter>{};
+  final _painters = <(String, int, double, bool, int, int, int), TextPainter>{};
   TextStyle? _style;
   int debugShapeCount = 0;
 
@@ -27,38 +27,69 @@ class ReaderGlyphCache {
     TextStyle style, {
     int emphasis = 0,
     double opacity = 1,
-  }) => _painter(text, style, emphasis, opacity, false);
+    double? fontSize,
+    FontWeight? fontWeight,
+    int? color,
+  }) => _painter(
+    text,
+    style,
+    emphasis,
+    opacity,
+    false,
+    fontSize: fontSize,
+    fontWeight: fontWeight,
+    color: color,
+  );
 
   /// Ruby uses the same bounded LRU without changing the base text style.
-  TextPainter rubyPainter(String text, TextStyle style, {double opacity = 1}) =>
-      _painter(text, style, 0, opacity, true);
+  TextPainter rubyPainter(
+    String text,
+    TextStyle style, {
+    double opacity = 1,
+    int? color,
+  }) => _painter(text, style, 0, opacity, true, color: color);
 
   TextPainter _painter(
     String text,
     TextStyle style,
     int emphasis,
     double opacity,
-    bool ruby,
-  ) {
+    bool ruby, {
+    double? fontSize,
+    FontWeight? fontWeight,
+    int? color,
+  }) {
     if (_style != style) {
       clear();
       _style = style;
     }
-    final key = (text, emphasis, opacity, ruby);
+    final key = (
+      text,
+      emphasis,
+      opacity,
+      ruby,
+      fontSize == null ? 0 : (fontSize * 10).round(),
+      fontWeight?.value ?? 0,
+      color ?? 0,
+    );
     final cached = _painters.remove(key);
     if (cached != null) {
       _painters[key] = cached;
       return cached;
     }
+    final baseColor = color != null ? Color(color) : style.color;
     final painter = TextPainter(
       text: TextSpan(
         text: text,
         style: ReaderRichParagraph.emphasized(
           style.copyWith(
-            fontSize: ruby ? (style.fontSize ?? 19) * .48 : style.fontSize,
+            fontSize: ruby
+                ? (fontSize ?? style.fontSize ?? 19) * .48
+                : (fontSize ?? style.fontSize),
+            fontWeight: fontWeight ?? style.fontWeight,
             height: 1,
             letterSpacing: 0,
-            color: style.color?.withValues(alpha: style.color!.a * opacity),
+            color: baseColor?.withValues(alpha: baseColor.a * opacity),
           ),
           emphasis,
         ),
@@ -787,6 +818,9 @@ class RenderReaderVerticalText extends RenderBox
       _style,
       emphasis: glyph.emphasis,
       opacity: glyph.opacity,
+      fontSize: glyph.fontSize,
+      fontWeight: glyph.fontWeight,
+      color: glyph.color,
     );
     var centre = rect.center;
     if ('，。、'.contains(glyph.text)) {
@@ -826,6 +860,7 @@ class RenderReaderVerticalText extends RenderBox
           letters[i],
           _style,
           opacity: glyph.opacity,
+          color: glyph.color,
         );
         label.paint(
           canvas,

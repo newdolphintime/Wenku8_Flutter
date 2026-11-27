@@ -727,7 +727,9 @@ ImportedBook _epub(
     });
     final imageLayouts = {
       for (final image in document.querySelectorAll('img, image'))
-        image: LocalImageLayout.fromProperties(styles[image] ?? {}),
+        image: LocalImageLayout.fromProperties(
+          epubImageProperties(image, styles),
+        ),
     };
     final rich = EpubRichText(
       styles,
@@ -737,12 +739,22 @@ ImportedBook _epub(
       baseLanguage: field('language'),
       languageRoot: document.body,
     );
-    ReaderBlockSpacing blockSpacing(html.Element node) {
+    ReaderBlockSpacing blockSpacing(
+      html.Element node, {
+      bool excludePadding = false,
+    }) {
       final writing = rich.inherited(node, 'writing-mode').isNotEmpty
           ? rich.inherited(node, 'writing-mode')
           : rich.inherited(node, '-epub-writing-mode');
+      final raw = styles[node] ?? const <String, String>{};
+      final props = !excludePadding || raw.isEmpty
+          ? raw
+          : {
+              for (final e in raw.entries)
+                if (!e.key.startsWith('padding')) e.key: e.value,
+            };
       return ReaderBlockSpacing.fromProperties(
-        styles[node] ?? {},
+        props,
         vertical: writing.startsWith('vertical'),
       );
     }
@@ -863,7 +875,13 @@ ImportedBook _epub(
           : autoTitles
           ? '第 ${chapters.length + 1} 章'
           : '正文片段 ${chapters.length + 1}';
+      ReaderRichParagraph? chapterHeading;
       if (output.isNotEmpty && output.first == title && output.length > 1) {
+        final stripped = formats[0];
+        if (stripped != null &&
+            (stripped.heading != null || !stripped.empty)) {
+          chapterHeading = stripped;
+        }
         output.removeAt(0);
         final shifted = {
           for (final e in formats.entries)
@@ -883,6 +901,7 @@ ImportedBook _epub(
       var body = ReaderRichBody(
         output,
         formats: formats,
+        heading: chapterHeading,
         notes: {
           for (final note
               in formats.values
@@ -891,7 +910,11 @@ ImportedBook _epub(
                   .toSet())
             note: ?notes[note],
         },
-        revision: preserveRichText && (formats.isNotEmpty || notes.isNotEmpty)
+        revision:
+            preserveRichText &&
+                (formats.isNotEmpty ||
+                    notes.isNotEmpty ||
+                    chapterHeading != null)
             ? 'epub-rich-v$richLayoutLevel'
             : '',
       ).encode();
@@ -1134,10 +1157,13 @@ ImportedBook _epub(
         'p',
         'div',
         'section',
+        'header',
         'h1',
         'h2',
         'h3',
         'h4',
+        'h5',
+        'h6',
         'blockquote',
         'li',
         'br',
@@ -1173,7 +1199,9 @@ ImportedBook _epub(
           );
         }
         rememberAnchor();
-        if (preserveRichText) rich.begin(node);
+        if (preserveRichText) {
+          rich.begin(node, isLeadingTitle: output.isEmpty);
+        }
       }
       final first = output.length;
       for (final child in node.nodes) {
@@ -1181,7 +1209,10 @@ ImportedBook _epub(
       }
       if (block) flush();
       if (block && preserveRichText && richLayoutLevel >= 2 && tag != 'br') {
-        final spacing = blockSpacing(node);
+        final hasHeadingBox =
+            output.length > first &&
+            formats[first]?.heading?.hasBoxDecoration == true;
+        final spacing = blockSpacing(node, excludePadding: hasHeadingBox);
         if (output.length > first && !spacing.empty) {
           formats[first] = (formats[first] ?? const ReaderRichParagraph())
               .withSpacing(spacing.start);

@@ -114,6 +114,7 @@ class ReaderPreferences {
     this.catalogueReversed = false,
     this.indent = false,
     this.justify = false,
+    this.epubHeadingStyles = true,
     this.tapPaging = false,
     this.tapBothSidesNext = false,
     this.volumePaging = false,
@@ -148,7 +149,7 @@ class ReaderPreferences {
   double get leftMargin => marginLeft ?? margin;
   double get rightMargin => marginRight ?? margin;
   double get bindingMargin => (leftMargin + rightMargin) / 2;
-  final bool indent, justify, tapPaging, tapBothSidesNext, volumePaging;
+  final bool indent, justify, epubHeadingStyles, tapPaging, tapBothSidesNext, volumePaging;
   final double? brightness;
   final ReaderMode mode;
   final ReaderVerticalLatinOrientation verticalLatinOrientation;
@@ -183,16 +184,17 @@ class ReaderPreferences {
         : '${leftMargin == rightMargin && marginTop == 8 && marginBottom == 8 ? '$leftMargin' : '$leftMargin,$marginTop,$rightMargin,$marginBottom'}:$paragraphGap:$indent:$justify';
     final modeKey = mode == ReaderMode.scroll ? '' : ':${mode.name}';
     final gapKey = paragraphGapOverride ? ':gap=custom' : '';
+    final headingKey = epubHeadingStyles ? '' : ':heading=plain';
     final textKey =
         letterSpacing == .1 && textWeight == ReaderTextWeight.regular
         ? ''
         : ':text=$letterSpacing,${textWeight.name}';
     if (mode == ReaderMode.vertical &&
         verticalLatinOrientation == ReaderVerticalLatinOrientation.upright) {
-      return '$geometry$gapKey$textKey:latin=upright$modeKey';
+      return '$geometry$gapKey$textKey$headingKey:latin=upright$modeKey';
     }
     // Existing preferences retain exactly the same persisted layout key.
-    return '$geometry$gapKey$modeKey$textKey';
+    return '$geometry$gapKey$modeKey$textKey$headingKey';
   }
 
   Color background(bool dark) => switch (paper) {
@@ -229,6 +231,7 @@ class ReaderPreferences {
     if (catalogueReversed) 'catalogueReversed': true,
     'indent': indent,
     'justify': justify,
+    if (!epubHeadingStyles) 'epubHeadingStyles': false,
     'tapPaging': tapPaging,
     'tapBothSidesNext': tapBothSidesNext,
     'volumePaging': volumePaging,
@@ -267,6 +270,7 @@ class ReaderPreferences {
     for (final key in [
       'indent',
       'justify',
+      'epubHeadingStyles',
       'tapPaging',
       'tapBothSidesNext',
       'volumePaging',
@@ -306,6 +310,7 @@ class ReaderPreferences {
       catalogueReversed: json['catalogueReversed'] == true,
       indent: json['indent'] == true,
       justify: json['justify'] == true,
+      epubHeadingStyles: json['epubHeadingStyles'] != false,
       tapPaging: json['tapPaging'] == true,
       tapBothSidesNext: json['tapBothSidesNext'] == true,
       volumePaging: json['volumePaging'] == true,
@@ -362,6 +367,7 @@ class ReaderPreferences {
     bool? catalogueReversed,
     bool? indent,
     bool? justify,
+    bool? epubHeadingStyles,
     bool? tapPaging,
     bool? tapBothSidesNext,
     bool? volumePaging,
@@ -400,6 +406,7 @@ class ReaderPreferences {
     catalogueReversed: catalogueReversed ?? this.catalogueReversed,
     indent: indent ?? this.indent,
     justify: justify ?? this.justify,
+    epubHeadingStyles: epubHeadingStyles ?? this.epubHeadingStyles,
     tapPaging: tapPaging ?? this.tapPaging,
     tapBothSidesNext: tapBothSidesNext ?? this.tapBothSidesNext,
     volumePaging: volumePaging ?? this.volumePaging,
@@ -443,6 +450,7 @@ class ReaderPreferences {
     catalogueReversed: catalogueReversed,
     indent: layout.indent,
     justify: layout.justify,
+    epubHeadingStyles: layout.epubHeadingStyles,
     mode: layout.mode,
     verticalLatinOrientation: layout.verticalLatinOrientation,
     nightTextBrightness: layout.nightTextBrightness,

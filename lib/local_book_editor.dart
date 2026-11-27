@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'app_ui.dart';
 import 'app_interactions.dart' show pushNovelPage, showNovelFeedback;
 import 'catalog.dart';
@@ -270,41 +271,63 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
       Navigator.pop(context, _coverChanged ? LocalBookEditResult.saved : null);
 
   Future<void> _originalFiles() async {
+    var refresh = 0;
     await showJellySheet<void>(
       context: context,
       reduceMotion: widget.library.reduceMotion,
       heightFactor: .72,
-      builder: (_) => ListView(
-        padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-        children: [
-          const ArchiveSection(title: '关联原文件', code: 'LOCAL / ORIGINALS'),
-          const SizedBox(height: 20),
-          for (final original in widget.books.linkedOriginals(widget.book.id))
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: ContentPanel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    AppText(
-                      original.title,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 12),
-                    LocalTextRecovery(
-                      books: widget.books,
-                      bookId: original.id,
-                      documents: widget.documents,
-                      allowCopy: true,
-                      onChanged: () {
-                        if (mounted) setState(() {});
-                      },
-                    ),
-                  ],
+      builder: (sheet) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          final originals = widget.books.linkedOriginals(widget.book.id);
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+            children: [
+              const ArchiveSection(title: '关联原文件', code: 'LOCAL / ORIGINALS'),
+              const SizedBox(height: 20),
+              if (originals.isEmpty)
+                AppText(
+                  '当前书籍已保存独立副本，无外部关联原文件。',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
-            ),
-        ],
+              for (final original in originals)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: ContentPanel(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        AppText(
+                          original.title,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 8),
+                        _LinkedOriginalPathView(
+                          key: ValueKey('original-path-${original.id}-$refresh'),
+                          bookId: original.id,
+                          books: widget.books,
+                          documents: widget.documents,
+                        ),
+                        const SizedBox(height: 12),
+                        LocalTextRecovery(
+                          books: widget.books,
+                          bookId: original.id,
+                          documents: widget.documents,
+                          allowCopy: true,
+                          onChanged: () {
+                            setSheetState(() => refresh++);
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
     if (mounted) setState(() {});
@@ -500,4 +523,110 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
       ],
     ),
   );
+}
+
+class _LinkedOriginalPathView extends StatefulWidget {
+  const _LinkedOriginalPathView({
+    super.key,
+    required this.bookId,
+    required this.books,
+    this.documents,
+  });
+
+  final int bookId;
+  final LocalBookStore books;
+  final BookDocuments? documents;
+
+  @override
+  State<_LinkedOriginalPathView> createState() =>
+      _LinkedOriginalPathViewState();
+}
+
+class _LinkedOriginalPathViewState extends State<_LinkedOriginalPathView> {
+  late final Future<String?> _pathFuture = widget.books.linkedOriginalPath(
+    widget.bookId,
+    resolveReference: (widget.documents ?? BookDocuments()).linkedDocumentPath,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final fileName = widget.books.linkedOriginalName(widget.bookId);
+    return FutureBuilder<String?>(
+      future: _pathFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return AppText(
+            '原文件路径：正在读取…',
+            style: TextStyle(fontSize: 12, color: muted, height: 1.45),
+          );
+        }
+        final path = snapshot.data;
+        final label = path != null && path.isNotEmpty
+            ? path
+            : (fileName != null && fileName.isNotEmpty
+                  ? '$fileName（未能获取完整路径）'
+                  : '未能获取原文件路径');
+        return InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: path == null || path.isEmpty
+              ? null
+              : () async {
+                  await Clipboard.setData(ClipboardData(text: path));
+                  if (context.mounted) {
+                    showNovelFeedback(context, '已复制原文件路径');
+                  }
+                },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: Theme.of(
+                context,
+              ).colorScheme.surfaceContainerHighest.withValues(alpha: .45),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(CupertinoIcons.doc, size: 13, color: muted),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: AppText(
+                        '原文件路径',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: muted,
+                        ),
+                      ),
+                    ),
+                    if (path != null && path.isNotEmpty)
+                      AppText(
+                        '点击复制',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: muted.withValues(alpha: .85),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  label,
+                  key: ValueKey('local-original-path-${widget.bookId}'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.45,
+                    color: Theme.of(context).colorScheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

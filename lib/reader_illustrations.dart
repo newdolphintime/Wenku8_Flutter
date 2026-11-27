@@ -12,6 +12,7 @@ import 'local_platform.dart';
 import 'legacy_transport.dart';
 import 'local_book_media.dart';
 import 'local_image_layout.dart';
+import 'reader_book_layout.dart';
 import 'gallery_save_button.dart';
 
 typedef IllustrationRequest = Future<Uint8List> Function(String url);
@@ -552,20 +553,29 @@ class ReaderIllustrationFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final window = MediaQuery.sizeOf(context);
+    final tabletMaxHeight = fitPage
+        ? null
+        : ReaderBookLayout.portraitTabletImageMaxHeight(window);
     if (preserveSize) {
       return LayoutBuilder(
         builder: (context, constraints) {
+          final boundedHeight = constraints.hasBoundedHeight
+              ? constraints.maxHeight
+              : double.infinity;
           final available = Size(
-            constraints.hasBoundedWidth
-                ? constraints.maxWidth
-                : MediaQuery.sizeOf(context).width,
-            constraints.hasBoundedHeight
-                ? constraints.maxHeight
-                : double.infinity,
+            constraints.hasBoundedWidth ? constraints.maxWidth : window.width,
+            tabletMaxHeight == null
+                ? boundedHeight
+                : math.min(boundedHeight, tabletMaxHeight),
           );
           final target = localLayout.resolve(
             natural: imageSize ?? const Size(32, 32),
             available: available,
+            fontSize: fontSize,
+          );
+          final borderRadius = localLayout.resolveBorderRadius(
+            size: target,
             fontSize: fontSize,
           );
           return AnimatedSize(
@@ -580,7 +590,9 @@ class ReaderIllustrationFrame extends StatelessWidget {
               child: SizedBox(
                 width: target.width,
                 height: target.height,
-                child: child,
+                child: borderRadius == null
+                    ? child
+                    : ClipRRect(borderRadius: borderRadius, child: child),
               ),
             ),
           );
@@ -590,21 +602,35 @@ class ReaderIllustrationFrame extends StatelessWidget {
     if (fitPage) return SizedBox.expand(child: child);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.hasBoundedWidth
+        final maxWidth = constraints.hasBoundedWidth
             ? constraints.maxWidth
-            : MediaQuery.sizeOf(context).width;
+            : window.width;
+        final ratio = imageSize?.aspectRatio ?? .75;
+        var width = maxWidth;
+        var height = width / ratio;
+        if (tabletMaxHeight != null && height > tabletMaxHeight) {
+          height = tabletMaxHeight;
+          width = math.min(maxWidth, height * ratio);
+        }
+        final borderRadius =
+            localLayout.resolveBorderRadius(
+              size: Size(width, height),
+              fontSize: fontSize,
+            ) ??
+            BorderRadius.circular(ArchiveDesign.panelRadius);
         return AnimatedSize(
           duration: MediaQuery.disableAnimationsOf(context)
               ? Duration.zero
               : const Duration(milliseconds: 300),
           curve: Curves.easeOutCubic,
-          alignment: Alignment.topCenter,
-          child: SizedBox(
-            width: width,
-            height: width / (imageSize?.aspectRatio ?? .75),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(ArchiveDesign.panelRadius),
-              child: child,
+          alignment: alignment,
+          child: Align(
+            alignment: Alignment(alignment.x, -1),
+            heightFactor: 1,
+            child: SizedBox(
+              width: width,
+              height: height,
+              child: ClipRRect(borderRadius: borderRadius, child: child),
             ),
           ),
         );
@@ -713,19 +739,36 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                 : null),
         builder: (context, snapshot) {
           final bytes = snapshot.data?.bytes;
-          Widget frame(Widget child) => widget.sizedFrame
-              ? SizedBox.expand(child: child)
-              : ReaderIllustrationFrame(
-                  imageSize: snapshot.data?.size,
-                  fitPage: widget.fullScreen || widget.fitPage,
-                  preserveSize:
-                      !widget.fullScreen &&
-                      widget.url.startsWith('wenku-local:'),
-                  localLayout: widget.localLayout,
-                  fontSize: widget.fontSize,
-                  alignment: widget.alignment,
-                  child: child,
-                );
+          Widget frame(Widget child) {
+            if (widget.sizedFrame) {
+              if (!widget.localLayout.hasBorderRadius) {
+                return SizedBox.expand(child: child);
+              }
+              return LayoutBuilder(
+                builder: (context, constraints) {
+                  final borderRadius = widget.localLayout.resolveBorderRadius(
+                    size: constraints.biggest,
+                    fontSize: widget.fontSize,
+                  );
+                  return SizedBox.expand(
+                    child: borderRadius == null
+                        ? child
+                        : ClipRRect(borderRadius: borderRadius, child: child),
+                  );
+                },
+              );
+            }
+            return ReaderIllustrationFrame(
+              imageSize: snapshot.data?.size,
+              fitPage: widget.fullScreen || widget.fitPage,
+              preserveSize:
+                  !widget.fullScreen && widget.url.startsWith('wenku-local:'),
+              localLayout: widget.localLayout,
+              fontSize: widget.fontSize,
+              alignment: widget.alignment,
+              child: child,
+            );
+          }
           Widget localRetry() => Semantics(
             button: true,
             label: '图片加载失败，点按重试',

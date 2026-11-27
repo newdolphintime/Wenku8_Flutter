@@ -13,8 +13,42 @@ Map<Element, LocalImageLayout> epubImageStyles(
   final properties = epubStyleProperties(document, readStylesheet);
   return {
     for (final image in document.querySelectorAll('img, image'))
-      image: LocalImageLayout.fromProperties(properties[image] ?? {}),
+      image: LocalImageLayout.fromProperties(
+        epubImageProperties(image, properties),
+      ),
   };
+}
+
+/// Returns image CSS properties, inheriting `border-*-radius` from an immediate
+/// wrapper (`div`/`figure`/`span`/`p`) when that wrapper clips overflow and
+/// wraps only this image.
+Map<String, String> epubImageProperties(
+  Element image,
+  Map<Element, Map<String, String>> properties,
+) {
+  final own = properties[image] ?? const <String, String>{};
+  const radiusKeys = [
+    'border-top-left-radius',
+    'border-top-right-radius',
+    'border-bottom-right-radius',
+    'border-bottom-left-radius',
+  ];
+  if (radiusKeys.any(own.containsKey)) return own;
+  final parent = image.parent;
+  if (parent == null) return own;
+  final parentProps = properties[parent];
+  if (parentProps == null) return own;
+  final overflow = parentProps['overflow'];
+  if ((overflow == 'hidden' || overflow == 'clip') &&
+      radiusKeys.any(parentProps.containsKey) &&
+      parent.children.length == 1 &&
+      parent.text.trim().isEmpty) {
+    return {
+      ...own,
+      for (final key in radiusKeys) key: ?parentProps[key],
+    };
+  }
+  return own;
 }
 
 Map<Element, Map<String, String>> epubStyleProperties(
@@ -29,9 +63,43 @@ Map<Element, Map<String, String>> epubStyleProperties(
     'text-align',
     'writing-mode',
     '-epub-writing-mode',
+    'font-size',
     'font-weight',
     'font-style',
+    'line-height',
+    'letter-spacing',
     'text-decoration',
+    'text-transform',
+    'text-indent',
+    'color',
+    'background',
+    'background-color',
+    'border',
+    'border-top',
+    'border-right',
+    'border-bottom',
+    'border-left',
+    'border-width',
+    'border-style',
+    'border-color',
+    'border-top-width',
+    'border-right-width',
+    'border-bottom-width',
+    'border-left-width',
+    'border-top-style',
+    'border-right-style',
+    'border-bottom-style',
+    'border-left-style',
+    'border-top-color',
+    'border-right-color',
+    'border-bottom-color',
+    'border-left-color',
+    'border-radius',
+    'border-top-left-radius',
+    'border-top-right-radius',
+    'border-bottom-right-radius',
+    'border-bottom-left-radius',
+    'overflow',
     'opacity',
     'display',
     'break-before',
@@ -112,6 +180,57 @@ Map<Element, Map<String, String>> epubStyleProperties(
           continue;
         }
         expanded.addAll({'$name-start': parts.first, '$name-end': parts.last});
+      } else if (name == 'border' ||
+          name == 'border-top' ||
+          name == 'border-right' ||
+          name == 'border-bottom' ||
+          name == 'border-left') {
+        final parsed = _parseBorderShorthand(value);
+        if (parsed == null) continue;
+        final sides = name == 'border'
+            ? const ['top', 'right', 'bottom', 'left']
+            : [name.substring('border-'.length)];
+        for (final side in sides) {
+          expanded['border-$side-width'] = parsed.width;
+          expanded['border-$side-style'] = parsed.style;
+          expanded['border-$side-color'] = parsed.color;
+        }
+      } else if (name == 'border-width' ||
+          name == 'border-style' ||
+          name == 'border-color') {
+        final parts = _splitCssValues(value);
+        if (parts.isEmpty || parts.length > 4) continue;
+        final suffix = name.substring('border-'.length);
+        expanded.addAll({
+          'border-top-$suffix': parts[0],
+          'border-right-$suffix': parts.length > 1 ? parts[1] : parts[0],
+          'border-bottom-$suffix': parts.length > 2 ? parts[2] : parts[0],
+          'border-left-$suffix': parts.length > 3
+              ? parts[3]
+              : parts.length > 1
+              ? parts[1]
+              : parts[0],
+        });
+      } else if (name == 'border-radius') {
+        expanded['border-radius'] = value;
+        final horizontal = value.split('/').first.trim();
+        final parts = horizontal
+            .split(RegExp(r'\s+'))
+            .where((p) => p.isNotEmpty)
+            .toList();
+        if (parts.isNotEmpty && parts.length <= 4) {
+          expanded.addAll({
+            'border-top-left-radius': parts[0],
+            'border-top-right-radius': parts.length > 1 ? parts[1] : parts[0],
+            'border-bottom-right-radius':
+                parts.length > 2 ? parts[2] : parts[0],
+            'border-bottom-left-radius': parts.length > 3
+                ? parts[3]
+                : parts.length > 1
+                ? parts[1]
+                : parts[0],
+          });
+        }
       } else {
         expanded[name] = value;
       }
@@ -295,4 +414,67 @@ Iterable<({int offset, String character})> _cssBoundaries(String text) sync* {
       yield (offset: i, character: ';');
     }
   }
+}
+
+List<String> _splitCssValues(String value) {
+  final result = <String>[];
+  final buffer = StringBuffer();
+  var depth = 0;
+  for (var i = 0; i < value.length; i++) {
+    final code = value.codeUnitAt(i);
+    if (code == 40) {
+      depth++;
+      buffer.writeCharCode(code);
+    } else if (code == 41) {
+      if (depth > 0) depth--;
+      buffer.writeCharCode(code);
+    } else if (depth == 0 && (code == 32 || code == 9 || code == 10 || code == 13)) {
+      if (buffer.isNotEmpty) {
+        result.add(buffer.toString());
+        buffer.clear();
+      }
+    } else {
+      buffer.writeCharCode(code);
+    }
+  }
+  if (buffer.isNotEmpty) result.add(buffer.toString());
+  return result;
+}
+
+({String width, String style, String color})? _parseBorderShorthand(
+  String value,
+) {
+  const styles = {
+    'none',
+    'hidden',
+    'solid',
+    'double',
+    'dashed',
+    'dotted',
+    'groove',
+    'ridge',
+    'inset',
+    'outset',
+  };
+  const widthKeywords = {'thin', 'medium', 'thick'};
+  final parts = _splitCssValues(value);
+  if (parts.isEmpty || parts.length > 3) return null;
+  var width = 'medium', style = 'none', color = 'currentcolor';
+  var matched = false;
+  for (final part in parts) {
+    if (styles.contains(part)) {
+      style = part;
+      matched = true;
+    } else if (widthKeywords.contains(part) ||
+        part == '0' ||
+        RegExp(r'^(\d+(?:\.\d+)?|\.\d+)(em|rem|px|pt)$').hasMatch(part)) {
+      width = part;
+      matched = true;
+    } else {
+      color = part;
+      matched = true;
+    }
+  }
+  if (!matched) return null;
+  return (width: width, style: style, color: color);
 }

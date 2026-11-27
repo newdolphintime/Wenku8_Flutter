@@ -23,6 +23,36 @@ extension LocalLinkedBooks on LocalBookStore {
     for (final original in _series[id]?.volumes.map((v) => v.bookId) ?? [id])
       if (isLinkedBook(original) && _books[original] != null) _books[original]!,
   ];
+  String? linkedOriginalReference(int id) =>
+      (_sources[id]?['linkedText']?['reference'] ??
+              _sources[id]?['linkedOriginal']?['reference'])
+          as String?;
+  String? linkedOriginalName(int id) =>
+      (_sources[id]?['linkedOriginal']?['name'] ?? _sources[id]?['name'])
+          as String?;
+  Future<String?> linkedOriginalPath(
+    int id, {
+    Future<String?> Function(String reference)? resolveReference,
+  }) async {
+    final reference = linkedOriginalReference(id);
+    if (reference == null || reference.isEmpty) return null;
+    if (resolveReference != null) {
+      final resolved = await resolveReference(reference);
+      if (resolved != null && resolved.isNotEmpty) return resolved;
+    }
+    if (reference.startsWith('file://')) {
+      try {
+        return Uri.parse(reference).toFilePath();
+      } catch (_) {
+        return reference;
+      }
+    }
+    if (reference.startsWith('/') ||
+        RegExp(r'^[A-Za-z]:[\\/]').hasMatch(reference)) {
+      return reference;
+    }
+    return null;
+  }
 
   Future<void> _releaseUnusedTextReference(String reference) async {
     if (_sources.values.any(

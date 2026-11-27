@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'app_ui.dart';
 import 'app_search_field.dart';
 import 'reader_content.dart';
+import 'reader_heading_style.dart';
 import 'reader_rich_content.dart';
 import 'reader_annotations.dart';
 import 'reader_underline.dart';
@@ -281,6 +282,10 @@ class ReaderHighlightText extends StatelessWidget {
     this.underlines,
     this.annotations,
     this.continuesParagraph = false,
+    this.epubHeadingStyles = true,
+    this.paperBackground,
+    this.firstSlice = true,
+    this.lastSlice = true,
   });
   final int index;
   final int? chapter;
@@ -298,12 +303,23 @@ class ReaderHighlightText extends StatelessWidget {
 
   /// A paginated slice ends before its source paragraph's real final line.
   final bool continuesParagraph;
-  Widget _annotate(BuildContext context, Widget text) => format == null
+  final bool epubHeadingStyles;
+  final Color? paperBackground;
+  final bool firstSlice;
+  final bool lastSlice;
+
+  ReaderHeadingStyle? get _activeHeading =>
+      epubHeadingStyles ? format?.heading : null;
+
+  Widget _annotate(BuildContext context, Widget text, Color? paperBg) =>
+      format == null
       ? text
       : ReaderAnnotations(
           format: format!,
           style: format!.textStyle(
             DefaultTextStyle.of(context).style.merge(style),
+            epubHeadingStyles: epubHeadingStyles,
+            paperBackground: paperBg,
           ),
           scaler: MediaQuery.textScalerOf(context),
           prefix: indent ? readerIndentLength : 0,
@@ -312,7 +328,14 @@ class ReaderHighlightText extends StatelessWidget {
         );
 
   Widget _paragraph(BuildContext context, List<InlineSpan> children) {
-    final effectiveStyle = format?.textStyle(style) ?? style;
+    final paperBg = paperBackground ?? Theme.of(context).scaffoldBackgroundColor;
+    final effectiveStyle =
+        format?.textStyle(
+          style,
+          epubHeadingStyles: epubHeadingStyles,
+          paperBackground: paperBg,
+        ) ??
+        style;
     final alignment = format?.textAlign(textAlign) ?? textAlign;
     Widget text({double? continuationWidth}) => Text.rich(
       readerParagraphSpan(
@@ -328,7 +351,7 @@ class ReaderHighlightText extends StatelessWidget {
           ? TextOverflow.clip
           : null,
     );
-    return _annotate(
+    Widget result = _annotate(
       context,
       continuesParagraph && alignment == TextAlign.justify
           ? LayoutBuilder(
@@ -336,13 +359,35 @@ class ReaderHighlightText extends StatelessWidget {
                   text(continuationWidth: constraints.maxWidth),
             )
           : text(),
+      paperBg,
     );
+    final heading = _activeHeading;
+    if (heading != null && heading.hasBoxDecoration) {
+      final baseFont = MediaQuery.textScalerOf(
+        context,
+      ).scale(style.fontSize ?? 19);
+      result = SizedBox(
+        width: double.infinity,
+        child: ReaderHeadingBox(
+          heading: heading,
+          baseFont: baseFont,
+          resolvedTextColor:
+              effectiveStyle.color ?? Theme.of(context).colorScheme.onSurface,
+          paperBackground: paperBg,
+          firstSlice: firstSlice,
+          lastSlice: lastSlice,
+          child: result,
+        ),
+      );
+    }
+    return result;
   }
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: Listenable.merge([match, ?underlineChanges]),
     builder: (context, _) {
+      final displayText = _activeHeading?.transformText(text) ?? text;
       final selected = match.value;
       final marked =
           (annotations?.call() ??
@@ -369,23 +414,23 @@ class ReaderHighlightText extends StatelessWidget {
       if (!matching && marked.isEmpty) {
         return _paragraph(
           context,
-          format?.spans(text) ?? [TextSpan(text: text)],
+          format?.spans(displayText) ?? [TextSpan(text: displayText)],
         );
       }
       final matchStart = matching
-          ? (selected.start - sourceStart).clamp(0, text.length)
+          ? (selected.start - sourceStart).clamp(0, displayText.length)
           : 0;
       final matchEnd = matching
-          ? (selected.end - sourceStart).clamp(matchStart, text.length)
+          ? (selected.end - sourceStart).clamp(matchStart, displayText.length)
           : 0;
       final points = <int>{
         0,
-        text.length,
+        displayText.length,
         if (matching) ...[matchStart, matchEnd],
       };
       for (final range in marked) {
-        points.add(range.start.clamp(0, text.length));
-        points.add(range.end.clamp(0, text.length));
+        points.add(range.start.clamp(0, displayText.length));
+        points.add(range.end.clamp(0, displayText.length));
       }
       final boundaries = points.toList()..sort();
       final spans = <InlineSpan>[];
@@ -407,8 +452,10 @@ class ReaderHighlightText extends StatelessWidget {
         spans.add(
           TextSpan(
             children:
-                format?.slice(start, end).spans(text.substring(start, end)) ??
-                [TextSpan(text: text.substring(start, end))],
+                format
+                    ?.slice(start, end)
+                    .spans(displayText.substring(start, end)) ??
+                [TextSpan(text: displayText.substring(start, end))],
             style: TextStyle(
               backgroundColor: highlighted
                   ? Theme.of(

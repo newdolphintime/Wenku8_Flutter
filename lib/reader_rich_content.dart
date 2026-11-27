@@ -4,6 +4,7 @@ import 'package:flutter/painting.dart';
 import 'package:characters/characters.dart';
 import 'reader_coordinate_map.dart';
 import 'reader_block_spacing.dart';
+import 'reader_heading_style.dart';
 import 'reader_languages.dart';
 
 class ReaderRuby {
@@ -238,6 +239,7 @@ class ReaderRichParagraph {
     this.spacing = const ReaderBlockSpacing(),
     this.language = '',
     this.opacity = 1,
+    this.heading,
   });
   final String alignment, writing;
   final bool rule;
@@ -248,6 +250,7 @@ class ReaderRichParagraph {
   final ReaderBlockSpacing spacing;
   final String language;
   final double opacity;
+  final ReaderHeadingStyle? heading;
   ReaderRichParagraph withReferences(List<ReaderNoteReference> value) =>
       ReaderRichParagraph(
         alignment: alignment,
@@ -261,6 +264,7 @@ class ReaderRichParagraph {
         spacing: spacing,
         language: language,
         opacity: opacity,
+        heading: heading,
       );
   ReaderRichParagraph withBreaks({bool before = false, bool after = false}) =>
       ReaderRichParagraph(
@@ -275,6 +279,7 @@ class ReaderRichParagraph {
         spacing: spacing,
         language: language,
         opacity: opacity,
+        heading: heading,
       );
   ReaderRichParagraph withSpacing(ReaderBlockSpacing value) =>
       ReaderRichParagraph(
@@ -289,6 +294,7 @@ class ReaderRichParagraph {
         spacing: spacing.merge(value),
         language: language,
         opacity: opacity,
+        heading: heading,
       );
   ReaderRichParagraph replaceSpacing(ReaderBlockSpacing value) =>
       ReaderRichParagraph(
@@ -303,8 +309,9 @@ class ReaderRichParagraph {
         spacing: value,
         language: language,
         opacity: opacity,
+        heading: heading,
       );
-  ReaderRichParagraph withPublisherLanguage(ReaderRichParagraph value) =>
+  ReaderRichParagraph withHeading(ReaderHeadingStyle? value) =>
       ReaderRichParagraph(
         alignment: alignment,
         writing: writing,
@@ -315,8 +322,24 @@ class ReaderRichParagraph {
         breakBefore: breakBefore,
         breakAfter: breakAfter,
         spacing: spacing,
+        language: language,
+        opacity: opacity,
+        heading: value,
+      );
+  ReaderRichParagraph withPublisherLanguage(ReaderRichParagraph value) =>
+      ReaderRichParagraph(
+        alignment: alignment.isEmpty ? value.alignment : alignment,
+        writing: writing,
+        rule: rule,
+        ruby: ruby,
+        references: references,
+        emphasis: emphasis,
+        breakBefore: breakBefore,
+        breakAfter: breakAfter,
+        spacing: spacing,
         language: value.language,
         opacity: value.opacity,
+        heading: value.heading,
       );
   ReaderRichParagraph get withoutSpacing =>
       spacing.empty ? this : replaceSpacing(const ReaderBlockSpacing());
@@ -335,8 +358,10 @@ class ReaderRichParagraph {
     defaultGap: defaultGap,
     overrideGap: overrideGap,
   );
-  bool get allowsIndent =>
-      !const {'center', 'right', 'end'}.contains(alignment);
+  bool allowsIndentFor({bool epubHeadingStyles = true}) =>
+      !const {'center', 'right', 'end'}.contains(alignment) &&
+      (!epubHeadingStyles || heading == null || heading!.allowsIndent);
+  bool get allowsIndent => allowsIndentFor();
   bool get empty =>
       alignment.isEmpty &&
       writing.isEmpty &&
@@ -348,7 +373,8 @@ class ReaderRichParagraph {
       !breakAfter &&
       spacing.empty &&
       language.isEmpty &&
-      opacity == 1;
+      opacity == 1 &&
+      heading == null;
   int emphasisAt(int offset) {
     var mask = 0;
     for (final run in emphasis) {
@@ -393,20 +419,29 @@ class ReaderRichParagraph {
     'justify' => TextAlign.justify,
     _ => fallback,
   };
-  TextStyle textStyle(TextStyle original) {
-    final ink = opacity == 1 || original.color == null
-        ? original
-        : original.copyWith(
-            color: original.color!.withValues(
-              alpha: original.color!.a * opacity,
-            ),
+  TextStyle textStyle(
+    TextStyle original, {
+    bool epubHeadingStyles = true,
+    Color? paperBackground,
+  }) {
+    final styled = heading != null && epubHeadingStyles
+        ? heading!.applyTextStyle(
+            original,
+            paperBackground: paperBackground,
+            enabled: epubHeadingStyles,
+          )
+        : original;
+    final ink = opacity == 1 || styled.color == null
+        ? styled
+        : styled.copyWith(
+            color: styled.color!.withValues(alpha: styled.color!.a * opacity),
           );
     return ruby.isEmpty
         ? ink
         : ink.copyWith(
             // CJK fonts can have taller ink than their nominal font size. Ruby
             // needs real leading above the base, shared by paint and pagination.
-            height: (original.height ?? 1.72) < 2.5 ? 2.5 : original.height,
+            height: (ink.height ?? 1.72) < 2.5 ? 2.5 : ink.height,
             leadingDistribution: TextLeadingDistribution.proportional,
           );
   }
@@ -420,6 +455,7 @@ class ReaderRichParagraph {
     if (breakBefore) 'breakBefore': true,
     if (breakAfter) 'breakAfter': true,
     if (!spacing.empty) 'spacing': spacing.toJson(),
+    if (heading != null && !heading!.empty) 'heading': heading!.toJson(),
     if (emphasis.isNotEmpty)
       'emphasis': emphasis.map((r) => r.toJson()).toList(),
     if (ruby.isNotEmpty) 'ruby': ruby.map((r) => r.toJson()).toList(),
@@ -432,6 +468,7 @@ class ReaderRichParagraph {
     language: language,
     opacity: opacity,
     rule: rule,
+    heading: heading,
     breakBefore: breakBefore && start == 0,
     breakAfter: breakAfter,
     spacing: ReaderBlockSpacing(
@@ -514,6 +551,7 @@ class ReaderRichParagraph {
       breakBefore: value['breakBefore'] == true,
       breakAfter: value['breakAfter'] == true,
       spacing: ReaderBlockSpacing.fromJson(value['spacing']),
+      heading: ReaderHeadingStyle.fromJson(value['heading']),
       emphasis: [
         for (final r
             in value['emphasis'] is List ? value['emphasis'] as List : const [])
@@ -552,6 +590,7 @@ class ReaderRichBody {
     this.notes = const {},
     this.revision = '',
     this.coordinateMap,
+    this.heading,
   });
   static const prefix = '<!--reader-rich-v1:';
   final List<String> paragraphs;
@@ -559,13 +598,15 @@ class ReaderRichBody {
   final Map<String, String> notes;
   final String revision;
   final ReaderCoordinateMap? coordinateMap;
+  final ReaderRichParagraph? heading;
   String encode() {
     if (paragraphs.isEmpty) return '';
     final body = paragraphs.join('\n\n');
     if (formats.isEmpty &&
         notes.isEmpty &&
         revision.isEmpty &&
-        coordinateMap == null) {
+        coordinateMap == null &&
+        (heading == null || heading!.empty)) {
       return body;
     }
     final meta = jsonEncode({
@@ -574,6 +615,7 @@ class ReaderRichBody {
       'notes': notes,
       if (revision.isNotEmpty) 'revision': revision,
       if (coordinateMap != null) 'coordinates': coordinateMap!.toJson(),
+      if (heading != null && !heading!.empty) 'heading': heading!.toJson(),
     });
     return '$body\n\n$prefix${base64Url.encode(utf8.encode(meta))}-->';
   }
@@ -585,6 +627,7 @@ class ReaderRichBody {
         notes = <String, String>{};
     var revision = '';
     ReaderCoordinateMap? coordinates;
+    ReaderRichParagraph? heading;
     for (final part in source.split('\n\n')) {
       if (!part.startsWith(prefix) || !part.endsWith('-->')) {
         paragraphs.add(part);
@@ -613,6 +656,13 @@ class ReaderRichBody {
           paragraphs.join('\n\n').length,
         );
       }
+      if (value['heading'] is Map) {
+        final parsed = ReaderRichParagraph.fromJson(
+          value['heading'] as Map,
+          4096,
+        );
+        if (!parsed.empty) heading = parsed;
+      }
       for (final e in (value['blocks'] as Map).entries) {
         final index = int.tryParse('${e.key}');
         if (index != null &&
@@ -637,6 +687,7 @@ class ReaderRichBody {
       notes: notes,
       revision: revision,
       coordinateMap: coordinates,
+      heading: heading,
     );
   }
 }

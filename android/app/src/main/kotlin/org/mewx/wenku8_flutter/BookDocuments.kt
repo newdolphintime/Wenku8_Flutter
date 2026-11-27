@@ -165,6 +165,7 @@ class BookDocuments internal constructor(
             "readLinkedBytes" -> background(result, linked = true) { links.bytes(call.argument<String>("reference") ?: "",
                 call.argument<Number>("offset")!!.toLong(), call.argument<Number>("size")!!.toLong(), call.argument<Number>("modified")!!.toLong()) }
             "releaseLinkedText" -> background(result) { links.release(call.argument<String>("reference") ?: ""); null }
+            "linkedDocumentPath" -> background(result) { links.displayPath(call.argument<String>("reference") ?: "") }
             "openLinkedDocument" -> background(result, linked = true) { links.openDocument(call.argument<String>("reference") ?: "",
                 call.argument<Number>("size")?.toLong(), call.argument<Number>("modified")?.toLong(), call.argument<String>("purpose"), call.argument<Boolean>("computeDigest") == true) }
             "closeLinkedDocument" -> background(result) { links.closeDocument(call.argument<String>("lease") ?: ""); null }
