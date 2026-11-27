@@ -209,7 +209,7 @@ abstract final class AppControls {
     return Color.lerp(
       scheme.surface,
       scheme.onSurface,
-      scheme.brightness == Brightness.dark ? .16 : .10,
+      scheme.brightness == Brightness.dark ? .22 : .10,
     )!;
   }
 
@@ -337,7 +337,9 @@ abstract final class AppControls {
           duration: NovelMotion.enter,
           glassStyle: _material(context),
           restStyle: easy.LiquidGlassStyle(
-            color: scheme.onSurface.withValues(alpha: .065),
+            color: scheme.onSurface.withValues(
+              alpha: scheme.brightness == Brightness.dark ? .14 : .065,
+            ),
           ),
         ),
       ),
@@ -1286,17 +1288,25 @@ class GlassTextButton extends StatelessWidget {
           child: LiquidGlass(
             radius: 22,
             elevated: false,
-            tintColor: selected == true
-                ? Color.lerp(
-                    GlassAppearance.tintOf(
-                      context,
-                      opacity: GlassAppearance.of(context).opacity,
-                    ),
-                    Theme.of(context).extension<AppTonalColors>()?.action ??
-                        Theme.of(context).colorScheme.onSurface,
-                    .10,
-                  )
-                : null,
+            tintColor: () {
+              final theme = Theme.of(context);
+              final dark = theme.brightness == Brightness.dark;
+              final baseTint = GlassAppearance.tintOf(
+                context,
+                opacity: GlassAppearance.of(context).opacity,
+              );
+              if (selected == true) {
+                return Color.lerp(
+                  baseTint,
+                  theme.extension<AppTonalColors>()?.action ??
+                      theme.colorScheme.onSurface,
+                  dark ? .24 : .10,
+                );
+              }
+              return dark
+                  ? Color.lerp(baseTint, theme.colorScheme.onSurface, .08)
+                  : null;
+            }(),
             onTap: onPressed,
             haptic: selected != null && haptic == HapticCue.action
                 ? HapticCue.selection

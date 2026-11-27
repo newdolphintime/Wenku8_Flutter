@@ -1109,6 +1109,21 @@ class _ReaderToolsState extends State<ReaderTools>
                 final item = categories[index];
                 final enabled =
                     item.$1 != 'listening' || widget.listeningBuilder != null;
+                final theme = Theme.of(context);
+                final scheme = theme.colorScheme;
+                final dark = theme.brightness == Brightness.dark;
+                final cardColor = dark
+                    ? scheme.surfaceContainerHighest.withValues(
+                        alpha: enabled ? .80 : .40,
+                      )
+                    : scheme.surfaceContainerHighest.withValues(
+                        alpha: enabled ? .48 : .24,
+                      );
+                final borderColor = dark
+                    ? scheme.onSurface.withValues(alpha: enabled ? .16 : .07)
+                    : scheme.outlineVariant.withValues(
+                        alpha: enabled ? .45 : .25,
+                      );
                 return Builder(
                   builder: (tileContext) => JellyTapSurface(
                     key: ValueKey('reader-settings-category-${item.$1}'),
@@ -1117,11 +1132,9 @@ class _ReaderToolsState extends State<ReaderTools>
                         : null,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .surfaceContainerHighest
-                            .withValues(alpha: enabled ? .42 : .22),
+                        color: cardColor,
                         borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: borderColor, width: .85),
                       ),
                       child: Padding(
                         padding: const EdgeInsets.all(14),
@@ -1130,14 +1143,25 @@ class _ReaderToolsState extends State<ReaderTools>
                           children: [
                             Row(
                               children: [
-                                ArchiveIcon(item.$3, size: 20),
+                                ArchiveIcon(
+                                  item.$3,
+                                  size: 20,
+                                  color: enabled
+                                      ? null
+                                      : scheme.onSurface.withValues(alpha: .45),
+                                ),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: AppText(
                                     item.$2,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 16,
                                       fontWeight: FontWeight.w600,
+                                      color: enabled
+                                          ? null
+                                          : scheme.onSurface.withValues(
+                                              alpha: .45,
+                                            ),
                                     ),
                                   ),
                                 ),
@@ -1150,9 +1174,11 @@ class _ReaderToolsState extends State<ReaderTools>
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 12,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
+                                color: enabled
+                                    ? scheme.onSurfaceVariant
+                                    : scheme.onSurfaceVariant.withValues(
+                                        alpha: .55,
+                                      ),
                               ),
                             ),
                           ],
