@@ -197,17 +197,118 @@ class ReaderPagination {
 }
 
 class _HorizontalMetrics {
-  _HorizontalMetrics(List<ui.LineMetrics> lines, List<int> starts)
-    : heights = Float64List(lines.length),
+  _HorizontalMetrics(
+    List<ui.LineMetrics> lines,
+    List<int> starts,
+    double? paragraphHeight,
+  ) : heights = Float64List(lines.length),
       starts = Uint32List.fromList(starts) {
+    var cursor = 0.0;
     for (var i = 0; i < lines.length; i++) {
-      heights[i] = lines[i].height;
+      final lineBottom = lines[i].baseline + lines[i].descent;
+      final nextTop = i + 1 < lines.length
+          ? lines[i + 1].baseline - lines[i + 1].ascent
+          : (paragraphHeight ?? lineBottom);
+      final bottom = math.max(
+        lineBottom,
+        math.max(cursor + lines[i].height, nextTop),
+      );
+      final span = math.max(lines[i].height, bottom - cursor);
+      heights[i] = span;
+      cursor += span;
     }
   }
   // Repacking only needs exact line heights and source boundaries. Do not keep
   // every native line descriptor's baseline, width, ascent and other fields.
   final Float64List heights;
   final Uint32List starts;
+}
+
+_HorizontalMetrics _measureHorizontalBlock({
+  required String source,
+  required int sourceOffset,
+  required ReaderRichParagraph format,
+  required TextStyle paragraphStyle,
+  required bool indent,
+  required double indentFontSize,
+  required TextAlign textAlign,
+  required double contentWidth,
+  required TextScaler scaler,
+  required ui.TextHeightBehavior? textHeightBehavior,
+  required bool continuation,
+}) {
+  final prefixLen = indent ? readerIndentLength : 0;
+  final span = readerParagraphSpan(
+    children: format.spans(source),
+    style: paragraphStyle,
+    indent: indent,
+    continuationWidth: continuation ? contentWidth : null,
+  );
+  final builder = ui.ParagraphBuilder(
+    paragraphStyle.getParagraphStyle(
+      textDirection: TextDirection.ltr,
+      textAlign: textAlign,
+      textScaler: scaler,
+      locale: paragraphStyle.locale,
+      textHeightBehavior: textHeightBehavior,
+    ),
+  );
+  span.build(
+    builder,
+    textScaler: scaler,
+    dimensions: [
+      ...readerIndentDimensions(indent, indentFontSize),
+      if (continuation) ...[
+        const PlaceholderDimensions(
+          size: Size.zero,
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          baselineOffset: 0,
+        ),
+        PlaceholderDimensions(
+          size: Size(contentWidth, 0),
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          baselineOffset: 0,
+        ),
+      ],
+    ],
+  );
+  final paragraph = builder.build();
+  try {
+    paragraph.layout(ui.ParagraphConstraints(width: contentWidth));
+    final allLines = paragraph.computeLineMetrics();
+    final textEnd = prefixLen + source.length;
+    final visibleLineCount = continuation && source.isNotEmpty
+        ? ((paragraph.getLineNumberAt(textEnd - 1) ?? (allLines.length - 1)) + 1)
+              .clamp(1, allLines.length)
+        : allLines.length;
+    final visibleLines = visibleLineCount == allLines.length
+        ? allLines
+        : allLines.sublist(0, visibleLineCount);
+    final starts = <int>[sourceOffset];
+    for (var line = 1; line < visibleLines.length; line++) {
+      var low = starts.last - sourceOffset, high = textEnd;
+      while (low < high) {
+        final middle = (low + high) ~/ 2;
+        final at = paragraph.getLineNumberAt(middle);
+        if (at != null && at < line) {
+          low = middle + 1;
+        } else {
+          high = middle;
+        }
+      }
+      starts.add(sourceOffset + low);
+    }
+    starts.add(sourceOffset + textEnd);
+    return _HorizontalMetrics(
+      visibleLines,
+      starts,
+      continuation ? null : paragraph.height,
+    );
+  } finally {
+    paragraph.dispose();
+  }
 }
 
 class _VerticalMetrics {
@@ -406,6 +507,7 @@ Future<ReaderPagination?> paginateReader({
         vertical ? preferences.letterSpacing : null,
         preferences.epubHeadingStyles,
         textHeightBehavior,
+        scaler,
         scaler.scale(style.fontSize ?? 19),
       )) ??
       _ReaderMeasurements();
@@ -698,14 +800,18 @@ Future<ReaderPagination?> paginateReader({
         final boxInsets =
             activeHeading?.boxInsets(font, size.width) ?? EdgeInsets.zero;
         final contentWidth = math.max(1.0, size.width - boxInsets.horizontal);
+        final paragraphStyle = format.textStyle(
+          style,
+          epubHeadingStyles: preferences.epubHeadingStyles,
+          paperBackground: paperBackground,
+        );
+        final alignment = format.textAlign(
+          preferences.justify ? TextAlign.justify : TextAlign.start,
+        );
+        final indentFontSize = scaler.scale(paragraphStyle.fontSize ?? 19);
         var metrics = measured.horizontal[index];
         if (metrics == null) {
           if (cache != null) cache.paragraphMeasurements++;
-          final paragraphStyle = format.textStyle(
-            style,
-            epubHeadingStyles: preferences.epubHeadingStyles,
-            paperBackground: paperBackground,
-          );
           final span = readerParagraphSpan(
             children: format.spans(displaySource),
             style: paragraphStyle,
@@ -714,9 +820,7 @@ Future<ReaderPagination?> paginateReader({
           final builder = ui.ParagraphBuilder(
             paragraphStyle.getParagraphStyle(
               textDirection: TextDirection.ltr,
-              textAlign: format.textAlign(
-                preferences.justify ? TextAlign.justify : TextAlign.start,
-              ),
+              textAlign: alignment,
               textScaler: scaler,
               locale: paragraphStyle.locale,
               textHeightBehavior: textHeightBehavior,
@@ -725,10 +829,7 @@ Future<ReaderPagination?> paginateReader({
           span.build(
             builder,
             textScaler: scaler,
-            dimensions: readerIndentDimensions(
-              indent,
-              (paragraphStyle.fontSize ?? 19) * scaler.scale(1),
-            ),
+            dimensions: readerIndentDimensions(indent, indentFontSize),
           );
           final paragraph = builder.build();
           try {
@@ -761,37 +862,62 @@ Future<ReaderPagination?> paginateReader({
             metrics = measured.horizontal[index] = _HorizontalMetrics(
               lines,
               starts,
+              paragraph.height,
             );
           } finally {
             paragraph.dispose();
           }
         }
-        final heights = metrics.heights, starts = metrics.starts;
-        // A typography change can move the source anchor into the middle of
-        // a newly shaped line. Keep that line at top, rather than silently
-        // ignoring the break and jumping back an entire page.
-        var breakLine = -1;
-        if (pageBreak?.paragraph == index) {
-          final target = pageBreak!.offset + prefix.length;
-          var low = 0, high = heights.length;
+        int resolveBreakLine(
+          _HorizontalMetrics m,
+          int mPrefix,
+          bool hasLeadingIndentOnly,
+        ) {
+          if (pageBreak?.paragraph != index) return -1;
+          final target = pageBreak!.offset + mPrefix;
+          if (target < m.starts.first) return -1;
+          var low = 0, high = m.heights.length;
           while (low < high) {
             final middle = (low + high) ~/ 2;
-            if (starts[middle] <= target) {
+            if (m.starts[middle] <= target) {
               low = middle + 1;
             } else {
               high = middle;
             }
           }
-          breakLine = (low - 1).clamp(0, heights.length - 1);
+          var resolved = (low - 1).clamp(0, m.heights.length - 1);
+          if (hasLeadingIndentOnly && resolved == 1) resolved = 0;
+          return resolved;
         }
+
+        var activeMetrics = metrics;
+        var activePrefix = prefix.length;
+        var heights = activeMetrics.heights, starts = activeMetrics.starts;
+        var leadingIndentOnlyLine =
+            activePrefix > 0 &&
+            heights.length > 1 &&
+            starts[1] <= activePrefix;
+        // A typography change can move the source anchor into the middle of
+        // a newly shaped line. Keep that line at top, rather than silently
+        // ignoring the break and jumping back an entire page.
+        var breakLine = resolveBreakLine(
+          activeMetrics,
+          activePrefix,
+          leadingIndentOnlyLine,
+        );
         var line = 0;
         while (line < heights.length) {
           if (line == breakLine) flush();
-          final topInset = line == 0 ? boxInsets.top : 0.0;
+          final topInset =
+              activeMetrics == metrics && line == 0 ? boxInsets.top : 0.0;
+          final minEnd = line == 0 && leadingIndentOnlyLine ? 2 : line + 1;
+          var minHeight = 0.0;
+          for (var i = line; i < minEnd; i++) {
+            minHeight += heights[i];
+          }
           final singleLineBottom =
-              line + 1 == heights.length ? boxInsets.bottom : 0.0;
-          if (y + topInset + heights[line] + singleLineBottom >
-                  size.height + .1 &&
+              minEnd == heights.length ? boxInsets.bottom : 0.0;
+          if (y + topInset + minHeight + singleLineBottom > size.height + .1 &&
               (fragments.isNotEmpty || pageHeading != null)) {
             flush();
           }
@@ -801,7 +927,9 @@ Future<ReaderPagination?> paginateReader({
               (line == first || line != breakLine)) {
             final extraBottom =
                 line + 1 == heights.length ? boxInsets.bottom : 0.0;
+            final hasVisibleLine = first > 0 || starts[line] > activePrefix;
             if (height > 0 &&
+                hasVisibleLine &&
                 y + topInset + height + heights[line] + extraBottom >
                     size.height + .1) {
               break;
@@ -809,28 +937,168 @@ Future<ReaderPagination?> paginateReader({
             height += heights[line++];
           }
           final bottomInset = line == heights.length ? boxInsets.bottom : 0.0;
-          final totalHeight = topInset + height + bottomInset;
-          final start = (starts[first] - prefix.length).clamp(0, text.length);
-          final end = (starts[line] - prefix.length).clamp(start, text.length);
+          final start = (starts[first] - activePrefix).clamp(0, text.length);
+          var end = (starts[line] - activePrefix).clamp(start, text.length);
           if (end > start) {
+            final fragIndent = start == 0 && indent;
+            var fragHeight = topInset + height + bottomInset;
+            var fragMetrics = activeMetrics;
+            var fragFirst = first;
+            var fragEndLine = line;
+            var fragPrefix = activePrefix;
+            var remeasureTailFrom = -1;
+
+            // Only split fragments can diverge from full-paragraph shaping due
+            // to lost cross-page ICU break context or justified continuation.
+            if (start > 0 || end < text.length) {
+              final rawSlice = text.substring(start, end);
+              final sliceDisplay =
+                  activeHeading?.transformText(rawSlice) ?? rawSlice;
+              final slicePrefix = fragIndent ? readerIndentLength : 0;
+              final sliceMetrics = _measureHorizontalBlock(
+                source: sliceDisplay,
+                sourceOffset: start,
+                format: format.slice(start, end),
+                paragraphStyle: paragraphStyle,
+                indent: fragIndent,
+                indentFontSize: indentFontSize,
+                textAlign: alignment,
+                contentWidth: contentWidth,
+                scaler: scaler,
+                textHeightBehavior: textHeightBehavior,
+                continuation:
+                    end < text.length && alignment == TextAlign.justify,
+              );
+              var sliceHeight = 0.0;
+              for (var i = 0; i < sliceMetrics.heights.length; i++) {
+                sliceHeight += sliceMetrics.heights[i];
+              }
+              final allowed = size.height - y - topInset - bottomInset;
+              if (sliceHeight <= allowed + .1) {
+                if (sliceHeight > height + .01) {
+                  fragHeight = topInset + sliceHeight + bottomInset;
+                  fragMetrics = sliceMetrics;
+                  fragFirst = 0;
+                  fragEndLine = sliceMetrics.heights.length;
+                  fragPrefix = slicePrefix;
+                }
+              } else {
+                // Standalone slice wrapped taller than the remaining space:
+                // trim back to the exact lines that actually fit on this page.
+                final sliceLeadingIndentOnly =
+                    slicePrefix > 0 &&
+                    sliceMetrics.heights.length > 1 &&
+                    sliceMetrics.starts[1] <= start + slicePrefix;
+                var fitLines = 0;
+                var fitHeight = 0.0;
+                for (var i = 0; i < sliceMetrics.heights.length; i++) {
+                  final nextHeight = fitHeight + sliceMetrics.heights[i];
+                  final hasVisible =
+                      fitLines > 0 &&
+                      (!sliceLeadingIndentOnly || fitLines >= 2);
+                  if (hasVisible && nextHeight > allowed + .1) break;
+                  fitHeight = nextHeight;
+                  fitLines = i + 1;
+                  if (sliceLeadingIndentOnly && fitLines == 1) continue;
+                  if (fitHeight > allowed + .1 &&
+                      (fragments.isNotEmpty || pageHeading != null)) {
+                    fitLines = 0;
+                    break;
+                  }
+                }
+                if (fitLines == 0 &&
+                    (fragments.isNotEmpty || pageHeading != null)) {
+                  flush();
+                  line = first;
+                  continue;
+                }
+                if (fitLines == 0) {
+                  fitLines = sliceLeadingIndentOnly ? 2 : 1;
+                }
+                final trimmedEnd =
+                    (sliceMetrics.starts[fitLines] - slicePrefix).clamp(
+                      start + 1,
+                      end,
+                    );
+                final trimmedRaw = text.substring(start, trimmedEnd);
+                final trimmedDisplay =
+                    activeHeading?.transformText(trimmedRaw) ?? trimmedRaw;
+                final finalMetrics = _measureHorizontalBlock(
+                  source: trimmedDisplay,
+                  sourceOffset: start,
+                  format: format.slice(start, trimmedEnd),
+                  paragraphStyle: paragraphStyle,
+                  indent: fragIndent,
+                  indentFontSize: indentFontSize,
+                  textAlign: alignment,
+                  contentWidth: contentWidth,
+                  scaler: scaler,
+                  textHeightBehavior: textHeightBehavior,
+                  continuation:
+                      trimmedEnd < text.length &&
+                      alignment == TextAlign.justify,
+                );
+                var finalHeight = 0.0;
+                for (var i = 0; i < finalMetrics.heights.length; i++) {
+                  finalHeight += finalMetrics.heights[i];
+                }
+                end = trimmedEnd;
+                fragHeight =
+                    topInset +
+                    finalHeight +
+                    (end == text.length ? boxInsets.bottom : 0.0);
+                fragMetrics = finalMetrics;
+                fragFirst = 0;
+                fragEndLine = finalMetrics.heights.length;
+                fragPrefix = slicePrefix;
+                remeasureTailFrom = end < text.length ? end : -1;
+              }
+            }
+
             fragments.add(
               ReaderPageFragment(
                 paragraph: index,
                 start: start,
                 end: end,
                 text: text.substring(start, end),
-                rect: Rect.fromLTWH(0, y, size.width, totalHeight),
-                indent: start == 0 && indent,
+                rect: Rect.fromLTWH(0, y, size.width, fragHeight),
+                indent: fragIndent,
                 lineMetrics: ReaderFragmentLines._(
-                  metrics,
-                  first,
-                  line,
-                  prefix.length,
+                  fragMetrics,
+                  fragFirst,
+                  fragEndLine,
+                  fragPrefix,
                   text.length,
                 ),
               ),
             );
-            y += totalHeight;
+            y += fragHeight;
+            if (remeasureTailFrom >= 0) {
+              flush();
+              final tailRaw = text.substring(remeasureTailFrom);
+              final tailDisplay =
+                  activeHeading?.transformText(tailRaw) ?? tailRaw;
+              activeMetrics = _measureHorizontalBlock(
+                source: tailDisplay,
+                sourceOffset: remeasureTailFrom,
+                format: format.slice(remeasureTailFrom, text.length),
+                paragraphStyle: paragraphStyle,
+                indent: false,
+                indentFontSize: indentFontSize,
+                textAlign: alignment,
+                contentWidth: contentWidth,
+                scaler: scaler,
+                textHeightBehavior: textHeightBehavior,
+                continuation: false,
+              );
+              activePrefix = 0;
+              heights = activeMetrics.heights;
+              starts = activeMetrics.starts;
+              leadingIndentOnlyLine = false;
+              breakLine = resolveBreakLine(activeMetrics, 0, false);
+              line = 0;
+              continue;
+            }
           }
           if (line < heights.length) flush();
         }

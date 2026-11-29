@@ -329,13 +329,21 @@ class ReaderHighlightText extends StatelessWidget {
 
   Widget _paragraph(BuildContext context, List<InlineSpan> children) {
     final paperBg = paperBackground ?? Theme.of(context).scaffoldBackgroundColor;
-    final effectiveStyle =
+    final resolvedStyle =
         format?.textStyle(
           style,
           epubHeadingStyles: epubHeadingStyles,
           paperBackground: paperBg,
         ) ??
         style;
+    // Keep typography metrics identical to paginateReader: do not silently
+    // inherit DefaultTextStyle letterSpacing/font metrics when style is partial.
+    final effectiveStyle = resolvedStyle.inherit
+        ? resolvedStyle.copyWith(
+            inherit: false,
+            color: resolvedStyle.color ?? DefaultTextStyle.of(context).style.color,
+          )
+        : resolvedStyle;
     final alignment = format?.textAlign(textAlign) ?? textAlign;
     final effectiveLocale =
         effectiveStyle.locale ?? Localizations.maybeLocaleOf(context);
@@ -358,8 +366,18 @@ class ReaderHighlightText extends StatelessWidget {
       context,
       continuesParagraph && alignment == TextAlign.justify
           ? LayoutBuilder(
-              builder: (context, constraints) =>
-                  text(continuationWidth: constraints.maxWidth),
+              builder: (context, constraints) {
+                final fontSize = effectiveStyle.fontSize ?? 19;
+                final scale = fontSize > 0
+                    ? MediaQuery.textScalerOf(context).scale(fontSize) /
+                          fontSize
+                    : 1.0;
+                return text(
+                  continuationWidth: scale > 0
+                      ? constraints.maxWidth / scale
+                      : constraints.maxWidth,
+                );
+              },
             )
           : text(),
       paperBg,

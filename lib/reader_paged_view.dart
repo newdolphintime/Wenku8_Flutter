@@ -905,6 +905,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     layout.key,
     _layoutStyle,
     widget.preferences.layoutKey,
+    scaler,
     scaler.scale(widget.style.fontSize ?? 19),
     DefaultTextHeightBehavior.maybeOf(context),
     ReaderBookLayout.portraitTabletImageMaxHeight(MediaQuery.sizeOf(context)),
