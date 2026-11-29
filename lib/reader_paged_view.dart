@@ -893,6 +893,10 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  TextHeightBehavior? get _textHeightBehavior =>
+      DefaultTextStyle.of(context).textHeightBehavior ??
+      DefaultTextHeightBehavior.maybeOf(context);
+
   Object _paginationKey(
     Object? chapter,
     ReaderContent content,
@@ -907,7 +911,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     widget.preferences.layoutKey,
     scaler,
     scaler.scale(widget.style.fontSize ?? 19),
-    DefaultTextHeightBehavior.maybeOf(context),
+    _textHeightBehavior,
     ReaderBookLayout.portraitTabletImageMaxHeight(MediaQuery.sizeOf(context)),
     (pageBreak?.paragraph, pageBreak?.offset),
   );
@@ -1018,7 +1022,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
           maxImageHeight = ReaderBookLayout.portraitTabletImageMaxHeight(
             MediaQuery.sizeOf(context),
           ),
-          textHeightBehavior = DefaultTextHeightBehavior.maybeOf(context);
+          textHeightBehavior = _textHeightBehavior;
       unawaited(() async {
         bool current() => mounted && _adjacentRequests[direction] == key;
         try {
@@ -1139,7 +1143,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     final maxImageHeight = ReaderBookLayout.portraitTabletImageMaxHeight(
       MediaQuery.sizeOf(context),
     );
-    final textHeightBehavior = DefaultTextHeightBehavior.maybeOf(context);
+    final textHeightBehavior = _textHeightBehavior;
     final landed = _landingLayout;
     final reuseLanded =
         landed != null &&

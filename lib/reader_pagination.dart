@@ -890,13 +890,43 @@ Future<ReaderPagination?> paginateReader({
           return resolved;
         }
 
+        var paragraphIndent = indent;
         var activeMetrics = metrics;
         var activePrefix = prefix.length;
+        var isParagraphHead = true;
         var heights = activeMetrics.heights, starts = activeMetrics.starts;
         var leadingIndentOnlyLine =
             activePrefix > 0 &&
             heights.length > 1 &&
             starts[1] <= activePrefix;
+        if (leadingIndentOnlyLine &&
+            boxInsets.top +
+                    heights[0] +
+                    heights[1] +
+                    (heights.length == 2 ? boxInsets.bottom : 0.0) >
+                size.height + .1) {
+          // Even an empty page cannot fit an indent-only line 0 plus the first
+          // line of body text; drop indentation for this paragraph only so the
+          // first visible line is never clipped on ultra-short viewports.
+          paragraphIndent = false;
+          activeMetrics = _measureHorizontalBlock(
+            source: displaySource,
+            sourceOffset: 0,
+            format: format,
+            paragraphStyle: paragraphStyle,
+            indent: false,
+            indentFontSize: indentFontSize,
+            textAlign: alignment,
+            contentWidth: contentWidth,
+            scaler: scaler,
+            textHeightBehavior: textHeightBehavior,
+            continuation: false,
+          );
+          activePrefix = 0;
+          heights = activeMetrics.heights;
+          starts = activeMetrics.starts;
+          leadingIndentOnlyLine = false;
+        }
         // A typography change can move the source anchor into the middle of
         // a newly shaped line. Keep that line at top, rather than silently
         // ignoring the break and jumping back an entire page.
@@ -908,8 +938,7 @@ Future<ReaderPagination?> paginateReader({
         var line = 0;
         while (line < heights.length) {
           if (line == breakLine) flush();
-          final topInset =
-              activeMetrics == metrics && line == 0 ? boxInsets.top : 0.0;
+          final topInset = isParagraphHead && line == 0 ? boxInsets.top : 0.0;
           final minEnd = line == 0 && leadingIndentOnlyLine ? 2 : line + 1;
           var minHeight = 0.0;
           for (var i = line; i < minEnd; i++) {
@@ -940,7 +969,7 @@ Future<ReaderPagination?> paginateReader({
           final start = (starts[first] - activePrefix).clamp(0, text.length);
           var end = (starts[line] - activePrefix).clamp(start, text.length);
           if (end > start) {
-            final fragIndent = start == 0 && indent;
+            final fragIndent = start == 0 && paragraphIndent;
             var fragHeight = topInset + height + bottomInset;
             var fragMetrics = activeMetrics;
             var fragFirst = first;
@@ -1092,6 +1121,7 @@ Future<ReaderPagination?> paginateReader({
                 continuation: false,
               );
               activePrefix = 0;
+              isParagraphHead = false;
               heights = activeMetrics.heights;
               starts = activeMetrics.starts;
               leadingIndentOnlyLine = false;
