@@ -26,8 +26,19 @@ TextSpan readerParagraphSpan({
         ),
       ),
     ...children,
-    if (continuationWidth != null)
+    if (continuationWidth != null) ...[
+      const WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        child: ExcludeSemantics(
+          // Zero-width break guard ensures UAX #14 breaks cleanly before the
+          // full-width continuation box without dragging trailing characters.
+          child: SelectionContainer.disabled(child: SizedBox.shrink()),
+        ),
+      ),
       WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
         child: ExcludeSemantics(
           child: SelectionContainer.disabled(
             // A geometry-only next line keeps a page break a soft wrap. It
@@ -36,6 +47,7 @@ TextSpan readerParagraphSpan({
           ),
         ),
       ),
+    ],
   ],
 );
 

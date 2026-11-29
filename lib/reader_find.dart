@@ -337,6 +337,8 @@ class ReaderHighlightText extends StatelessWidget {
         ) ??
         style;
     final alignment = format?.textAlign(textAlign) ?? textAlign;
+    final effectiveLocale =
+        effectiveStyle.locale ?? Localizations.maybeLocaleOf(context);
     Widget text({double? continuationWidth}) => Text.rich(
       readerParagraphSpan(
         children: children,
@@ -347,6 +349,7 @@ class ReaderHighlightText extends StatelessWidget {
       key: ValueKey('paragraph-$index'),
       style: effectiveStyle,
       textAlign: alignment,
+      locale: effectiveLocale,
       overflow: continuesParagraph && alignment == TextAlign.justify
           ? TextOverflow.clip
           : null,

@@ -10548,8 +10548,11 @@ class _ReaderPageState extends State<ReaderPage>
                     fontSize: _fontSize,
                     height: _lineHeight,
                     letterSpacing: prefs.letterSpacing,
-                    fontWeight: prefs.textWeight.weight,
+                    fontWeight: MediaQuery.boldTextOf(context)
+                        ? FontWeight.bold
+                        : prefs.textWeight.weight,
                     color: prefs.foreground(dark),
+                    locale: Localizations.maybeLocaleOf(context),
                   ),
                 )
                 .copyWith(inherit: false);

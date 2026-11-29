@@ -357,6 +357,7 @@ Future<ReaderPagination?> paginateReader({
   String? headingTitle,
   Color? paperBackground,
   double? maxImageHeight,
+  TextHeightBehavior? textHeightBehavior,
 }) async {
   final pages = <ReaderLeaf>[];
   var fragments = <ReaderPageFragment>[];
@@ -404,6 +405,7 @@ Future<ReaderPagination?> paginateReader({
         vertical ? null : preferences.justify,
         vertical ? preferences.letterSpacing : null,
         preferences.epubHeadingStyles,
+        textHeightBehavior,
         scaler.scale(style.fontSize ?? 19),
       )) ??
       _ReaderMeasurements();
@@ -473,6 +475,8 @@ Future<ReaderPagination?> paginateReader({
             textDirection: TextDirection.ltr,
             textAlign: headingFormat.textAlign(TextAlign.start),
             textScaler: scaler,
+            locale: headingTextStyle.locale,
+            textHeightBehavior: textHeightBehavior,
           ),
         );
         readerParagraphSpan(
@@ -714,12 +718,17 @@ Future<ReaderPagination?> paginateReader({
                 preferences.justify ? TextAlign.justify : TextAlign.start,
               ),
               textScaler: scaler,
+              locale: paragraphStyle.locale,
+              textHeightBehavior: textHeightBehavior,
             ),
           );
           span.build(
             builder,
             textScaler: scaler,
-            dimensions: readerIndentDimensions(indent, font),
+            dimensions: readerIndentDimensions(
+              indent,
+              (paragraphStyle.fontSize ?? 19) * scaler.scale(1),
+            ),
           );
           final paragraph = builder.build();
           try {

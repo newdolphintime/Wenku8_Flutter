@@ -906,6 +906,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     _layoutStyle,
     widget.preferences.layoutKey,
     scaler.scale(widget.style.fontSize ?? 19),
+    DefaultTextHeightBehavior.maybeOf(context),
     ReaderBookLayout.portraitTabletImageMaxHeight(MediaQuery.sizeOf(context)),
     (pageBreak?.paragraph, pageBreak?.offset),
   );
@@ -1015,7 +1016,8 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
           ),
           maxImageHeight = ReaderBookLayout.portraitTabletImageMaxHeight(
             MediaQuery.sizeOf(context),
-          );
+          ),
+          textHeightBehavior = DefaultTextHeightBehavior.maybeOf(context);
       unawaited(() async {
         bool current() => mounted && _adjacentRequests[direction] == key;
         try {
@@ -1039,6 +1041,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
             headingTitle: chapter.title,
             paperBackground: paperBackground,
             maxImageHeight: maxImageHeight,
+            textHeightBehavior: textHeightBehavior,
           );
           if (!current() || pages == null) return;
           _rememberLayout(key, pages, 0);
@@ -1135,6 +1138,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     final maxImageHeight = ReaderBookLayout.portraitTabletImageMaxHeight(
       MediaQuery.sizeOf(context),
     );
+    final textHeightBehavior = DefaultTextHeightBehavior.maybeOf(context);
     final landed = _landingLayout;
     final reuseLanded =
         landed != null &&
@@ -1259,6 +1263,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
           headingTitle: widget.title,
           paperBackground: paperBackground,
           maxImageHeight: maxImageHeight,
+          textHeightBehavior: textHeightBehavior,
         );
       }
     } catch (_) {
