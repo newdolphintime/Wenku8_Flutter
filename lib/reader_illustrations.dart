@@ -169,6 +169,7 @@ class ReaderIllustrationCache {
   static int _readerBudgetRefs = 0;
   static int? _savedImageCacheBytes;
   static const int _readerImageCacheBytes = 180 * 1024 * 1024;
+  static const int _maxRetainedDecodedIllustrations = 16;
 
   /// Temporarily raises Flutter's decoded image cache budget while an active
   /// paged reader is open so multi-page photo spreads survive back-and-forth
@@ -176,7 +177,7 @@ class ReaderIllustrationCache {
   static void acquireReaderImageCacheBudget() {
     final cache = PaintingBinding.instance.imageCache;
     if (_readerBudgetRefs == 0) {
-      _savedImageCacheBytes = cache.maximumSizeBytes;
+      _savedImageCacheBytes ??= cache.maximumSizeBytes;
       if (cache.maximumSizeBytes < _readerImageCacheBytes) {
         cache.maximumSizeBytes = _readerImageCacheBytes;
       }
@@ -187,11 +188,22 @@ class ReaderIllustrationCache {
   static void releaseReaderImageCacheBudget() {
     if (_readerBudgetRefs <= 0) return;
     _readerBudgetRefs--;
-    if (_readerBudgetRefs == 0 && _savedImageCacheBytes != null) {
-      PaintingBinding.instance.imageCache.maximumSizeBytes =
-          _savedImageCacheBytes!;
-      _savedImageCacheBytes = null;
-    }
+    if (_readerBudgetRefs != 0) return;
+    // First evict already non-live reader illustrations immediately.
+    shared.evictNonLiveDecodedImages();
+    // Child Image widgets inside ReaderPagedView unmount right after the parent
+    // State.dispose() finishes. Defer shrinking maximumSizeBytes until after
+    // unmount completes so all closed reader bitmaps are evicted BEFORE the
+    // budget drops—keeping older bookshelf covers resident in ImageCache.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_readerBudgetRefs != 0) return;
+      shared.evictNonLiveDecodedImages();
+      if (_savedImageCacheBytes != null) {
+        PaintingBinding.instance.imageCache.maximumSizeBytes =
+            _savedImageCacheBytes!;
+        _savedImageCacheBytes = null;
+      }
+    });
   }
   final IllustrationRequest _request;
 
@@ -209,6 +221,7 @@ class ReaderIllustrationCache {
   // Only standard provider keys, never pixel frames or another encoded cache.
   // Weak byte identities follow the source/cache lifetime.
   var _decodes = Expando<_IllustrationDecodes>('illustration-decodes');
+  final _decodedKeys = <Object>{};
   int _bytes = 0;
   int _epoch = 0;
   int get encodedBytes => _bytes;
@@ -513,10 +526,40 @@ class ReaderIllustrationCache {
   void clearMemory() {
     _epoch++;
     _decodes = Expando<_IllustrationDecodes>('illustration-decodes');
+    evictNonLiveDecodedImages();
     _cache.clear();
     _pending.clear();
     _dimensions.clear();
     _bytes = 0;
+  }
+
+  void _trackDecodedKey(Object key) {
+    _decodedKeys.remove(key);
+    _decodedKeys.add(key);
+    if (_decodedKeys.length <= _maxRetainedDecodedIllustrations) return;
+    final cache = PaintingBinding.instance.imageCache;
+    _decodedKeys.removeWhere((k) => !cache.statusForKey(k).tracked);
+    for (final candidate in _decodedKeys.toList(growable: false)) {
+      if (_decodedKeys.length <= _maxRetainedDecodedIllustrations) break;
+      final status = cache.statusForKey(candidate);
+      if (status.live || status.pending) continue;
+      cache.evict(candidate, includeLive: false);
+      _decodedKeys.remove(candidate);
+    }
+  }
+
+  /// Evicts closed reader illustrations from Flutter's shared [ImageCache]
+  /// without touching live widgets or bookshelf cover thumbnails.
+  void evictNonLiveDecodedImages() {
+    if (_decodedKeys.isEmpty) return;
+    final cache = PaintingBinding.instance.imageCache;
+    for (final key in _decodedKeys.toList(growable: false)) {
+      final status = cache.statusForKey(key);
+      if (!status.live) {
+        cache.evict(key, includeLive: false);
+        _decodedKeys.remove(key);
+      }
+    }
   }
 
   ResizeImage _decodeProvider(
@@ -540,9 +583,18 @@ class ReaderIllustrationCache {
           }
         }
       }
-      if (reusable != null) return reusable;
+      if (reusable != null) {
+        unawaited(
+          reusable.obtainKey(ImageConfiguration.empty).then(_trackDecodedKey),
+        );
+        return reusable;
+      }
     }
-    return ResizeImage(MemoryImage(bytes), width: width);
+    final provider = ResizeImage(MemoryImage(bytes), width: width);
+    unawaited(
+      provider.obtainKey(ImageConfiguration.empty).then(_trackDecodedKey),
+    );
+    return provider;
   }
 
   void _decoded(

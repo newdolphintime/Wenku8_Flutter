@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'library_reflow.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
-import 'dart:ui' show ImageFilter, TileMode;
+import 'package:flutter/foundation.dart'
+    show DiagnosticsProperty, SynchronousFuture, ValueListenable;
+import 'dart:ui' show Codec, ImageFilter, ImmutableBuffer, TileMode;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -1538,6 +1539,90 @@ class CoverHeroTag {
 int novelCoverDecodeWidth(double width, double pixelRatio) =>
     (width * pixelRatio).ceil().clamp(1, 1536);
 
+/// Stable-key cover image provider backed by [LocalBookMedia] or [LegacyCover].
+/// Keying by `(bookId, coverUrl, revision)` rather than `Uint8List` object
+/// identity keeps decoded cover thumbnails resident in Flutter's [ImageCache]
+/// even when the raw encoded byte LRU evicts and reloads a cover.
+@immutable
+class NovelCoverImage extends ImageProvider<NovelCoverImage> {
+  const NovelCoverImage({
+    required this.bookId,
+    required this.coverUrl,
+    required this.revision,
+    this.scale = 1.0,
+  });
+
+  final int bookId;
+  final String coverUrl;
+  final int revision;
+  final double scale;
+
+  bool get isLocal => coverUrl.startsWith('wenku-local:');
+
+  @override
+  Future<NovelCoverImage> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture<NovelCoverImage>(this);
+
+  @override
+  ImageStreamCompleter loadImage(
+    NovelCoverImage key,
+    ImageDecoderCallback decode,
+  ) => MultiFrameImageStreamCompleter(
+    codec: _loadAsync(key, decode),
+    scale: key.scale,
+    debugLabel: 'NovelCoverImage(${key.bookId}, rev=${key.revision})',
+    informationCollector: () => <DiagnosticsNode>[
+      DiagnosticsProperty<ImageProvider>('Image provider', this),
+      DiagnosticsProperty<NovelCoverImage>('Image key', key),
+    ],
+  );
+
+  Future<Codec> _loadAsync(
+    NovelCoverImage key,
+    ImageDecoderCallback decode,
+  ) async {
+    final bytes = key.isLocal
+        ? (LocalBookMedia.peek(key.coverUrl) ??
+              await LocalBookMedia.loadCover(key.coverUrl))
+        : (LegacyCover.peek(key.bookId) ??
+              await LegacyCover.bytes(key.bookId, url: key.coverUrl));
+    if (bytes.isEmpty) {
+      throw StateError('封面图片为空: ${key.coverUrl}');
+    }
+    final buffer = await ImmutableBuffer.fromUint8List(bytes);
+    return decode(buffer);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NovelCoverImage &&
+          other.bookId == bookId &&
+          other.coverUrl == coverUrl &&
+          other.revision == revision &&
+          other.scale == scale;
+
+  @override
+  int get hashCode => Object.hash(bookId, coverUrl, revision, scale);
+}
+
+ImageProvider<Object>? novelCoverImageProvider(
+  Novel novel, {
+  required double width,
+  required double pixelRatio,
+}) {
+  final url = novel.coverUrl;
+  if (url == null) return null;
+  final revision = url.startsWith('wenku-local:')
+      ? LocalBookMedia.revisionOf(url)
+      : 0;
+  return ResizeImage.resizeIfNeeded(
+    novelCoverDecodeWidth(width, pixelRatio),
+    null,
+    NovelCoverImage(bookId: novel.id, coverUrl: url, revision: revision),
+  );
+}
+
 class NovelCover extends StatelessWidget {
   const NovelCover(
     this.novel, {
@@ -1596,18 +1681,11 @@ class NovelCover extends StatelessWidget {
                   direction == HeroFlightDirection.push ? to : from,
                 )?.animation ??
                 animation,
-            imageProvider: switch (LocalBookMedia.peek(novel.coverUrl) ??
-                LegacyCover.peek(novel.id)) {
-              final bytes? => ResizeImage.resizeIfNeeded(
-                novelCoverDecodeWidth(
-                  flightWidth,
-                  MediaQuery.devicePixelRatioOf(context),
-                ),
-                null,
-                MemoryImage(bytes),
-              ),
-              null => null,
-            },
+            imageProvider: novelCoverImageProvider(
+              novel,
+              width: flightWidth,
+              pixelRatio: MediaQuery.devicePixelRatioOf(context),
+            ),
             faceSize: Size(width, height),
             beginPlane: PaperCoverPlane.fromHero(pushing ? from : to),
             endPlane: PaperCoverPlane.fromHero(pushing ? to : from),
@@ -1666,10 +1744,15 @@ class NovelCover extends StatelessWidget {
         ],
       ),
     );
-    final face = novel.coverUrl == null
+    final url = novel.coverUrl;
+    final face = url == null
         ? fallback
         : Builder(
             builder: (context) {
+              final revision = url.startsWith('wenku-local:')
+                  ? LocalBookMedia.revisionOf(url)
+                  : 0;
+              final coverIdentity = (novel.id, url, revision);
               final placeholder = ColoredBox(
                 color: Theme.of(context).colorScheme.surface,
                 child: const LoadingSkeleton(
@@ -1677,45 +1760,30 @@ class NovelCover extends StatelessWidget {
                   label: '正在载入封面',
                 ),
               );
-              return FutureBuilder<Uint8List>(
-                key: ValueKey('cover-bytes-${novel.id}'),
-                future: novel.coverUrl?.startsWith('wenku-local:') == true
-                    ? LocalBookMedia.loadCover(novel.coverUrl!)
-                    : LegacyCover.bytes(novel.id, url: novel.coverUrl),
-                initialData:
-                    LocalBookMedia.peek(novel.coverUrl) ??
-                    LegacyCover.peek(novel.id),
-                builder: (context, snapshot) {
-                  final bytes = snapshot.data;
-                  if (bytes == null) {
-                    return snapshot.hasError ? fallback : placeholder;
-                  }
-                  return Image.memory(
-                    bytes,
-                    key: ValueKey(('book-cover', novel.id, novel.coverUrl)),
-                    cacheWidth: novelCoverDecodeWidth(
-                      width,
-                      MediaQuery.devicePixelRatioOf(context),
+              return Image(
+                key: ValueKey(('book-cover', novel.id, url)),
+                image: novelCoverImageProvider(
+                  novel,
+                  width: width,
+                  pixelRatio: MediaQuery.devicePixelRatioOf(context),
+                )!,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                errorBuilder: (context, error, stack) => fallback,
+                frameBuilder: (context, child, frame, synchronous) =>
+                    CoverArrival(
+                      identity: coverIdentity,
+                      ready: frame != null,
+                      placeholder: placeholder,
+                      recordArrival: recordArrival,
+                      fade: fadeIn,
+                      // Transparent PNGs keep the same substrate when the
+                      // skeleton leaves; only the decorative bones vanish.
+                      child: ColoredBox(
+                        color: Theme.of(context).colorScheme.surface,
+                        child: child,
+                      ),
                     ),
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    errorBuilder: (context, error, stack) => fallback,
-                    frameBuilder: (context, child, frame, synchronous) =>
-                        CoverArrival(
-                          bytes: bytes,
-                          ready: frame != null,
-                          placeholder: placeholder,
-                          recordArrival: recordArrival,
-                          fade: fadeIn,
-                          // Transparent PNGs keep the same substrate when the
-                          // skeleton leaves; only the decorative bones vanish.
-                          child: ColoredBox(
-                            color: Theme.of(context).colorScheme.surface,
-                            child: child,
-                          ),
-                        ),
-                  );
-                },
               );
             },
           );

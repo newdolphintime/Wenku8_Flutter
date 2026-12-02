@@ -7,8 +7,6 @@ import 'package:flutter/rendering.dart';
 
 import 'app_ui.dart';
 import 'catalog.dart';
-import 'legacy_cover.dart';
-import 'local_book_media.dart';
 import 'performance_preferences.dart';
 import 'reading_report_components.dart';
 import 'reading_report_art.dart';
@@ -147,21 +145,11 @@ Novel _privateBook(Novel book, ReadingReportOptions options, int index) =>
     );
 
 Future<void> _warmCover(BuildContext context, Novel book, double width) async {
-  if (book.coverUrl == null) return;
+  final provider = novelCoverImageProvider(book, width: width, pixelRatio: 2);
+  if (provider == null) return;
   try {
-    final bytes = book.coverUrl!.startsWith('wenku-local:')
-        ? await LocalBookMedia.loadCover(book.coverUrl!)
-        : await LegacyCover.bytes(book.id, url: book.coverUrl);
     if (!context.mounted) return;
-    await precacheImage(
-      ResizeImage.resizeIfNeeded(
-        novelCoverDecodeWidth(width, 2),
-        null,
-        MemoryImage(bytes),
-      ),
-      context,
-      onError: (_, _) {},
-    );
+    await precacheImage(provider, context, onError: (_, _) {});
   } catch (_) {
     // NovelCover owns the same cached-error -> text-cover contract in the app.
   }

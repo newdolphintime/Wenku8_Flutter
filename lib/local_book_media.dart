@@ -69,7 +69,7 @@ class LocalBookMedia {
   static final _warmedBooks = <int, int>{};
   static final _coalesceQueue = <String, Completer<Uint8List>>{};
   static bool _coalesceScheduled = false;
-  static const _maxCoverBytes = 8 * 1024 * 1024;
+  static const _maxCoverBytes = 32 * 1024 * 1024;
   static const _maxCoverEntries = 256;
   static final _covers = <String, _LocalCoverEntry>{};
   static final _coverPending = <String, Future<Uint8List>>{};

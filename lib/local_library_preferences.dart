@@ -68,6 +68,7 @@ class LocalLibraryPreferences extends ChangeNotifier {
   int _clock = 0;
   Future<void> _writes = Future.value();
   bool _disposed = false;
+  String? _lastLoadedRaw;
 
   Map<String, String> get groups => {
     for (final entry in _groups.entries)
@@ -114,9 +115,12 @@ class LocalLibraryPreferences extends ChangeNotifier {
       BookCollectionMode.parseOrDefault(view.name);
   bool showsShelf(int count) =>
       viewMode.hasShelf && shelfPreferences.featuredCount(count) > 0;
-  void refresh() {
+  bool refresh() {
+    final raw = preferences.getString(key);
+    if (raw == _lastLoadedRaw) return false;
     load();
     if (!_disposed) notifyListeners();
+    return true;
   }
 
   String get encoding {
@@ -165,6 +169,7 @@ class LocalLibraryPreferences extends ChangeNotifier {
 
   void load() {
     final text = preferences.getString(key);
+    _lastLoadedRaw = text;
     if (text == null) return;
     final raw = jsonDecode(text);
     if (raw is! Map || raw['version'] != 1) {
@@ -345,9 +350,11 @@ class LocalLibraryPreferences extends ChangeNotifier {
         ? shelfContent
         : shelfContent.copyWith(category: all);
     record['shelfContent'] = nextShelfContent.toJson();
-    if (!await preferences.setString(key, jsonEncode(record))) {
+    final encoded = jsonEncode(record);
+    if (!await preferences.setString(key, encoded)) {
       throw const FormatException('本地分类保存失败');
     }
+    _lastLoadedRaw = encoded;
     _accept(valid, replace: true);
     selected = record['selected'];
     shelfSelected = record['shelfSelected'];
@@ -410,9 +417,11 @@ class LocalLibraryPreferences extends ChangeNotifier {
 
   Future<void> _save() {
     final work = _writes.catchError((Object _) {}).then((_) async {
-      if (!await preferences.setString(key, _record())) {
+      final encoded = _record();
+      if (!await preferences.setString(key, encoded)) {
         throw const FormatException('本地分类保存失败');
       }
+      _lastLoadedRaw = encoded;
       if (!_disposed) notifyListeners();
     });
     _writes = work;
@@ -449,6 +458,7 @@ class LocalLibraryPreferences extends ChangeNotifier {
           if (!await preferences.setString(key, record)) {
             throw const FormatException('本地分类保存失败');
           }
+          _lastLoadedRaw = record;
         },
       );
 
@@ -460,7 +470,9 @@ class LocalLibraryPreferences extends ChangeNotifier {
     required Future<void> Function(String record) commit,
   }) => _organize(() async {
     final next = _visibleShelfContent(value);
-    await commit(_record(content: next));
+    final encoded = _record(content: next);
+    await commit(encoded);
+    _lastLoadedRaw = encoded;
     shelfContent = next;
     if (!_disposed) notifyListeners();
   });
@@ -572,9 +584,11 @@ class LocalLibraryPreferences extends ChangeNotifier {
         for (final id in targets)
           id: <String, dynamic>{'group': group, 'at': at},
       };
-      if (!await preferences.setString(key, _record(assignments: next))) {
+      final encoded = _record(assignments: next);
+      if (!await preferences.setString(key, encoded)) {
         throw const FormatException('本地分类保存失败');
       }
+      _lastLoadedRaw = encoded;
       _assignments.addAll({for (final id in targets) id: next[id]!});
       for (final id in targets) {
         _assignmentChanged(id);

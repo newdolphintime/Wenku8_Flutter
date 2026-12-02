@@ -327,7 +327,9 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _scanActive = scanActive;
     if (current == true && _routeCurrent == false) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && ModalRoute.isCurrentOf(context) == true) _reload();
+        if (mounted && ModalRoute.isCurrentOf(context) == true) {
+          _reload(force: false);
+        }
       });
     }
     _routeCurrent = current;
@@ -410,10 +412,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     }
   }
 
-  void _reload() {
+  void _reload({bool force = true}) {
     try {
-      _organization?.refresh();
-      if (mounted) setState(() {});
+      final changed = _organization?.refresh() ?? false;
+      if (mounted && (force || changed)) setState(() {});
     } catch (_) {
       if (mounted) setState(() => _error = '本地分类读取失败，请重试');
     }

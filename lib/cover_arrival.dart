@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 
 import 'archive_motion.dart';
@@ -9,7 +7,7 @@ import 'archive_motion.dart';
 class CoverArrival extends StatefulWidget {
   const CoverArrival({
     super.key,
-    required this.bytes,
+    required this.identity,
     required this.ready,
     required this.placeholder,
     required this.child,
@@ -17,16 +15,23 @@ class CoverArrival extends StatefulWidget {
     this.fade = false,
   });
 
-  final Uint8List bytes;
+  final Object identity;
   final bool ready;
   final Widget placeholder;
   final Widget child;
   final bool recordArrival;
   final bool fade;
 
-  // Weak keys follow the byte cache lifetime; this is not another cover cache.
-  static final _presented = Expando<bool>('presented-cover-frame');
-  static bool wasPresented(Uint8List bytes) => _presented[bytes] == true;
+  static const int _maxPresentedEntries = 2048;
+  static final _presented = <Object>{};
+  static bool wasPresented(Object identity) => _presented.contains(identity);
+  static void _markPresented(Object identity) {
+    _presented.remove(identity);
+    _presented.add(identity);
+    while (_presented.length > _maxPresentedEntries) {
+      _presented.remove(_presented.first);
+    }
+  }
 
   @override
   State<CoverArrival> createState() => _CoverArrivalState();
@@ -62,7 +67,7 @@ class _CoverArrivalState extends State<CoverArrival>
   @override
   void didUpdateWidget(CoverArrival oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.bytes, oldWidget.bytes)) {
+    if (widget.identity != oldWidget.identity) {
       _clock?.stop();
       _clock?.value = 0;
       _started = false;
@@ -81,7 +86,7 @@ class _CoverArrivalState extends State<CoverArrival>
   void _finish() {
     _clock?.stop();
     _done = true;
-    if (widget.recordArrival) CoverArrival._presented[widget.bytes] = true;
+    if (widget.recordArrival) CoverArrival._markPresented(widget.identity);
   }
 
   void _prepare() {
@@ -94,7 +99,7 @@ class _CoverArrivalState extends State<CoverArrival>
       _done = true;
       return;
     }
-    if (CoverArrival.wasPresented(widget.bytes) ||
+    if (CoverArrival.wasPresented(widget.identity) ||
         MediaQuery.disableAnimationsOf(context)) {
       _finish();
       return;

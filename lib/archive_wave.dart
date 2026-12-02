@@ -14,8 +14,6 @@ import 'catalog.dart';
 import 'book_source_badge.dart';
 import 'performance_preferences.dart';
 import 'library_reflow.dart';
-import 'legacy_cover.dart';
-import 'local_book_media.dart';
 import 'archive_spine_title.dart';
 import 'library_state.dart';
 import 'ui_notifiers.dart';
@@ -988,26 +986,23 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
         !TickerMode.valuesOf(context).enabled) {
       return;
     }
-    final width = novelCoverDecodeWidth(
-      widget.width,
-      MediaQuery.devicePixelRatioOf(context),
+    final pixelRatio = MediaQuery.devicePixelRatioOf(context);
+    final width = novelCoverDecodeWidth(widget.width, pixelRatio);
+    final provider = novelCoverImageProvider(
+      book,
+      width: widget.width,
+      pixelRatio: pixelRatio,
     );
+    if (provider == null) return;
     final key = (book.id, book.coverUrl, width);
     if (_warming == key) return;
     _warming = key;
     unawaited(() async {
       try {
-        final bytes = book.coverUrl!.startsWith('wenku-local:')
-            ? await LocalBookMedia.loadCover(book.coverUrl!)
-            : await LegacyCover.bytes(book.id, url: book.coverUrl);
         if (!mounted || !_warm || _warming != key) return;
         // Decode one detent before the face is mounted, at exactly the same
         // resolution/key as NovelCover. No extra image widgets or tickers.
-        await precacheImage(
-          ResizeImage.resizeIfNeeded(width, null, MemoryImage(bytes)),
-          context,
-          onError: (_, _) {},
-        );
+        await precacheImage(provider, context, onError: (_, _) {});
       } catch (_) {
         // Visible covers retain their normal error/retry path.
       }
