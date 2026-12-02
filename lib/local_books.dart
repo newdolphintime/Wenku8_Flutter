@@ -2280,6 +2280,7 @@ class LocalBookStore extends ChangeNotifier
       ..clear()
       ..addAll(loaded.sources);
     LocalBookMedia.root = directory;
+    PlatformLocalDocumentAccess.closePooledLeases();
     LocalBookMedia.importWarnings = this;
     LocalBookMedia.externalImage = (id, name) => _directOriginal(id)
         ? _withOriginalInput(
@@ -2307,6 +2308,15 @@ class LocalBookStore extends ChangeNotifier
             (input) => LocalEpubMediaWorker.shared.probeImageSizesFromInput(
               '${directory.path}/$id',
               names,
+              input,
+            ),
+          )
+        : null;
+    LocalBookMedia.externalWarmSizes = (id) => _directOriginal(id)
+        ? _withOriginalInput(
+            id,
+            (input) => LocalEpubMediaWorker.shared.warmBookSizesFromInput(
+              '${directory.path}/$id',
               input,
             ),
           )

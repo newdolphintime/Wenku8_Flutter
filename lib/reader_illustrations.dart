@@ -37,27 +37,40 @@ typedef _IllustrationImage = ({
 });
 
 /// Keeps the exact decoded stream live until its leaf leaves the reading window.
-class PreparedLeafArt {
+class PreparedLeafArt extends ChangeNotifier {
   final _images = <String, _IllustrationImage>{};
   final _providers = <String, ResizeImage>{};
   final _release = <VoidCallback>[];
   bool _closed = false;
 
-  Future<void> prepareImages(Map<String, Size> images, double ratio) async {
+  Future<void> prepareImages(
+    Map<String, Size> images,
+    double ratio, {
+    Map<String, Future<Uint8List>>? prefetched,
+  }) async {
     final entries = images.entries.toList();
     final cache = ReaderIllustrationCache.shared;
     // Two cold images can share one EPUB open. Bound simultaneous decoders.
     for (var i = 0; i < entries.length && !_closed; i += 2) {
-      final batch = entries.skip(i).take(2);
-      final reads = LocalBookMedia.loadBatch([
+      final batch = entries.skip(i).take(2).toList();
+      final missingCold = [
         for (final entry in batch)
-          if (cache.peek(entry.key) == null &&
+          if (prefetched?[entry.key] == null &&
+              cache.peek(entry.key) == null &&
               cache._pendingFor(entry.key) == null)
             entry.key,
-      ]);
+      ];
+      final reads = missingCold.isEmpty
+          ? const <String, Future<Uint8List>>{}
+          : LocalBookMedia.loadBatch(missingCold);
       await Future.wait([
         for (final entry in batch)
-          _prepare(entry.key, entry.value, ratio, reads[entry.key]),
+          _prepare(
+            entry.key,
+            entry.value,
+            ratio,
+            prefetched?[entry.key] ?? reads[entry.key],
+          ),
       ]);
     }
   }
@@ -107,13 +120,16 @@ class PreparedLeafArt {
         source: read.source,
         error: null,
       );
+      notifyListeners();
     } catch (error) {
       if (!_closed) {
         _images[url] = (bytes: null, size: null, source: null, error: error);
+        notifyListeners();
       }
     }
   }
 
+  @override
   void dispose() {
     _closed = true;
     for (final release in _release) {
@@ -122,18 +138,17 @@ class PreparedLeafArt {
     _release.clear();
     _images.clear();
     _providers.clear();
+    super.dispose();
   }
 }
 
-class ReaderLeafArtScope extends InheritedWidget {
+class ReaderLeafArtScope extends InheritedNotifier<PreparedLeafArt> {
   const ReaderLeafArtScope({
     super.key,
-    required this.art,
+    required PreparedLeafArt art,
     required super.child,
-  });
-  final PreparedLeafArt art;
-  @override
-  bool updateShouldNotify(ReaderLeafArtScope old) => old.art != art;
+  }) : super(notifier: art);
+  PreparedLeafArt get art => notifier!;
 }
 
 class _IllustrationDecodes {
@@ -151,6 +166,33 @@ class ReaderIllustrationCache {
     this.maxBytes = 128 * 1024 * 1024,
   }) : _request = request ?? LegacyTransport.illustration;
   static final shared = ReaderIllustrationCache();
+  static int _readerBudgetRefs = 0;
+  static int? _savedImageCacheBytes;
+  static const int _readerImageCacheBytes = 180 * 1024 * 1024;
+
+  /// Temporarily raises Flutter's decoded image cache budget while an active
+  /// paged reader is open so multi-page photo spreads survive back-and-forth
+  /// flipping without re-decoding.
+  static void acquireReaderImageCacheBudget() {
+    final cache = PaintingBinding.instance.imageCache;
+    if (_readerBudgetRefs == 0) {
+      _savedImageCacheBytes = cache.maximumSizeBytes;
+      if (cache.maximumSizeBytes < _readerImageCacheBytes) {
+        cache.maximumSizeBytes = _readerImageCacheBytes;
+      }
+    }
+    _readerBudgetRefs++;
+  }
+
+  static void releaseReaderImageCacheBudget() {
+    if (_readerBudgetRefs <= 0) return;
+    _readerBudgetRefs--;
+    if (_readerBudgetRefs == 0 && _savedImageCacheBytes != null) {
+      PaintingBinding.instance.imageCache.maximumSizeBytes =
+          _savedImageCacheBytes!;
+      _savedImageCacheBytes = null;
+    }
+  }
   final IllustrationRequest _request;
 
   /// The application binds its explicit book cache once at startup. Viewing
@@ -791,7 +833,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
               );
             }
             return ReaderIllustrationFrame(
-              imageSize: snapshot.data?.size,
+              imageSize: snapshot.data?.size ?? size,
               fitPage: widget.fullScreen || widget.fitPage,
               preserveSize:
                   !widget.fullScreen && widget.url.startsWith('wenku-local:'),

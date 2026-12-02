@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'app_ui.dart';
 import 'library_state.dart';
+import 'local_book_media.dart';
 import 'reader_book_layout.dart';
 import 'reader_content.dart';
 import 'reader_pagination.dart';
@@ -351,6 +353,9 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
   Future<void>? _prepareLeaves(Iterable<ReaderLeaf> leaves) {
     final waiting = <Future<void>>[];
     final ratio = MediaQuery.devicePixelRatioOf(context);
+    final cache = ReaderIllustrationCache.shared;
+    final toPrepare = <(ReaderLeaf leaf, Map<String, Size> images)>[];
+    final coldUrls = <String>{};
     for (final leaf in leaves) {
       final pending = _preparing[leaf];
       if (pending != null) {
@@ -364,18 +369,42 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         final url = readerIllustrationUrl(fragment.text);
         if (url != null && url.startsWith('wenku-local:')) {
           images[url] = fragment.rect.size;
+          if (cache.peek(url) == null) coldUrls.add(url);
         }
       }
       if (images.isEmpty) continue;
+      toPrepare.add((leaf, images));
+    }
+    if (toPrepare.isEmpty) {
+      return waiting.isEmpty ? null : Future.wait(waiting).then((_) {});
+    }
+    // Coalesce cold reads across all leaves in this wave into shared batches
+    // so preparing 2-3 adjacent image pages issues one worker/SAF round trip.
+    final sharedReads = coldUrls.isEmpty
+        ? const <String, Future<Uint8List>>{}
+        : LocalBookMedia.loadBatch(coldUrls);
+    for (final (leaf, images) in toPrepare) {
       final art = PreparedLeafArt();
       _art[leaf] = art;
-      final future = art.prepareImages(images, ratio).whenComplete(() {
-        if (identical(_art[leaf], art)) _preparing.remove(leaf);
-      });
+      final future = art
+          .prepareImages(images, ratio, prefetched: sharedReads)
+          .whenComplete(() {
+            if (identical(_art[leaf], art)) _preparing.remove(leaf);
+          });
       _preparing[leaf] = future;
       waiting.add(future);
     }
     return waiting.isEmpty ? null : Future.wait(waiting).then((_) {});
+  }
+
+  Iterable<String> _leafImageUrls(Iterable<ReaderLeaf> leaves) sync* {
+    for (final leaf in leaves) {
+      for (final fragment in leaf.fragments) {
+        if (!fragment.image) continue;
+        final url = readerIllustrationUrl(fragment.text);
+        if (url != null && url.startsWith('wenku-local:')) yield url;
+      }
+    }
   }
 
   Iterable<ReaderLeaf> _spreadLeaves(int spread) {
@@ -403,8 +432,8 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
   void _warmBoundaryIfNear(int direction) {
     if (_pagination == null || _layingOut) return;
     final spread = _spreadFor(_page);
-    if (spread + direction < 0 || spread + direction >= _spreadCount) {
-      _prepareLeaves(_spreadLeaves(spread + direction));
+    if (spread + direction * 2 < 0 || spread + direction * 2 >= _spreadCount) {
+      _prepareLeaves(_spreadLeaves(direction < 0 ? -1 : _spreadCount));
     }
   }
 
@@ -421,7 +450,12 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
       for (final n in [spread, spread + dir]) ..._spreadLeaves(n),
     };
     final lookahead = {
-      for (final n in [spread + dir * 2, spread - dir]) ..._spreadLeaves(n),
+      for (final n in [
+        spread + dir * 2,
+        spread + dir * 3,
+        spread - dir,
+      ])
+        ..._spreadLeaves(n),
     };
     final nearby = {...priority, ...lookahead};
     if (_swipeOrigin case final n?) nearby.addAll(_spreadLeaves(n));
@@ -430,6 +464,17 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         in _art.keys.where((leaf) => !nearby.contains(leaf)).toList()) {
       _art.remove(leaf)!.dispose();
       _preparing.remove(leaf);
+    }
+    // Start encoded-byte prefetch for upcoming spreads immediately in parallel
+    // with GPU decoding so fast flipping never stalls on disk I/O.
+    final byteAhead = [
+      for (var step = 2; step <= 5; step++) ..._spreadLeaves(spread + dir * step),
+    ];
+    if (byteAhead.isNotEmpty) {
+      ReaderIllustrationCache.shared.prefetchLocal(
+        _leafImageUrls(byteAhead),
+        maxCount: 6,
+      );
     }
     final firstWave = _prepareLeaves(priority);
     final secondary = nearby.difference(priority);
@@ -449,6 +494,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         );
       }
     }
+    _warmBoundaryIfNear(dir);
   }
 
   void _whenPrepared(int spread, VoidCallback turn) {
@@ -458,8 +504,13 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
       turn();
       return;
     }
+    // Wait briefly so warm/nearly-decoded pages turn with zero skeleton, while
+    // capping tap latency at ~2 frames so rapid tapping never feels stuck.
     unawaited(
-      pending.then((_) {
+      Future.any<void>([
+        pending,
+        Future<void>.delayed(const Duration(milliseconds: 36)),
+      ]).then((_) {
         if (mounted && ticket == _navigation && generation == _generation) {
           turn();
         }
@@ -629,6 +680,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
   @override
   void initState() {
     super.initState();
+    ReaderIllustrationCache.acquireReaderImageCacheBudget();
     widget.controller._owner = this;
     _layoutStyle = widget.style;
     _pendingPosition = widget.position;
@@ -715,6 +767,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
       art.dispose();
     }
     _art.clear();
+    ReaderIllustrationCache.releaseReaderImageCacheBudget();
     if (widget.controller._owner == this) widget.controller._owner = null;
     _pager?.dispose();
     _arrival.dispose();
@@ -1183,6 +1236,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
             (landing != null || (_pendingPosition?.fraction ?? 0) == 0);
         final spread = <ReaderLeaf>[];
         bool containsLanding = landing == null, found = false;
+        var openingAheadSpreads = 0;
         Future<void> showOpening(List<ReaderLeaf> leaves) async {
           final preparing = _prepareLeaves(leaves);
           if (preparing != null) await preparing;
@@ -1190,7 +1244,16 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         }
 
         void completed(ReaderLeaf leaf) {
-          if (found) return;
+          if (found) {
+            if (openingAheadSpreads >= 2) return;
+            spread.add(leaf);
+            if (spread.length == bookLayout.count) {
+              openingAheadSpreads++;
+              _prepareLeaves(List.of(spread));
+              spread.clear();
+            }
+            return;
+          }
           spread.add(leaf);
           if (landing != null &&
               leaf.fragments.any(
@@ -1234,7 +1297,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
             );
             if (sizes[url] case final measured?) return measured;
           }
-          if (!measuredTail && (!preview || found)) {
+          if (!measuredTail) {
             measuredTail = true;
             sizes.addAll(
               await imageCache.measureLocalImages(
@@ -1670,7 +1733,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         child: page,
       );
       final art = _art[pagination.pages[index]];
-      if (art != null && !_preparing.containsKey(pagination.pages[index])) {
+      if (art != null) {
         page = ReaderLeafArtScope(art: art, child: page);
       }
       pages.add(paper(page, slot));

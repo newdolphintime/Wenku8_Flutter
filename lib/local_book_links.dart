@@ -267,6 +267,7 @@ extension LocalLinkedBooks on LocalBookStore {
     if (changed != null) _books[id] = changed;
     _linkedIndices.remove(id);
     LocalBookMedia.evict(id);
+    PlatformLocalDocumentAccess.closePooledLeases();
     if (!_disposed) notifyListeners();
   }
 

@@ -33,9 +33,12 @@ class LocalBookMedia {
       }
     }
     _pending.clear();
+    _sizePending.clear();
+    _warmedBooks.clear();
     _coverBytes = 0;
     externalImages = null;
     externalImageSizes = null;
+    externalWarmSizes = null;
     importWarnings = null;
     LocalEpubMediaWorker.shared.evictAll();
   }
@@ -59,7 +62,11 @@ class LocalBookMedia {
     List<String> names,
   )?
   externalImageSizes;
+  static Future<void>? Function(int id)? externalWarmSizes;
   static final _pending = <String, Future<Uint8List>>{};
+  static final _sizePending =
+      <String, Future<({int width, int height})?>>{};
+  static final _warmedBooks = <int, int>{};
   static final _coalesceQueue = <String, Completer<Uint8List>>{};
   static bool _coalesceScheduled = false;
   static const _maxCoverBytes = 8 * 1024 * 1024;
@@ -98,9 +105,32 @@ class LocalBookMedia {
     }
     _coverPending.removeWhere((url, _) => belongs(url));
     _pending.removeWhere((url, _) => belongs(url));
+    _sizePending.removeWhere((url, _) => belongs(url));
+    _warmedBooks.remove(bookId);
     if (_root case final dir?) {
       LocalEpubMediaWorker.shared.evictDirectory('${dir.path}/$bookId');
     }
+  }
+
+  /// Triggers a low-priority background sweep of unprobed image headers for
+  /// [bookId] once per book revision, so jumping to any unread chapter in
+  /// paged mode resolves image dimensions from `media_sizes.json` in < 1 ms.
+  static void warmBookSizes(int bookId) {
+    final directory = root;
+    if (directory == null) return;
+    final rev = _revisions[bookId] ?? _rootRevision;
+    if (_warmedBooks[bookId] == rev) return;
+    _warmedBooks[bookId] = rev;
+    final external = externalWarmSizes?.call(bookId);
+    unawaited(
+      (external ??
+              LocalEpubMediaWorker.shared.warmBookSizes(
+                '${directory.path}/$bookId',
+              ))
+          .catchError((Object _) {
+            if (_warmedBooks[bookId] == rev) _warmedBooks.remove(bookId);
+          }),
+    );
   }
 
   static bool valid(Uri uri) =>
@@ -130,36 +160,61 @@ class LocalBookMedia {
   ) async {
     final directory = root;
     if (directory == null) return const {};
-    final sizeReader = externalImageSizes;  
+    final sizeReader = externalImageSizes;
+    final result = <String, ({int width, int height})>{};
+    final joinPending = <String, Future<({int width, int height})?>>{};
     final groups = <int, Map<String, String>>{};
+    final completers = <String, Completer<({int width, int height})?>>{};
     for (final source in sources.toSet()) {
       final uri = Uri.tryParse(source);
       if (uri == null || !valid(uri)) continue;
+      if (_sizePending[source] case final existing?) {
+        joinPending[source] = existing;
+        continue;
+      }
+      final completer = Completer<({int width, int height})?>();
+      _sizePending[source] = completer.future;
+      completers[source] = completer;
       final bookId = int.parse(uri.host);
       (groups[bookId] ??= {})[uri.path.substring(1)] = source;
     }
-    if (groups.isEmpty) return const {};
-    final result = <String, ({int width, int height})>{};
-    await Future.wait(
-      groups.entries.map((group) async {
+    await Future.wait([
+      ...joinPending.entries.map((entry) async {
+        final dims = await entry.value;
+        if (dims != null) result[entry.key] = dims;
+      }),
+      ...groups.entries.map((group) async {
         try {
           final names = group.value.keys.toList();
           final external = sizeReader?.call(group.key, names);
           final probed = external != null
-            ? await external
-            : await LocalEpubMediaWorker.shared.probeImageSizes(
-                '${directory.path}/${group.key}',
-              names,
-              );
-          for (final entry in probed.entries) {
-            final url = group.value[entry.key];
-            if (url != null) result[url] = entry.value;
+              ? await external
+              : await LocalEpubMediaWorker.shared.probeImageSizes(
+                  '${directory.path}/${group.key}',
+                  names,
+                );
+          for (final entry in group.value.entries) {
+            final url = entry.value;
+            final dims = probed[entry.key];
+            if (dims != null) result[url] = dims;
+            final c = completers[url];
+            if (c != null && !c.isCompleted) c.complete(dims);
+            if (identical(_sizePending[url], c?.future)) {
+              _sizePending.remove(url);
+            }
           }
         } catch (_) {
           // Fall back silently to full-image loadBatch when probing fails.
+          for (final url in group.value.values) {
+            final c = completers[url];
+            if (c != null && !c.isCompleted) c.complete(null);
+            if (identical(_sizePending[url], c?.future)) {
+              _sizePending.remove(url);
+            }
+          }
         }
       }),
-    );
+    ]);
     return result;
 }
   /// Coalesces single-image and batch readers. At most four same-book archive

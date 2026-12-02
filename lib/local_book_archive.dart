@@ -443,6 +443,7 @@ class LocalBookZipEntryIndex {
     required this.crc32,
     required this.generalPurposeBitFlag,
     required this.isSymbolicLink,
+    this.dataOffset,
   });
 
   final String filename;
@@ -1209,7 +1210,7 @@ Uint8List readIndexedLocalBookEntryFromStream(
   final Uint8List bytes;
   switch (entry.compressionMethod) {
     case 0:
-      bytes = Uint8List.fromList(compressed);
+      bytes = compressed;
     case 8:
       final inflated = io.ZLibDecoder(raw: true).convert(compressed);
       bytes = inflated is Uint8List ? inflated : Uint8List.fromList(inflated);

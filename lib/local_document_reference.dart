@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show compute;
@@ -68,9 +69,45 @@ abstract interface class LocalDocumentImportAccess {
 Future<String> _documentDigest(LocalDocumentInput input) async =>
     (await sha256.bind(input.bytes()).first).toString();
 
+class _PooledDocumentLease {
+  _PooledDocumentLease(this.key, this.raw, this.input);
+  final String key;
+  final Map<String, dynamic> raw;
+  final LocalDocumentInput input;
+  int activeCount = 0;
+  Timer? idleTimer;
+  bool closed = false;
+}
+
 class PlatformLocalDocumentAccess
     implements LocalDocumentAccess, LocalDocumentImportAccess {
   static const _channel = MethodChannel('org.mewx.wenku8/book_documents');
+  static const _maxPooledLeases = 2;
+  static const _leaseIdleTimeout = Duration(seconds: 20);
+  static final _pooledLeases = <String, _PooledDocumentLease>{};
+  static final _openingLeases = <String, Future<_PooledDocumentLease>>{};
+
+  static String _leaseKey(LocalDocumentSource source) =>
+      '${source.reference}|${source.size}|${source.modified}|${source.digest}';
+
+  static void closePooledLeases() {
+    for (final lease in _pooledLeases.values.toList()) {
+      lease.idleTimer?.cancel();
+      lease.idleTimer = null;
+      if (lease.activeCount == 0 && !lease.closed) {
+        lease.closed = true;
+        _pooledLeases.remove(lease.key);
+        unawaited(
+          _channel
+              .invokeMethod<void>('closeLinkedDocument', {
+                'lease': lease.raw['lease'],
+              })
+              .catchError((Object _) {}),
+        );
+      }
+    }
+  }
+
   Future<Map<String, dynamic>> _open(
     String reference, {
     LocalDocumentSource? expected,
@@ -85,6 +122,95 @@ class PlatformLocalDocumentAccess
     'closeLinkedDocument',
     {'lease': lease['lease']},
   );
+
+  Future<_PooledDocumentLease> _acquirePooled(
+    LocalDocumentSource source,
+  ) async {
+    final key = _leaseKey(source);
+    final existing = _pooledLeases.remove(key);
+    if (existing != null && !existing.closed) {
+      existing.idleTimer?.cancel();
+      existing.idleTimer = null;
+      _pooledLeases[key] = existing;
+      existing.activeCount++;
+      return existing;
+    }
+    final opening = _openingLeases[key];
+    if (opening != null) {
+      final lease = await opening;
+      if (!lease.closed) {
+        lease.idleTimer?.cancel();
+        lease.idleTimer = null;
+        lease.activeCount++;
+        return lease;
+      }
+    }
+    late final Future<_PooledDocumentLease> future;
+    future = () async {
+      final raw = await _open(source.reference, expected: source);
+      final lease = _PooledDocumentLease(key, raw, _input(raw));
+      while (_pooledLeases.length >= _maxPooledLeases) {
+        final evictKey = _pooledLeases.entries
+            .where((e) => e.value.activeCount == 0)
+            .map((e) => e.key)
+            .firstOrNull;
+        if (evictKey == null) break;
+        final evicted = _pooledLeases.remove(evictKey)!;
+        evicted.idleTimer?.cancel();
+        if (!evicted.closed) {
+          evicted.closed = true;
+          unawaited(_close(evicted.raw).catchError((Object _) {}));
+        }
+      }
+      _pooledLeases[key] = lease;
+      return lease;
+    }();
+    _openingLeases[key] = future;
+    try {
+      final lease = await future;
+      lease.idleTimer?.cancel();
+      lease.idleTimer = null;
+      lease.activeCount++;
+      return lease;
+    } finally {
+      if (identical(_openingLeases[key], future)) {
+        _openingLeases.remove(key);
+      }
+    }
+  }
+
+  void _releasePooled(_PooledDocumentLease lease, {bool invalidate = false}) {
+    lease.activeCount = (lease.activeCount - 1).clamp(0, 1 << 20);
+    if (invalidate) {
+      if (identical(_pooledLeases[lease.key], lease)) {
+        _pooledLeases.remove(lease.key);
+      }
+      lease.idleTimer?.cancel();
+      lease.idleTimer = null;
+      if (lease.activeCount == 0 && !lease.closed) {
+        lease.closed = true;
+        unawaited(_close(lease.raw).catchError((Object _) {}));
+      }
+      return;
+    }
+    if (lease.activeCount == 0 && !lease.closed) {
+      if (!identical(_pooledLeases[lease.key], lease)) {
+        lease.closed = true;
+        unawaited(_close(lease.raw).catchError((Object _) {}));
+        return;
+      }
+      lease.idleTimer?.cancel();
+      lease.idleTimer = Timer(_leaseIdleTimeout, () {
+        if (lease.activeCount == 0 && !lease.closed) {
+          if (identical(_pooledLeases[lease.key], lease)) {
+            _pooledLeases.remove(lease.key);
+          }
+          lease.closed = true;
+          unawaited(_close(lease.raw).catchError((Object _) {}));
+        }
+      });
+    }
+  }
 
   @override
   Future<LocalDocumentSource> inspect(String reference) async {
@@ -141,13 +267,21 @@ class PlatformLocalDocumentAccess
     LocalDocumentSource source,
     Future<T> Function(LocalDocumentInput input) read,
   ) async {
-    final lease = await _open(source.reference, expected: source);
+    final lease = await _acquirePooled(source);
+    var invalidate = false;
     try {
-      return await read(_input(lease));
+      return await read(lease.input);
     } on FileSystemException {
+      invalidate = true;
       throw const FormatException('无法原位读取这份原文件，请重新定位，或选择「复制到应用」');
+    } on FormatException {
+      invalidate = true;
+      rethrow;
+    } catch (_) {
+      invalidate = true;
+      rethrow;
     } finally {
-      await _close(lease);
+      _releasePooled(lease, invalidate: invalidate);
     }
   }
 

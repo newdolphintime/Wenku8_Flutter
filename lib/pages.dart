@@ -19,6 +19,7 @@ import 'my_page.dart';
 import 'illustration_layout_page.dart';
 import 'illustration_placement.dart';
 import 'automatic_illustrations.dart';
+import 'local_book_media.dart';
 import 'local_book_series.dart';
 import 'local_book_batch_page.dart';
 import 'app_interactions.dart';
@@ -6965,6 +6966,9 @@ class _ReaderPageState extends State<ReaderPage>
         return;
       }
       _prefetchAdjacent();
+      if (isLocalBook(widget.novel.id)) {
+        LocalBookMedia.warmBookSizes(widget.novel.id);
+      }
       if (content.paragraphs.any((p) => p.trim() == '[插图]') &&
           widget.repository is OfflineNovelRepository) {
         unawaited(_refreshIllustrations(automatic: true));

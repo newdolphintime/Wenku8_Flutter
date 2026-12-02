@@ -111,7 +111,7 @@ class LocalDocumentReadBuffer {
     return LocalDocumentReadBuffer._(input, size, null, memory);
   }
 
-  static const maxReadBytes = 32 * 1024;
+  static const maxReadBytes = 256 * 1024;
   static final _libc = DynamicLibrary.process();
   static final _allocate = _libc.lookupFunction<_AllocateNative, _Allocate>(
     'malloc',

@@ -43,7 +43,8 @@ class LocalEpubMediaWorker {
   Future<SendPort>? _starting;
   int _nextRequestId = 0;
   final Map<int, Completer<Map<String, LocalBookImageResult>>> _inflight = {};
-final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight = {};
+  final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight = {};
+  final Map<int, Completer<void>> _warmInflight = {};
   Future<SendPort> _ensureStarted() {
     if (_sendPort case final port?) return Future.value(port);
     return _starting ??= _start();
@@ -63,6 +64,13 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
       if (message is Map) {
         final id = message['id'] as int?;
         if (id == null) return;
+        if (message['kind'] == 'warm') {
+          final warmCompleter = _warmInflight.remove(id);
+          if (warmCompleter != null && !warmCompleter.isCompleted) {
+            warmCompleter.complete();
+          }
+          return;
+        }
         if (message['kind'] == 'sizes') {
           final sizeCompleter = _sizeInflight.remove(id);
           if (sizeCompleter == null || sizeCompleter.isCompleted) return;
@@ -227,6 +235,40 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
     return completer.future;
   }
 
+  /// Low-priority sequential background sweep that populates `media_sizes.json`
+  /// and resolved `dataOffset`s for an entire EPUB, yielding between small
+  /// chunks so urgent page-turn reads always preempt it.
+  Future<void> warmBookSizes(String directory) async {
+    final port = await _ensureStarted();
+    final id = ++_nextRequestId;
+    final completer = Completer<void>();
+    _warmInflight[id] = completer;
+    port.send(<String, Object?>{
+      'op': 'warm_sizes',
+      'id': id,
+      'directory': directory,
+    });
+    return completer.future;
+  }
+
+  /// Low-priority sequential background sweep for a linked [LocalDocumentInput].
+  Future<void> warmBookSizesFromInput(
+    String directory,
+    LocalDocumentInput original,
+  ) async {
+    final port = await _ensureStarted();
+    final id = ++_nextRequestId;
+    final completer = Completer<void>();
+    _warmInflight[id] = completer;
+    port.send(<String, Object?>{
+      'op': 'warm_sizes_input',
+      'id': id,
+      'directory': directory,
+      'original': original,
+    });
+    return completer.future;
+  }
+
   /// Closes the cached [RandomAccessFile] and index for [directory] immediately.
   void evictDirectory(String directory) {
     _sendPort?.send(<String, Object?>{
@@ -261,6 +303,12 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
       }
     }
     _sizeInflight.clear();
+    for (final completer in _warmInflight.values) {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    }
+    _warmInflight.clear();
   }
 
   static void _workerEntryPoint(SendPort mainPort) {
@@ -269,9 +317,36 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
 
     final sessions = <String, _WorkerBookSession>{};
     final linkedCaches = <String, _LinkedBookIndexCache>{};
+    final urgentQueue = <Map>[];
+    final backgroundQueue = <Map>[];
+    _ChunkedWorkerProbeJob? activeBgJob;
+    var pumpScheduled = false;
     Timer? idleTimer;
 
+    void cancelBgForDirectory(String? directory) {
+      if (activeBgJob != null &&
+          (directory == null || activeBgJob!.directory == directory)) {
+        activeBgJob!.abort(mainPort);
+        activeBgJob = null;
+      }
+      if (directory == null) {
+        for (final msg in backgroundQueue) {
+          _replyAbortedBg(mainPort, msg);
+        }
+        backgroundQueue.clear();
+      } else {
+        backgroundQueue.removeWhere((msg) {
+          if (msg['directory'] == directory) {
+            _replyAbortedBg(mainPort, msg);
+            return true;
+          }
+          return false;
+        });
+      }
+    }
+
     void closeSession(String directory) {
+      cancelBgForDirectory(directory);
       sessions.remove(directory)?.close();
       linkedCaches.remove(directory);
     }
@@ -301,23 +376,8 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
       });
     }
 
-    inbox.listen((dynamic message) {
-      if (message is! Map) return;
+    void handleUrgent(Map message) {
       final op = message['op'] as String?;
-      if (op == 'evict') {
-        final directory = message['directory'] as String?;
-        if (directory != null) closeSession(directory);
-        return;
-      }
-      if (op == 'evict_all') {
-        for (final session in sessions.values) {
-          session.close();
-        }
-        sessions.clear();
-        linkedCaches.clear();
-        idleTimer?.cancel();
-        return;
-      }
       if (op == 'read_input') {
         final id = message['id'] as int;
         final directory = message['directory'] as String;
@@ -349,63 +409,6 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
         }
         return;
       }
-      if (op == 'probe_sizes_input') {
-        final id = message['id'] as int;
-        final directory = message['directory'] as String;
-        final names = (message['names'] as List).cast<String>();
-        final original = message['original'] as LocalDocumentInput;
-        final probed = _probeLocalEpubImageSizesFromInputCached(
-          directory: directory,
-          names: names,
-          original: original,
-          cache: linkedCaches,
-        );
-        final sizes = <String, List<int>>{
-          for (final entry in probed.entries)
-            entry.key: [entry.value.width, entry.value.height],
-        };
-        mainPort.send(<String, Object?>{
-          'id': id,
-          'kind': 'sizes',
-          'sizes': sizes,
-        });
-        return;
-      }
-      if (op == 'probe_sizes') {
-        final id = message['id'] as int;
-        final directory = message['directory'] as String;
-        final names = (message['names'] as List).cast<String>();
-        final sizes = <String, List<int>>{};
-        final archived = <String>[];
-        for (final name in names) {
-          final file = File('$directory/$name');
-          if (file.existsSync()) {
-            final dims = _probeLocalFileHeader(file);
-            if (dims != null) {
-              sizes[name] = [dims.width, dims.height];
-            }
-          } else {
-            archived.add(name);
-          }
-        }
-        if (archived.isNotEmpty) {
-          try {
-            final session = _openOrReuseSession(sessions, directory);
-            touchSession(directory, session);
-            session.lastUsed = DateTime.now();
-            rescheduleIdleSweep();
-            sizes.addAll(session.probeSizes(archived));
-          } catch (_) {
-            closeSession(directory);
-          }
-        }
-        mainPort.send(<String, Object?>{
-          'id': id,
-          'kind': 'sizes',
-          'sizes': sizes,
-        });
-        return;
-      }
       if (op != 'read') return;
 
       final id = message['id'] as int;
@@ -419,22 +422,160 @@ final Map<int, Completer<Map<String, ({int width, int height})>>> _sizeInflight 
         rescheduleIdleSweep();
 
         final items = session.readBatch(names);
-        mainPort.send(<String, Object?>{
-          'id': id,
-          'items': items,
-        });
+        mainPort.send(<String, Object?>{'id': id, 'items': items});
       } on FormatException catch (error) {
         closeSession(directory);
-        mainPort.send(<String, Object?>{
-          'id': id,
-          'fatal': error.message,
-        });
+        mainPort.send(<String, Object?>{'id': id, 'fatal': error.message});
       } catch (_) {
         closeSession(directory);
         mainPort.send(<String, Object?>{
           'id': id,
           'fatal': '原书插图无法读取，请重新导入完整原书',
         });
+      }
+    }
+
+    _ChunkedWorkerProbeJob? startBackground(Map message) {
+      final op = message['op'] as String?;
+      final id = message['id'] as int;
+      final directory = message['directory'] as String;
+      if (op == 'probe_sizes' || op == 'warm_sizes') {
+        final warm = op == 'warm_sizes';
+        final requested = warm
+            ? null
+            : (message['names'] as List).cast<String>();
+        final sizes = <String, List<int>>{};
+        final archived = <String>[];
+        if (requested != null) {
+          for (final name in requested) {
+            final file = File('$directory/$name');
+            if (file.existsSync()) {
+              final dims = _probeLocalFileHeader(file);
+              if (dims != null) {
+                sizes[name] = [dims.width, dims.height];
+              }
+            } else {
+              archived.add(name);
+            }
+          }
+          if (archived.isEmpty) {
+            mainPort.send(<String, Object?>{
+              'id': id,
+              'kind': 'sizes',
+              'sizes': sizes,
+            });
+            return null;
+          }
+        }
+        try {
+          final session = _openOrReuseSession(sessions, directory);
+          touchSession(directory, session);
+          session.lastUsed = DateTime.now();
+          rescheduleIdleSweep();
+          final targets = warm ? session.mediaEntries.keys.toList() : archived;
+          final prepared = session.prepareProbeJob(
+            id: id,
+            names: targets,
+            initialSizes: sizes,
+            warmOnly: warm,
+          );
+          if (prepared == null) {
+            mainPort.send(<String, Object?>{
+              'id': id,
+              'kind': warm ? 'warm' : 'sizes',
+              if (!warm) 'sizes': sizes,
+            });
+          }
+          return prepared;
+        } catch (_) {
+          closeSession(directory);
+          mainPort.send(<String, Object?>{
+            'id': id,
+            'kind': warm ? 'warm' : 'sizes',
+            if (!warm) 'sizes': sizes,
+          });
+          return null;
+        }
+      }
+      if (op == 'probe_sizes_input' || op == 'warm_sizes_input') {
+        final warm = op == 'warm_sizes_input';
+        final original = message['original'] as LocalDocumentInput;
+        final requested = warm
+            ? null
+            : (message['names'] as List).cast<String>();
+        final job = _prepareLinkedProbeJob(
+          id: id,
+          directory: directory,
+          names: requested,
+          original: original,
+          cache: linkedCaches,
+          warmOnly: warm,
+          mainPort: mainPort,
+        );
+        return job;
+      }
+      return null;
+    }
+
+    late void Function() schedulePump;
+    void pump() {
+      pumpScheduled = false;
+      if (urgentQueue.isNotEmpty) {
+        handleUrgent(urgentQueue.removeAt(0));
+      } else {
+        if (activeBgJob == null && backgroundQueue.isNotEmpty) {
+          activeBgJob = startBackground(backgroundQueue.removeAt(0));
+        }
+        if (activeBgJob != null) {
+          final done = activeBgJob!.step(24);
+          if (done) {
+            activeBgJob!.finish(mainPort);
+            activeBgJob = null;
+          }
+        }
+      }
+      if (urgentQueue.isNotEmpty ||
+          activeBgJob != null ||
+          backgroundQueue.isNotEmpty) {
+        schedulePump();
+      }
+    }
+
+    schedulePump = () {
+      if (pumpScheduled) return;
+      pumpScheduled = true;
+      Timer.run(pump);
+    };
+
+    inbox.listen((dynamic message) {
+      if (message is! Map) return;
+      final op = message['op'] as String?;
+      if (op == 'evict') {
+        final directory = message['directory'] as String?;
+        if (directory != null) closeSession(directory);
+        return;
+      }
+      if (op == 'evict_all') {
+        cancelBgForDirectory(null);
+        for (final session in sessions.values) {
+          session.close();
+        }
+        sessions.clear();
+        linkedCaches.clear();
+        idleTimer?.cancel();
+        return;
+      }
+      if (op == 'read' || op == 'read_input') {
+        urgentQueue.add(message);
+        schedulePump();
+        return;
+      }
+      if (op == 'probe_sizes' ||
+          op == 'probe_sizes_input' ||
+          op == 'warm_sizes' ||
+          op == 'warm_sizes_input') {
+        backgroundQueue.add(message);
+        schedulePump();
       }
     });
   }
@@ -463,6 +604,7 @@ class _WorkerBookSession {
     required this.mediaEntries,
     required this.raf,
     required this.zipIndex,
+    required this.cachedSizes,
   }) : lastUsed = DateTime.now();
 
   final String directory;
@@ -473,6 +615,8 @@ class _WorkerBookSession {
   final Map<String, String> mediaEntries;
   final RandomAccessFile? raf;
   final Map<String, LocalBookZipEntryIndex>? zipIndex;
+  final Map<String, List<int>> cachedSizes;
+  bool zipIndexDirty = false;
   DateTime lastUsed;
 
   static _WorkerBookSession open(String directory) {
@@ -543,6 +687,10 @@ class _WorkerBookSession {
       mediaEntries: mediaEntries,
       raf: raf,
       zipIndex: zipIndex,
+      cachedSizes: _readCachedMediaSizes(
+        directory,
+        indexStat.modified.millisecondsSinceEpoch,
+      ),
     );
   }
 
@@ -571,6 +719,7 @@ class _WorkerBookSession {
 
     final items = <String, Object>{};
     final fallbackNames = <String>[];
+    final ordered = <({String name, LocalBookZipEntryIndex entry})>[];
     for (final name in names) {
       final path = mediaEntries[name];
       if (path == null) {
@@ -584,6 +733,18 @@ class _WorkerBookSession {
         items[name] = '原书插图无效或超过 ${maxLocalEpubImageBytes ~/ (1024 * 1024)} MiB';
         continue;
       }
+      ordered.add((name: name, entry: zipEntry));
+    }
+    if (ordered.length > 1) {
+      ordered.sort(
+        (a, b) =>
+            a.entry.localHeaderOffset.compareTo(b.entry.localHeaderOffset),
+      );
+    }
+    for (final target in ordered) {
+      final name = target.name;
+      final zipEntry = target.entry;
+      final hadOffset = zipEntry.dataOffset != null;
       try {
         final bytes = readIndexedLocalBookEntry(
           raf!,
@@ -591,6 +752,7 @@ class _WorkerBookSession {
           verifyCrc: false,
           maxEntryBytes: maxLocalEpubImageBytes,
         );
+        if (!hadOffset && zipEntry.dataOffset != null) zipIndexDirty = true;
         items[name] = TransferableTypedData.fromList([bytes]);
       } on UnsupportedError {
         fallbackNames.add(name);
@@ -616,55 +778,389 @@ class _WorkerBookSession {
     return items;
   }
 
-  Map<String, List<int>> probeSizes(List<String> names) {
-    final cached = _readCachedMediaSizes(directory, indexModifiedMs);
-    final result = <String, List<int>>{};
-    final missing = <String>[];
+  _ChunkedWorkerProbeJob? prepareProbeJob({
+    required int id,
+    required List<String> names,
+    required Map<String, List<int>> initialSizes,
+    required bool warmOnly,
+  }) {
+    final missing = <({String name, LocalBookZipEntryIndex entry})>[];
     for (final name in names) {
-      final hit = cached[name];
+      final hit = cachedSizes[name];
       if (hit != null) {
-        result[name] = hit;
-      } else {
-        missing.add(name);
+        if (!warmOnly) initialSizes[name] = hit;
+      } else if (!recoverDamagedEpub && raf != null && zipIndex != null) {
+        final path = mediaEntries[name];
+        final zipEntry = path == null ? null : zipIndex![path];
+        if (zipEntry != null) {
+          missing.add((name: name, entry: zipEntry));
+        }
       }
     }
     if (missing.isEmpty || recoverDamagedEpub || raf == null || zipIndex == null) {
-      return result;
+      return null;
     }
-    var dirty = false;
-    for (final name in missing) {
-      final path = mediaEntries[name];
-      if (path == null) continue;
-      final zipEntry = zipIndex![path];
-      if (zipEntry == null) continue;
-      try {
-        final dims = probeIndexedLocalBookImageSize(
-          raf!,
-          zipEntry,
-          maxEntryBytes: maxLocalEpubImageBytes,
-        );
-        if (dims != null) {
-          final pair = [dims.width, dims.height];
-          result[name] = pair;
-          cached[name] = pair;
-          dirty = true;
-        }
-      } catch (_) {
-        // Leave unprobed so caller can fall back to full decoding if needed.
-      }
-    }
-    if (dirty) {
-      _writeCachedMediaSizes(directory, indexModifiedMs, cached);
-    }
-    return result;
+    missing.sort(
+      (a, b) => a.entry.localHeaderOffset.compareTo(b.entry.localHeaderOffset),
+    );
+    return _SessionProbeJob(
+      id: id,
+      session: this,
+      items: missing,
+      result: initialSizes,
+      warmOnly: warmOnly,
+    );
+  }
+
+  void flushZipIndexIfDirty() {
+    if (!zipIndexDirty || zipIndex == null) return;
+    zipIndexDirty = false;
+    _writeCachedZipIndex(
+      directory,
+      indexModifiedMs: indexModifiedMs,
+      originalLength: originalLength,
+      originalModifiedMs: originalModifiedMs,
+      entries: zipIndex!,
+    );
   }
 
   void close() {
+    flushZipIndexIfDirty();
     try {
       raf?.closeSync();
     } catch (_) {
       // Ignore close errors during session eviction.
     }
+  }
+}
+
+void _replyAbortedBg(SendPort mainPort, Map message) {
+  final op = message['op'] as String?;
+  final id = message['id'] as int?;
+  if (id == null) return;
+  final warm = op == 'warm_sizes' || op == 'warm_sizes_input';
+  mainPort.send(<String, Object?>{
+    'id': id,
+    'kind': warm ? 'warm' : 'sizes',
+    if (!warm) 'sizes': const <String, List<int>>{},
+  });
+}
+
+abstract class _ChunkedWorkerProbeJob {
+  _ChunkedWorkerProbeJob({
+    required this.id,
+    required this.directory,
+    required this.warmOnly,
+  });
+
+  final int id;
+  final String directory;
+  final bool warmOnly;
+
+  bool step(int maxItems);
+  void finish(SendPort mainPort);
+  void abort(SendPort mainPort);
+}
+
+class _SessionProbeJob extends _ChunkedWorkerProbeJob {
+  _SessionProbeJob({
+    required super.id,
+    required this.session,
+    required this.items,
+    required this.result,
+    required super.warmOnly,
+  }) : super(directory: session.directory);
+
+  final _WorkerBookSession session;
+  final List<({String name, LocalBookZipEntryIndex entry})> items;
+  final Map<String, List<int>> result;
+  int _cursor = 0;
+  bool _dirtySizes = false;
+
+  @override
+  bool step(int maxItems) {
+    final end = (_cursor + maxItems) < items.length
+        ? (_cursor + maxItems)
+        : items.length;
+    final raf = session.raf;
+    if (raf == null) return true;
+    session.lastUsed = DateTime.now();
+    for (; _cursor < end; _cursor++) {
+      final item = items[_cursor];
+      final hadOffset = item.entry.dataOffset != null;
+      try {
+        final dims = probeIndexedLocalBookImageSize(
+          raf,
+          item.entry,
+          maxEntryBytes: maxLocalEpubImageBytes,
+        );
+        if (!hadOffset && item.entry.dataOffset != null) {
+          session.zipIndexDirty = true;
+        }
+        if (dims != null) {
+          final pair = [dims.width, dims.height];
+          session.cachedSizes[item.name] = pair;
+          if (!warmOnly) result[item.name] = pair;
+          _dirtySizes = true;
+        }
+      } catch (_) {
+        // Leave unprobed so caller can fall back if needed.
+      }
+    }
+    return _cursor >= items.length;
+  }
+
+  void _persist() {
+    if (_dirtySizes) {
+      _dirtySizes = false;
+      _writeCachedMediaSizes(
+        session.directory,
+        session.indexModifiedMs,
+        session.cachedSizes,
+      );
+    }
+    session.flushZipIndexIfDirty();
+  }
+
+  @override
+  void finish(SendPort mainPort) {
+    _persist();
+    mainPort.send(<String, Object?>{
+      'id': id,
+      'kind': warmOnly ? 'warm' : 'sizes',
+      if (!warmOnly) 'sizes': result,
+    });
+  }
+
+  @override
+  void abort(SendPort mainPort) {
+    _persist();
+    mainPort.send(<String, Object?>{
+      'id': id,
+      'kind': warmOnly ? 'warm' : 'sizes',
+      if (!warmOnly) 'sizes': result,
+    });
+  }
+}
+
+class _LinkedProbeJob extends _ChunkedWorkerProbeJob {
+  _LinkedProbeJob({
+    required super.id,
+    required super.directory,
+    required this.indexModifiedMs,
+    required this.streamLength,
+    required this.cachedBook,
+    required this.zipIndex,
+    required this.buffer,
+    required this.items,
+    required this.result,
+    required super.warmOnly,
+  });
+
+  final int indexModifiedMs;
+  final int streamLength;
+  final _LinkedBookIndexCache cachedBook;
+  final Map<String, LocalBookZipEntryIndex> zipIndex;
+  final LocalDocumentBuffer buffer;
+  final List<({String name, LocalBookZipEntryIndex entry})> items;
+  final Map<String, List<int>> result;
+  int _cursor = 0;
+  bool _dirtySizes = false;
+  bool _dirtyOffsets = false;
+  bool _closed = false;
+
+  @override
+  bool step(int maxItems) {
+    if (_closed) return true;
+    final end = (_cursor + maxItems) < items.length
+        ? (_cursor + maxItems)
+        : items.length;
+    for (; _cursor < end; _cursor++) {
+      final item = items[_cursor];
+      final hadOffset = item.entry.dataOffset != null;
+      try {
+        final dims = probeIndexedLocalBookImageSizeFromStream(
+          buffer.stream,
+          item.entry,
+          maxEntryBytes: maxLocalEpubImageBytes,
+        );
+        if (!hadOffset && item.entry.dataOffset != null) {
+          _dirtyOffsets = true;
+        }
+        if (dims != null) {
+          final pair = [dims.width, dims.height];
+          cachedBook.cachedSizes[item.name] = pair;
+          if (!warmOnly) result[item.name] = pair;
+          _dirtySizes = true;
+        }
+      } catch (_) {
+        // Leave unprobed for caller fallback.
+      }
+    }
+    return _cursor >= items.length;
+  }
+
+  void _closeAndPersist() {
+    if (!_closed) {
+      _closed = true;
+      buffer.close();
+    }
+    if (_dirtySizes) {
+      _dirtySizes = false;
+      _writeCachedMediaSizes(
+        directory,
+        indexModifiedMs,
+        cachedBook.cachedSizes,
+      );
+    }
+    if (_dirtyOffsets) {
+      _dirtyOffsets = false;
+      _writeCachedZipIndex(
+        directory,
+        indexModifiedMs: indexModifiedMs,
+        originalLength: streamLength,
+        entries: zipIndex,
+      );
+    }
+  }
+
+  @override
+  void finish(SendPort mainPort) {
+    _closeAndPersist();
+    mainPort.send(<String, Object?>{
+      'id': id,
+      'kind': warmOnly ? 'warm' : 'sizes',
+      if (!warmOnly) 'sizes': result,
+    });
+  }
+
+  @override
+  void abort(SendPort mainPort) {
+    _closeAndPersist();
+    mainPort.send(<String, Object?>{
+      'id': id,
+      'kind': warmOnly ? 'warm' : 'sizes',
+      if (!warmOnly) 'sizes': result,
+    });
+  }
+}
+
+_ChunkedWorkerProbeJob? _prepareLinkedProbeJob({
+  required int id,
+  required String directory,
+  required List<String>? names,
+  required LocalDocumentInput original,
+  required Map<String, _LinkedBookIndexCache> cache,
+  required bool warmOnly,
+  required SendPort mainPort,
+}) {
+  final result = <String, List<int>>{};
+  try {
+    final indexFile = File('$directory/media.json');
+    final indexStat = indexFile.statSync();
+    if (indexStat.type == FileSystemEntityType.notFound ||
+        indexStat.size > 4 * 1024 * 1024) {
+      mainPort.send(<String, Object?>{
+        'id': id,
+        'kind': warmOnly ? 'warm' : 'sizes',
+        if (!warmOnly) 'sizes': result,
+      });
+      return null;
+    }
+    final indexModifiedMs = indexStat.modified.millisecondsSinceEpoch;
+    final cachedBook = _loadLinkedBookMeta(
+      directory: directory,
+      indexFile: indexFile,
+      indexModifiedMs: indexModifiedMs,
+      cache: cache,
+    );
+    final targets = names ?? cachedBook.mediaEntries.keys.toList();
+    final missingNames = <String>[];
+    for (final name in targets) {
+      final hit = cachedBook.cachedSizes[name];
+      if (hit != null) {
+        if (!warmOnly) result[name] = hit;
+      } else {
+        missingNames.add(name);
+      }
+    }
+    if (missingNames.isEmpty || cachedBook.recoverDamagedEpub) {
+      mainPort.send(<String, Object?>{
+        'id': id,
+        'kind': warmOnly ? 'warm' : 'sizes',
+        if (!warmOnly) 'sizes': result,
+      });
+      return null;
+    }
+    final buffer = original.open();
+    try {
+      final streamLength = buffer.stream.totalLength;
+      var zipIndex =
+          cachedBook.zipIndexFor(streamLength) ??
+          _readCachedZipIndex(
+            directory,
+            indexModifiedMs: indexModifiedMs,
+            originalLength: streamLength,
+          );
+      if (zipIndex != null) {
+        cachedBook.rememberZipIndex(streamLength, zipIndex);
+      } else {
+        final full = indexLocalBookArchiveFromStream(buffer.stream);
+        zipIndex = {
+          for (final p in cachedBook.mediaEntries.values.toSet()) p: ?full[p],
+        };
+        cachedBook.rememberZipIndex(streamLength, zipIndex);
+        _writeCachedZipIndex(
+          directory,
+          indexModifiedMs: indexModifiedMs,
+          originalLength: streamLength,
+          entries: zipIndex,
+        );
+      }
+      final items = <({String name, LocalBookZipEntryIndex entry})>[];
+      for (final name in missingNames) {
+        final path = cachedBook.mediaEntries[name];
+        final zipEntry = path == null ? null : zipIndex[path];
+        if (zipEntry != null) {
+          items.add((name: name, entry: zipEntry));
+        }
+      }
+      if (items.isEmpty) {
+        buffer.close();
+        mainPort.send(<String, Object?>{
+          'id': id,
+          'kind': warmOnly ? 'warm' : 'sizes',
+          if (!warmOnly) 'sizes': result,
+        });
+        return null;
+      }
+      items.sort(
+        (a, b) =>
+            a.entry.localHeaderOffset.compareTo(b.entry.localHeaderOffset),
+      );
+      return _LinkedProbeJob(
+        id: id,
+        directory: directory,
+        indexModifiedMs: indexModifiedMs,
+        streamLength: streamLength,
+        cachedBook: cachedBook,
+        zipIndex: zipIndex,
+        buffer: buffer,
+        items: items,
+        result: result,
+        warmOnly: warmOnly,
+      );
+    } catch (_) {
+      buffer.close();
+      rethrow;
+    }
+  } catch (_) {
+    mainPort.send(<String, Object?>{
+      'id': id,
+      'kind': warmOnly ? 'warm' : 'sizes',
+      if (!warmOnly) 'sizes': result,
+    });
+    return null;
   }
 }
 
@@ -1044,11 +1540,13 @@ class _LinkedBookIndexCache {
     required this.indexModifiedMs,
     required this.recoverDamagedEpub,
     required this.mediaEntries,
+    required this.cachedSizes,
   });
 
   final int indexModifiedMs;
   final bool recoverDamagedEpub;
   final Map<String, String> mediaEntries;
+  final Map<String, List<int>> cachedSizes;
   int? _streamLength;
   Map<String, LocalBookZipEntryIndex>? _zipIndex;
 
@@ -1093,6 +1591,7 @@ _LinkedBookIndexCache _loadLinkedBookMeta({
     indexModifiedMs: indexModifiedMs,
     recoverDamagedEpub: decoded['recoverDamagedEpub'] == true,
     mediaEntries: mediaEntries,
+    cachedSizes: _readCachedMediaSizes(directory, indexModifiedMs),
   );
   if (cache != null) {
     cache.remove(directory);
@@ -1144,6 +1643,11 @@ Map<String, LocalBookZipEntryIndex>? _readCachedZipIndex(
           uncomp < 0) {
         continue;
       }
+      final rawDataOffset = raw.length >= 7 ? raw[6] : null;
+      final dataOffset =
+          rawDataOffset is int && rawDataOffset >= offset + 30
+              ? rawDataOffset
+              : null;
       result[path] = LocalBookZipEntryIndex(
         filename: path,
         localHeaderOffset: offset,
@@ -1153,6 +1657,7 @@ Map<String, LocalBookZipEntryIndex>? _readCachedZipIndex(
         crc32: crc,
         generalPurposeBitFlag: flags,
         isSymbolicLink: false,
+        dataOffset: dataOffset,
       );
     }
     return result.isEmpty ? null : result;
@@ -1180,6 +1685,7 @@ void _writeCachedZipIndex(
             e.value.compressionMethod,
             e.value.crc32,
             e.value.generalPurposeBitFlag,
+            if (e.value.dataOffset != null) e.value.dataOffset!,
           ],
     };
     if (encoded.isEmpty) return;
