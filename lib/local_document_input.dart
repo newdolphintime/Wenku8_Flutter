@@ -106,12 +106,19 @@ class LocalDocumentReadBuffer {
         null,
       );
     }
-    final memory = _allocate(maxReadBytes).cast<Uint8>();
-    if (memory.address == 0) throw OutOfMemoryError();
+    final Pointer<Uint8> memory;
+    if (_pooledMemory case final reused?) {
+      _pooledMemory = null;
+      memory = reused;
+    } else {
+      memory = _allocate(maxReadBytes).cast<Uint8>();
+      if (memory.address == 0) throw OutOfMemoryError();
+    }
     return LocalDocumentReadBuffer._(input, size, null, memory);
   }
 
   static const maxReadBytes = 256 * 1024;
+  static Pointer<Uint8>? _pooledMemory;
   static final _libc = DynamicLibrary.process();
   static final _allocate = _libc.lookupFunction<_AllocateNative, _Allocate>(
     'malloc',
@@ -185,8 +192,20 @@ class LocalDocumentReadBuffer {
     try {
       _file?.closeSync();
     } finally {
-      if (_memory case final memory?) _free(memory.cast<Void>());
+      if (_memory case final memory?) {
+        if (_pooledMemory == null) {
+          _pooledMemory = memory;
+        } else {
+          _free(memory.cast<Void>());
+        }
+      }
     }
+  }
+
+  static void releaseScratchPool() {
+    final memory = _pooledMemory;
+    _pooledMemory = null;
+    if (memory != null) _free(memory.cast<Void>());
   }
 }
 

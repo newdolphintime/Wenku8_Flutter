@@ -174,6 +174,63 @@ class EpubRichText {
     }
   }
 
+  static Element? _soleElementChild(Element node) {
+    Element? found;
+    for (final child in node.nodes) {
+      if (child is Element) {
+        if (found != null) return null;
+        found = child;
+      }
+    }
+    return found;
+  }
+
+  static bool _hasNonWhitespaceText(Node node) {
+    if (node is Text) return node.text.trim().isNotEmpty;
+    for (final child in node.nodes) {
+      if (_hasNonWhitespaceText(child)) return true;
+    }
+    return false;
+  }
+
+  /// Exact match for `node.text.trim().length`, capped at [limit] so large
+  /// container nodes (`<body>`, chapter `<div>`) never materialize a multi-MB string.
+  static int _boundedTrimmedTextLength(Node node, int limit) {
+    var started = false;
+    var length = 0;
+    var pendingSpace = 0;
+    bool walk(Node current) {
+      if (current is Text) {
+        final raw = current.text;
+        if (raw.isEmpty) return false;
+        if (!started) {
+          final trimmed = raw.trimLeft();
+          if (trimmed.isEmpty) return false;
+          started = true;
+          final trimmedBoth = trimmed.trimRight();
+          length += trimmedBoth.length;
+          pendingSpace = trimmed.length - trimmedBoth.length;
+          return length >= limit;
+        }
+        final trimmedRight = raw.trimRight();
+        if (trimmedRight.isEmpty) {
+          pendingSpace += raw.length;
+          return false;
+        }
+        length += pendingSpace + trimmedRight.length;
+        pendingSpace = raw.length - trimmedRight.length;
+        return length >= limit;
+      }
+      for (final child in current.nodes) {
+        if (walk(child)) return true;
+      }
+      return false;
+    }
+
+    walk(node);
+    return length >= limit ? limit : length;
+  }
+
   /// Resolves a [ReaderHeadingStyle] if [node] is a semantic heading (`h1`–`h6`)
   /// or a styled chapter-title block, including common single-child wrapper
   /// patterns such as `<div class="chapter-head"><h1>...</h1></div>` and
@@ -183,6 +240,7 @@ class EpubRichText {
     bool isLeadingTitle = false,
   }) {
     final tag = node.localName ?? '';
+    if (tag == 'body' || tag == 'html' || tag == 'br') return null;
     final level = ReaderHeadingStyle.headingLevelForTag(tag);
     final own = <String, String>{...?styles[node]};
     final parent = node.parent;
@@ -190,9 +248,9 @@ class EpubRichText {
     // Carry wrapper box styling (border/background/padding) when a heading is
     // the sole block child of a dedicated heading wrapper (`header`/`div`/`section`).
     if (parent != null &&
+        styles[parent] != null &&
         const {'div', 'header', 'section'}.contains(parentTag) &&
-        parent.children.length == 1 &&
-        styles[parent] != null) {
+        identical(_soleElementChild(parent), node)) {
       final parentStyles = styles[parent]!;
       final parentIsHeader =
           parentTag == 'header' ||
@@ -212,18 +270,26 @@ class EpubRichText {
     }
     // Carry inline single-span typography when the entire heading text is
     // wrapped in a styled span (`<h1><span class="ch">...</span></h1>`).
-    if (node.children.length == 1 &&
-        node.children.first.localName == 'span' &&
-        node.text.trim().isNotEmpty &&
-        node.text.trim() == node.children.first.text.trim()) {
-      final spanStyles = styles[node.children.first];
-      if (spanStyles != null) {
+    final soleChild = _soleElementChild(node);
+    if (soleChild != null &&
+        soleChild.localName == 'span' &&
+        styles[soleChild] != null) {
+      var hasSiblingText = false;
+      for (final child in node.nodes) {
+        if (identical(child, soleChild)) continue;
+        if (_hasNonWhitespaceText(child)) {
+          hasSiblingText = true;
+          break;
+        }
+      }
+      if (!hasSiblingText && _hasNonWhitespaceText(soleChild)) {
+        final spanStyles = styles[soleChild]!;
         for (final entry in spanStyles.entries) {
           own[entry.key] = entry.value;
         }
       }
     }
-    final textLength = node.text.trim().length;
+    final textLength = _boundedTrimmedTextLength(node, 161);
     final candidate = ReaderHeadingStyle.isHeadingCandidate(
       tag: tag,
       className: node.className,

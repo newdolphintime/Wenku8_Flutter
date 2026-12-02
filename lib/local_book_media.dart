@@ -5,7 +5,11 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'local_epub_media.dart';
 import 'local_book_import_issues.dart';
 
-export 'local_epub_media.dart' show LocalBookImageResult;
+export 'local_epub_media.dart'
+    show
+        LocalBookImageResult,
+        LocalMediaCancelToken,
+        LocalMediaCancelledException;
 
 /// Portable, narrowly scoped references; imported books never access arbitrary
 /// file:// paths or send their illustration paths to the remote API.
@@ -33,10 +37,13 @@ class LocalBookMedia {
       }
     }
     _pending.clear();
+    _promotedPending.clear();
     _sizePending.clear();
     _warmedBooks.clear();
+    _archiveOnlyMedia.clear();
     _coverBytes = 0;
     externalImages = null;
+    externalImagesPriority = null;
     externalImageSizes = null;
     externalWarmSizes = null;
     importWarnings = null;
@@ -55,6 +62,16 @@ class LocalBookMedia {
     List<String> names,
   )?
   externalImages;
+
+  /// Priority-aware & cancellable variant of [externalImages] used by the store
+  /// to let urgent visible-page reads preempt background prefetching.
+  static Future<Map<String, LocalBookImageResult>>? Function(
+    int id,
+    List<String> names, {
+    required bool urgent,
+    LocalMediaCancelToken? cancelToken,
+  })?
+  externalImagesPriority;
   /// Optional batch header-only dimension probe for direct/external original
   /// inputs. Returning null for a book falls through to [LocalEpubMediaWorker].
   static Future<Map<String, ({int width, int height})>>? Function(
@@ -64,9 +81,11 @@ class LocalBookMedia {
   externalImageSizes;
   static Future<void>? Function(int id)? externalWarmSizes;
   static final _pending = <String, Future<Uint8List>>{};
+  static final _promotedPending = <String>{};
   static final _sizePending =
       <String, Future<({int width, int height})?>>{};
   static final _warmedBooks = <int, int>{};
+  static final _archiveOnlyMedia = <int, bool>{};
   static final _coalesceQueue = <String, Completer<Uint8List>>{};
   static bool _coalesceScheduled = false;
   static const _maxCoverBytes = 32 * 1024 * 1024;
@@ -105,8 +124,10 @@ class LocalBookMedia {
     }
     _coverPending.removeWhere((url, _) => belongs(url));
     _pending.removeWhere((url, _) => belongs(url));
+    _promotedPending.removeWhere(belongs);
     _sizePending.removeWhere((url, _) => belongs(url));
     _warmedBooks.remove(bookId);
+    _archiveOnlyMedia.remove(bookId);
     if (_root case final dir?) {
       LocalEpubMediaWorker.shared.evictDirectory('${dir.path}/$bookId');
     }
@@ -219,17 +240,26 @@ class LocalBookMedia {
 }
   /// Coalesces single-image and batch readers. At most four same-book archive
   /// misses share one worker/lease; a broken image fails only its own future.
-  static Map<String, Future<Uint8List>> loadBatch(Iterable<String> sources) {
+  static Map<String, Future<Uint8List>> loadBatch(
+    Iterable<String> sources, {
+    bool urgent = true,
+    LocalMediaCancelToken? cancelToken,
+  }) {
     final result = <String, Future<Uint8List>>{};
     final groups = <int, Map<String, Completer<Uint8List>>>{};
     final directory = root;
-    final batchReader = externalImages, singleReader = externalImage;
+    final batchReader = externalImages,
+        priorityBatchReader = externalImagesPriority,
+        singleReader = externalImage;
     for (final source in sources.toSet()) {
       if (_touch(source) case final cached?) {
         result[source] = cached.future;
         continue;
       }
       if (_pending[source] case final pending?) {
+        // Another caller joined this in-flight read; do not cancel it if the
+        // original initiator's page scrolls away.
+        _promotedPending.add(source);
         result[source] = pending;
         continue;
       }
@@ -245,7 +275,10 @@ class LocalBookMedia {
       final completer = Completer<Uint8List>();
       late final Future<Uint8List> future;
       future = completer.future.whenComplete(() {
-        if (identical(_pending[source], future)) _pending.remove(source);
+        if (identical(_pending[source], future)) {
+          _pending.remove(source);
+          _promotedPending.remove(source);
+        }
       });
       _pending[source] = future;
       result[source] = future;
@@ -256,15 +289,37 @@ class LocalBookMedia {
         final entries = group.value.entries.toList();
         for (var start = 0; start < entries.length; start += 4) {
           final chunk = entries.skip(start).take(4).toList();
+          final chunkSources = chunk.map((entry) => entry.key).toList();
+          final chunkToken = cancelToken == null
+              ? null
+              : LocalMediaCancelToken();
+          cancelToken?.onCancel(() {
+            if (chunkToken != null &&
+                !chunkSources.any(_promotedPending.contains)) {
+              chunkToken.cancel();
+            }
+          });
+          if (chunkToken?.isCancelled == true) {
+            for (final entry in chunk) {
+              if (!entry.value.isCompleted) {
+                entry.value.completeError(const LocalMediaCancelledException());
+              }
+            }
+            continue;
+          }
           try {
             final values = await _readBatch(
               directory!,
               group.key,
-              chunk.map((entry) => entry.key).toList(),
+              chunkSources,
               batchReader,
+              priorityBatchReader,
               singleReader,
+              urgent: urgent,
+              cancelToken: chunkToken,
             );
             for (final entry in chunk) {
+              if (entry.value.isCompleted) continue;
               final name = Uri.parse(entry.key).path.substring(1);
               final image = values.images[name];
               if (values.failures[name] case final failure?) {
@@ -290,14 +345,30 @@ class LocalBookMedia {
     return result;
   }
 
+  static Future<bool> _isArchiveOnlyMedia(int id, String directory) async {
+    if (_archiveOnlyMedia[id] case final cached?) return cached;
+    final hasIndex = await File('$directory/media.json').exists();
+    _archiveOnlyMedia[id] = hasIndex;
+    return hasIndex;
+  }
+
   static Future<_LocalImageBatch> _readBatch(
     Directory root,
     int id,
     List<String> sources,
     Future<Map<String, LocalBookImageResult>>? Function(int, List<String>)?
     batchReader,
-    Future<Uint8List>? Function(int, String)? singleReader,
-  ) async {
+    Future<Map<String, LocalBookImageResult>>? Function(
+      int,
+      List<String>, {
+      required bool urgent,
+      LocalMediaCancelToken? cancelToken,
+    })?
+    priorityBatchReader,
+    Future<Uint8List>? Function(int, String)? singleReader, {
+    bool urgent = true,
+    LocalMediaCancelToken? cancelToken,
+  }) async {
     final directory = '${root.path}/$id';
     final result = <String, LocalBookImageResult>{};
     final failures = <String, (Object, StackTrace)>{};
@@ -306,30 +377,50 @@ class LocalBookMedia {
         .map((source) => Uri.parse(source).path.substring(1))
         .toList();
     final missingNames = <String>{};
-    await Future.wait(
-      names.map((name) async {
-        final file = File('$directory/$name');
-        try {
-          if (!await file.exists()) {
-            missingNames.add(name);
-            return;
+    final archiveOnly = await _isArchiveOnlyMedia(id, directory);
+    final diskChecks = <String>[];
+    for (final name in names) {
+      if (archiveOnly && !name.startsWith('cover')) {
+        // EPUB non-cover illustrations are never extracted as loose files;
+        // skip main-isolate File.exists() syscalls.
+        missingNames.add(name);
+      } else {
+        diskChecks.add(name);
+      }
+    }
+    if (diskChecks.isNotEmpty) {
+      await Future.wait(
+        diskChecks.map((name) async {
+          final file = File('$directory/$name');
+          try {
+            if (!await file.exists()) {
+              missingNames.add(name);
+              return;
+            }
+            if (await file.length() > maxLocalEpubImageBytes) {
+              result[name] = const LocalBookImageResult.failure('本地插图过大');
+            } else {
+              result[name] = LocalBookImageResult.success(
+                await file.readAsBytes(),
+              );
+            }
+          } on FileSystemException catch (error, stack) {
+            failures[name] = (error, stack);
           }
-          if (await file.length() > maxLocalEpubImageBytes) {
-            result[name] = const LocalBookImageResult.failure('本地插图过大');
-          } else {
-            result[name] = LocalBookImageResult.success(
-              await file.readAsBytes(),
-            );
-          }
-        } on FileSystemException catch (error, stack) {
-          failures[name] = (error, stack);
-        }
-      }),
-    );
+        }),
+      );
+    }
     final missing = names.where(missingNames.contains).toList();
     if (missing.isEmpty) return resolved();
     try {
-      final batch = batchReader?.call(id, missing);
+      final batch =
+          priorityBatchReader?.call(
+            id,
+            missing,
+            urgent: urgent,
+            cancelToken: cancelToken,
+          ) ??
+          batchReader?.call(id, missing);
       if (batch != null) {
         result.addAll(await batch);
         return resolved();
@@ -358,7 +449,12 @@ class LocalBookMedia {
     if (archived.isNotEmpty) {
       try {
         result.addAll(
-          await LocalEpubMediaWorker.shared.readImages(directory, archived),
+          await LocalEpubMediaWorker.shared.readImages(
+            directory,
+            archived,
+            urgent: urgent,
+            cancelToken: cancelToken,
+          ),
         );
       } catch (error, stack) {
         for (final name in archived) {
@@ -370,7 +466,10 @@ class LocalBookMedia {
   }
 
   static Future<Uint8List> _loadSource(String source) {
-    if (_pending[source] case final future?) return future;
+    if (_pending[source] case final future?) {
+      _promotedPending.add(source);
+      return future;
+    }
     final uri = Uri.tryParse(source);
     if (root == null || uri == null || !valid(uri)) {
       return Future.error(const FormatException('本地插图地址无效'));
@@ -411,7 +510,9 @@ class LocalBookMedia {
       }
       return;
     }
-    final batchReader = externalImages, singleReader = externalImage;
+    final batchReader = externalImages,
+        priorityBatchReader = externalImagesPriority,
+        singleReader = externalImage;
     final groups = <int, Map<String, Completer<Uint8List>>>{};
     for (final entry in queued.entries) {
       final uri = Uri.tryParse(entry.key);
@@ -434,6 +535,7 @@ class LocalBookMedia {
               group.key,
               chunk.map((entry) => entry.key).toList(),
               batchReader,
+              priorityBatchReader,
               singleReader,
             );
             for (final entry in chunk) {

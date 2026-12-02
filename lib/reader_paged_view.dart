@@ -350,7 +350,10 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     }
   }
 
-  Future<void>? _prepareLeaves(Iterable<ReaderLeaf> leaves) {
+  Future<void>? _prepareLeaves(
+    Iterable<ReaderLeaf> leaves, {
+    bool urgent = true,
+  }) {
     final waiting = <Future<void>>[];
     final ratio = MediaQuery.devicePixelRatioOf(context);
     final cache = ReaderIllustrationCache.shared;
@@ -369,7 +372,18 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         final url = readerIllustrationUrl(fragment.text);
         if (url != null && url.startsWith('wenku-local:')) {
           images[url] = fragment.rect.size;
-          if (cache.peek(url) == null) coldUrls.add(url);
+          final knownSize = cache.sizeOf(url);
+          final resident = knownSize != null &&
+              cache.residentDecodedProvider(
+                    url,
+                    readerIllustrationDecodeWidth(
+                      imageSize: knownSize,
+                      available: fragment.rect.size,
+                      devicePixelRatio: ratio,
+                    ),
+                  ) !=
+                  null;
+          if (!resident && cache.peek(url) == null) coldUrls.add(url);
         }
       }
       if (images.isEmpty) continue;
@@ -378,16 +392,39 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     if (toPrepare.isEmpty) {
       return waiting.isEmpty ? null : Future.wait(waiting).then((_) {});
     }
+    // Cancel queued worker reads for this wave if all leaves in it scroll out
+    // of the reading window before disk I/O begins.
+    final batchToken = LocalMediaCancelToken();
+    var liveInBatch = toPrepare.length;
+    final arts = <PreparedLeafArt>[];
+    for (var i = 0; i < toPrepare.length; i++) {
+      final art = PreparedLeafArt();
+      art.cancelToken.onCancel(() {
+        liveInBatch--;
+        if (liveInBatch <= 0) batchToken.cancel();
+      });
+      arts.add(art);
+    }
     // Coalesce cold reads across all leaves in this wave into shared batches
     // so preparing 2-3 adjacent image pages issues one worker/SAF round trip.
     final sharedReads = coldUrls.isEmpty
         ? const <String, Future<Uint8List>>{}
-        : LocalBookMedia.loadBatch(coldUrls);
-    for (final (leaf, images) in toPrepare) {
-      final art = PreparedLeafArt();
+        : LocalBookMedia.loadBatch(
+            coldUrls,
+            urgent: urgent,
+            cancelToken: batchToken,
+          );
+    for (var i = 0; i < toPrepare.length; i++) {
+      final (leaf, images) = toPrepare[i];
+      final art = arts[i];
       _art[leaf] = art;
       final future = art
-          .prepareImages(images, ratio, prefetched: sharedReads)
+          .prepareImages(
+            images,
+            ratio,
+            prefetched: sharedReads,
+            urgent: urgent,
+          )
           .whenComplete(() {
             if (identical(_art[leaf], art)) _preparing.remove(leaf);
           });
@@ -432,8 +469,11 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
   void _warmBoundaryIfNear(int direction) {
     if (_pagination == null || _layingOut) return;
     final spread = _spreadFor(_page);
-    if (spread + direction * 2 < 0 || spread + direction * 2 >= _spreadCount) {
-      _prepareLeaves(_spreadLeaves(direction < 0 ? -1 : _spreadCount));
+    if (spread + direction * 3 < 0 || spread + direction * 3 >= _spreadCount) {
+      _prepareLeaves(
+        _spreadLeaves(direction < 0 ? -1 : _spreadCount),
+        urgent: false,
+      );
     }
   }
 
@@ -446,9 +486,9 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     }
     _lastReportedSpread = spread;
     final dir = _turnSign;
-    final priority = {
-      for (final n in [spread, spread + dir]) ..._spreadLeaves(n),
-    };
+    final currentLeaves = _spreadLeaves(spread).toSet();
+    final nextLeaves = _spreadLeaves(spread + dir).toSet();
+    final priority = {...currentLeaves, ...nextLeaves};
     final lookahead = {
       for (final n in [
         spread + dir * 2,
@@ -465,7 +505,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
       _art.remove(leaf)!.dispose();
       _preparing.remove(leaf);
     }
-    // Start encoded-byte prefetch for upcoming spreads immediately in parallel
+    // Start low-priority encoded-byte prefetch for upcoming spreads in parallel
     // with GPU decoding so fast flipping never stalls on disk I/O.
     final byteAhead = [
       for (var step = 2; step <= 5; step++) ..._spreadLeaves(spread + dir * step),
@@ -476,11 +516,16 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         maxCount: 6,
       );
     }
-    final firstWave = _prepareLeaves(priority);
+    final currentReady = currentLeaves.every(
+      (leaf) => !_preparing.containsKey(leaf),
+    );
+    final firstWave = _prepareLeaves(priority, urgent: true);
     final secondary = nearby.difference(priority);
     if (secondary.isNotEmpty) {
-      if (firstWave == null) {
-        _prepareLeaves(secondary);
+      if (firstWave == null || currentReady) {
+        // When the current spread is already ready, pipeline spread+2/+3 into
+        // the bounded decode gate immediately instead of waiting for spread+1.
+        _prepareLeaves(secondary, urgent: false);
       } else {
         final generation = _generation;
         unawaited(
@@ -489,7 +534,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
             _prepareLeaves([
               for (final leaf in secondary)
                 if (!_art.containsKey(leaf)) leaf,
-            ]);
+            ], urgent: false);
           }),
         );
       }
@@ -1017,7 +1062,11 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
     required bool allowLayout,
   }) {
     var deferred = false, changed = false;
-    for (final direction in [-1, 1]) {
+    // Prioritize the active reading direction first so the previous chapter's
+    // image probes never compete with the upcoming chapter's pre-layout.
+    final primary = _turnSign >= 0 ? 1 : -1;
+    var primaryInFlight = false;
+    for (final direction in [primary, -primary]) {
       final chapter = direction < 0
           ? widget.previousChapter
           : widget.nextChapter;
@@ -1043,7 +1092,10 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         ready.chapter = chapter;
         continue;
       }
-      if (_adjacentRequests[direction] == key) continue;
+      if (_adjacentRequests[direction] == key) {
+        if (direction == primary) primaryInFlight = true;
+        continue;
+      }
       final cached = _layouts[key];
       if (cached != null) {
         _adjacentRequests[direction] = key;
@@ -1059,11 +1111,12 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
         changed = true;
         continue;
       }
-      if (!allowLayout) {
+      if (!allowLayout || (direction != primary && primaryInFlight)) {
         deferred = true;
         continue;
       }
       _adjacentRequests[direction] = key;
+      if (direction == primary) primaryInFlight = true;
       changed = _adjacentLayouts.remove(direction) != null || changed;
       _adjacentLayoutStarts++;
       final padding = widget.padding,
@@ -1085,7 +1138,7 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
                 current: current,
                 prioritize: direction < 0
                     ? chapter.content.illustrations.reversed.take(4)
-                    : const [],
+                    : chapter.content.illustrations.take(4),
               );
           if (!current()) return;
           final pages = await paginateReader(
@@ -1114,6 +1167,9 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
             ),
           );
           _warmBoundaryIfNear(direction);
+          if (direction == primary && _adjacentFrame != null && _adjacentScaler != null) {
+            _scheduleAdjacent(_adjacentFrame!, _adjacentScaler!);
+          }
         } catch (_) {
           // The normal request/retry path remains available at an unready edge.
         }
@@ -1126,14 +1182,12 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
   void _scrubTurn(PageMetrics metrics) {
     final origin = _swipeOrigin;
     final position = metrics.page == null ? null : metrics.page! - _edgeSlots;
-    if (origin == null ||
-        position == null ||
-        _effect == ReaderPageEffect.none) {
+    if (origin == null || position == null) {
       return;
     }
     final delta = position - origin;
     if (delta.abs() < .00001) {
-      _turn.value = 0;
+      if (_effect != ReaderPageEffect.none) _turn.value = 0;
       return;
     }
     final forward = delta > 0;
@@ -1141,6 +1195,20 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
       _adjacentLayouts.containsKey(-1) ? -1 : 0,
       _spreadCount - 1 + (_adjacentLayouts.containsKey(1) ? 1 : 0),
     );
+    if (_turnSpread != incoming && _pagination != null) {
+      // Kick off urgent decode for the incoming spread at the very start of a
+      // swipe (150-250ms head start before finger release) plus one spread ahead.
+      final step = forward ? 1 : -1;
+      _prepareLeaves(_spreadLeaves(incoming), urgent: true);
+      final ahead = incoming + step;
+      if (ahead >= -1 && ahead <= _spreadCount) {
+        _prepareLeaves(_spreadLeaves(ahead), urgent: false);
+      }
+    }
+    if (_effect == ReaderPageEffect.none) {
+      _turnSpread = incoming;
+      return;
+    }
     final progress = forward
         ? position - incoming + 1
         : incoming + 1 - position;
@@ -1285,7 +1353,21 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
           if (!attempted.add(url)) return null;
           if (!measuredHead && preview && !found) {
             measuredHead = true;
-            final head = content.illustrations.take(16).toList();
+            // Center the fast-path 16-image probe window around the landing
+            // anchor so bookmark/TOC jumps to mid-chapter render immediately.
+            final allIllus = content.illustrations;
+            var anchorIdx = 0;
+            if (landing != null && allIllus.length > 16) {
+              var seen = 0;
+              for (final pIdx in content.order) {
+                if (pIdx >= landing.paragraph) break;
+                if (readerIllustrationUrl(content.paragraphs[pIdx]) != null) {
+                  seen++;
+                }
+              }
+              anchorIdx = (seen - 4).clamp(0, allIllus.length - 16);
+            }
+            final head = allIllus.skip(anchorIdx).take(16).toList();
             if (!head.contains(url)) head.insert(0, url);
             sizes.addAll(
               await imageCache.measureLocalImages(
@@ -1384,8 +1466,16 @@ class _ReaderPagedViewState extends State<ReaderPagedView>
             leadingPages,
         bookLayout.count,
       ),
+      urgent: true,
     );
-    if (preparing != null) await preparing;
+    if (preparing != null) {
+      // Cap final layout handoff wait so a single slow giant image never keeps
+      // touches locked behind _layingOut.
+      await Future.any<void>([
+        preparing,
+        Future<void>.delayed(const Duration(milliseconds: 48)),
+      ]);
+    }
     if (!mounted || ticket != _generation) return;
     final readingAnchor = _pendingFraction == null && anchor != null
         ? anchor

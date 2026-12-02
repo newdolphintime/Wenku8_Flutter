@@ -65,7 +65,7 @@ Archive readLocalBookArchive(
   if (headers.fileHeaders.isEmpty) {
     throw const FormatException('压缩包中没有可读取的文件');
   }
-  if (headers.fileHeaders.length > 12000) {
+  if (headers.fileHeaders.length > 65535) {
     throw const FormatException('压缩包包含过多文件');
   }
   var declared = 0;
@@ -75,7 +75,7 @@ Archive readLocalBookArchive(
   }
   input.setPosition(0);
   final archive = ZipDecoder().decodeStream(input);
-  if (archive.length > 12000) throw const FormatException('压缩包包含过多文件');
+  if (archive.length > 65535) throw const FormatException('压缩包包含过多文件');
   var total = 0;
   for (final entry in archive) {
     total += entry.size;
@@ -108,7 +108,7 @@ LocalBookArchiveRecovery readLocalBookArchiveForRecovery(
   if (directory.fileHeaders.isEmpty) {
     throw const FormatException('压缩包中没有可读取的文件');
   }
-  if (directory.fileHeaders.length > 12000) {
+  if (directory.fileHeaders.length > 65535) {
     throw const FormatException('压缩包包含过多文件');
   }
   var declared = 0;
@@ -266,7 +266,7 @@ ZipDirectory _readRecoveryDirectory(InputStream input) {
         directory.diskWithTheStartOfTheCentralDirectory != 0 ||
         directory.totalCentralDirectoryEntriesOnThisDisk !=
             directory.totalCentralDirectoryEntries ||
-        directory.totalCentralDirectoryEntries > 12000 ||
+        directory.totalCentralDirectoryEntries > 65535 ||
         directory.totalCentralDirectoryEntries < 0 ||
         directory.centralDirectoryOffset < 0 ||
         directory.centralDirectorySize < 0 ||

@@ -25,6 +25,40 @@ class LocalBookImageResult {
   final String? error;
 }
 
+class LocalMediaCancelledException implements Exception {
+  const LocalMediaCancelledException();
+
+  @override
+  String toString() => '本地插图读取已取消';
+}
+
+/// Lightweight cancellation token allowing disposed/scrolled-away reader pages
+/// to abort queued worker reads before disk decompression runs.
+class LocalMediaCancelToken {
+  bool _cancelled = false;
+  final List<void Function()> _listeners = [];
+
+  bool get isCancelled => _cancelled;
+
+  void onCancel(void Function() listener) {
+    if (_cancelled) {
+      listener();
+    } else {
+      _listeners.add(listener);
+    }
+  }
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    final callbacks = List<void Function()>.of(_listeners);
+    _listeners.clear();
+    for (final callback in callbacks) {
+      callback();
+    }
+  }
+}
+
 /// Persistent background worker isolate that keeps an LRU pool of open
 /// [RandomAccessFile] handles and parsed ZIP central-directory indices so
 /// GB-scale EPUBs with thousands of images do not reopen and re-scan the
@@ -88,6 +122,10 @@ class LocalEpubMediaWorker {
         }
         final completer = _inflight.remove(id);
         if (completer == null || completer.isCompleted) return;
+        if (message['cancelled'] == true) {
+          completer.completeError(const LocalMediaCancelledException());
+          return;
+        }
         final fatal = message['fatal'] as String?;
         if (fatal != null) {
           completer.completeError(FormatException(fatal));
@@ -133,18 +171,32 @@ class LocalEpubMediaWorker {
   /// returning zero-copy [TransferableTypedData]-materialized bytes.
   Future<Map<String, LocalBookImageResult>> readImages(
     String directory,
-    List<String> names,
-  ) async {
+    List<String> names, {
+    bool urgent = true,
+    LocalMediaCancelToken? cancelToken,
+  }) async {
     if (names.isEmpty) return {};
+    if (cancelToken?.isCancelled == true) {
+      throw const LocalMediaCancelledException();
+    }
     final port = await _ensureStarted();
+    if (cancelToken?.isCancelled == true) {
+      throw const LocalMediaCancelledException();
+    }
     final id = ++_nextRequestId;
     final completer = Completer<Map<String, LocalBookImageResult>>();
     _inflight[id] = completer;
+    cancelToken?.onCancel(() {
+      if (_inflight.containsKey(id)) {
+        port.send(<String, Object?>{'op': 'cancel', 'id': id});
+      }
+    });
     port.send(<String, Object?>{
       'op': 'read',
       'id': id,
       'directory': directory,
       'names': names,
+      'urgent': urgent,
     });
     return completer.future;
   }
@@ -155,19 +207,33 @@ class LocalEpubMediaWorker {
   Future<Map<String, LocalBookImageResult>> readImagesFromInput(
     String directory,
     List<String> names,
-    LocalDocumentInput original,
-  ) async {
+    LocalDocumentInput original, {
+    bool urgent = true,
+    LocalMediaCancelToken? cancelToken,
+  }) async {
     if (names.isEmpty) return {};
+    if (cancelToken?.isCancelled == true) {
+      throw const LocalMediaCancelledException();
+    }
     final port = await _ensureStarted();
+    if (cancelToken?.isCancelled == true) {
+      throw const LocalMediaCancelledException();
+    }
     final id = ++_nextRequestId;
     final completer = Completer<Map<String, LocalBookImageResult>>();
     _inflight[id] = completer;
+    cancelToken?.onCancel(() {
+      if (_inflight.containsKey(id)) {
+        port.send(<String, Object?>{'op': 'cancel', 'id': id});
+      }
+    });
     port.send(<String, Object?>{
       'op': 'read_input',
       'id': id,
       'directory': directory,
       'names': names,
       'original': original,
+      'urgent': urgent,
     });
     return completer.future;
   }
@@ -317,38 +383,72 @@ class LocalEpubMediaWorker {
 
     final sessions = <String, _WorkerBookSession>{};
     final linkedCaches = <String, _LinkedBookIndexCache>{};
-    final urgentQueue = <Map>[];
-    final backgroundQueue = <Map>[];
-    _ChunkedWorkerProbeJob? activeBgJob;
+    // Priority tiers:
+    // P0: urgentReadQueue (current/immediate page reads, newest-first)
+    // P1: interactiveProbeQueue / activeInteractiveProbe (chapter pagination probes)
+    // P2: prefetchReadQueue (speculative upcoming page reads, newest-first)
+    // P3: warmQueue / activeWarmJob (whole-book background size sweep, preemptable)
+    final urgentReadQueue = <Map>[];
+    final interactiveProbeQueue = <Map>[];
+    final prefetchReadQueue = <Map>[];
+    final warmQueue = <Map>[];
+    final cancelledIds = <int>{};
+    _ChunkedWorkerProbeJob? activeInteractiveProbe;
+    _ChunkedWorkerProbeJob? activeWarmJob;
     var pumpScheduled = false;
     Timer? idleTimer;
+    Timer? linkedFlushTimer;
 
-    void cancelBgForDirectory(String? directory) {
-      if (activeBgJob != null &&
-          (directory == null || activeBgJob!.directory == directory)) {
-        activeBgJob!.abort(mainPort);
-        activeBgJob = null;
-      }
-      if (directory == null) {
-        for (final msg in backgroundQueue) {
-          _replyAbortedBg(mainPort, msg);
-        }
-        backgroundQueue.clear();
-      } else {
-        backgroundQueue.removeWhere((msg) {
-          if (msg['directory'] == directory) {
-            _replyAbortedBg(mainPort, msg);
-            return true;
-          }
-          return false;
-        });
+    void flushAllDirtyLinkedCaches() {
+      linkedFlushTimer?.cancel();
+      linkedFlushTimer = null;
+      for (final entry in linkedCaches.values) {
+        entry.flushZipIndexIfDirty();
       }
     }
 
+    void rescheduleLinkedFlush() {
+      linkedFlushTimer?.cancel();
+      linkedFlushTimer = Timer(const Duration(seconds: 5), flushAllDirtyLinkedCaches);
+    }
+
+    void cancelProbeJobsForDirectory(String? directory) {
+      if (activeInteractiveProbe != null &&
+          (directory == null ||
+              activeInteractiveProbe!.directory == directory)) {
+        activeInteractiveProbe!.abort(mainPort);
+        activeInteractiveProbe = null;
+      }
+      if (activeWarmJob != null &&
+          (directory == null || activeWarmJob!.directory == directory)) {
+        activeWarmJob!.abort(mainPort);
+        activeWarmJob = null;
+      }
+      void drainQueue(List<Map> queue) {
+        if (directory == null) {
+          for (final msg in queue) {
+            _replyAbortedBg(mainPort, msg);
+          }
+          queue.clear();
+        } else {
+          queue.removeWhere((msg) {
+            if (msg['directory'] == directory) {
+              _replyAbortedBg(mainPort, msg);
+              return true;
+            }
+            return false;
+          });
+        }
+      }
+
+      drainQueue(interactiveProbeQueue);
+      drainQueue(warmQueue);
+    }
+
     void closeSession(String directory) {
-      cancelBgForDirectory(directory);
+      cancelProbeJobsForDirectory(directory);
       sessions.remove(directory)?.close();
-      linkedCaches.remove(directory);
+      linkedCaches.remove(directory)?.flushZipIndexIfDirty();
     }
 
     void touchSession(String directory, _WorkerBookSession session) {
@@ -372,14 +472,22 @@ class LocalEpubMediaWorker {
         for (final key in stale) {
           closeSession(key);
         }
-        if (sessions.isNotEmpty) rescheduleIdleSweep();
+        if (sessions.isEmpty) {
+          LocalDocumentReadBuffer.releaseScratchPool();
+        } else {
+          rescheduleIdleSweep();
+        }
       });
     }
 
-    void handleUrgent(Map message) {
+    void handleRead(Map message) {
+      final id = message['id'] as int;
+      if (cancelledIds.remove(id)) {
+        mainPort.send(<String, Object?>{'id': id, 'cancelled': true});
+        return;
+      }
       final op = message['op'] as String?;
       if (op == 'read_input') {
-        final id = message['id'] as int;
         final directory = message['directory'] as String;
         final names = (message['names'] as List).cast<String>();
         final original = message['original'] as LocalDocumentInput;
@@ -397,6 +505,9 @@ class LocalEpubMediaWorker {
                   : (entry.value.error ?? '原书插图无法读取'),
           };
           mainPort.send(<String, Object?>{'id': id, 'items': items});
+          if (linkedCaches[directory]?.zipIndexDirty == true) {
+            rescheduleLinkedFlush();
+          }
         } on FormatException catch (error) {
           linkedCaches.remove(directory);
           mainPort.send(<String, Object?>{'id': id, 'fatal': error.message});
@@ -411,7 +522,6 @@ class LocalEpubMediaWorker {
       }
       if (op != 'read') return;
 
-      final id = message['id'] as int;
       final directory = message['directory'] as String;
       final names = (message['names'] as List).cast<String>();
 
@@ -520,23 +630,43 @@ class LocalEpubMediaWorker {
     late void Function() schedulePump;
     void pump() {
       pumpScheduled = false;
-      if (urgentQueue.isNotEmpty) {
-        handleUrgent(urgentQueue.removeAt(0));
-      } else {
-        if (activeBgJob == null && backgroundQueue.isNotEmpty) {
-          activeBgJob = startBackground(backgroundQueue.removeAt(0));
-        }
-        if (activeBgJob != null) {
-          final done = activeBgJob!.step(24);
+      if (urgentReadQueue.isNotEmpty) {
+        // Serve newest urgent page-turn reads first so rapid flipping lands
+        // immediately instead of waiting behind scrolled-away pages.
+        handleRead(urgentReadQueue.removeLast());
+      } else if (activeInteractiveProbe != null ||
+          interactiveProbeQueue.isNotEmpty) {
+        // Chapter pagination probes preempt whole-book background warming.
+        activeInteractiveProbe ??= startBackground(
+          interactiveProbeQueue.removeAt(0),
+        );
+        if (activeInteractiveProbe != null) {
+          final done = activeInteractiveProbe!.step(48);
           if (done) {
-            activeBgJob!.finish(mainPort);
-            activeBgJob = null;
+            activeInteractiveProbe!.finish(mainPort);
+            activeInteractiveProbe = null;
+          }
+        }
+      } else if (prefetchReadQueue.isNotEmpty) {
+        handleRead(prefetchReadQueue.removeLast());
+      } else {
+        if (activeWarmJob == null && warmQueue.isNotEmpty) {
+          activeWarmJob = startBackground(warmQueue.removeAt(0));
+        }
+        if (activeWarmJob != null) {
+          final done = activeWarmJob!.step(24);
+          if (done) {
+            activeWarmJob!.finish(mainPort);
+            activeWarmJob = null;
           }
         }
       }
-      if (urgentQueue.isNotEmpty ||
-          activeBgJob != null ||
-          backgroundQueue.isNotEmpty) {
+      if (urgentReadQueue.isNotEmpty ||
+          activeInteractiveProbe != null ||
+          interactiveProbeQueue.isNotEmpty ||
+          prefetchReadQueue.isNotEmpty ||
+          activeWarmJob != null ||
+          warmQueue.isNotEmpty) {
         schedulePump();
       }
     }
@@ -547,34 +677,66 @@ class LocalEpubMediaWorker {
       Timer.run(pump);
     };
 
+    bool removeCancelledFrom(List<Map> queue, int id) {
+      for (var i = queue.length - 1; i >= 0; i--) {
+        if (queue[i]['id'] == id) {
+          queue.removeAt(i);
+          return true;
+        }
+      }
+      return false;
+    }
+
     inbox.listen((dynamic message) {
       if (message is! Map) return;
       final op = message['op'] as String?;
+      if (op == 'cancel') {
+        final id = message['id'] as int?;
+        if (id == null) return;
+        if (removeCancelledFrom(urgentReadQueue, id) ||
+            removeCancelledFrom(prefetchReadQueue, id)) {
+          mainPort.send(<String, Object?>{'id': id, 'cancelled': true});
+        } else {
+          cancelledIds.add(id);
+          if (cancelledIds.length > 256) {
+            cancelledIds.remove(cancelledIds.first);
+          }
+        }
+        return;
+      }
       if (op == 'evict') {
         final directory = message['directory'] as String?;
         if (directory != null) closeSession(directory);
         return;
       }
       if (op == 'evict_all') {
-        cancelBgForDirectory(null);
+        cancelProbeJobsForDirectory(null);
         for (final session in sessions.values) {
           session.close();
         }
         sessions.clear();
+        flushAllDirtyLinkedCaches();
         linkedCaches.clear();
+        LocalDocumentReadBuffer.releaseScratchPool();
         idleTimer?.cancel();
         return;
       }
       if (op == 'read' || op == 'read_input') {
-        urgentQueue.add(message);
+        if (message['urgent'] == false) {
+          prefetchReadQueue.add(message);
+        } else {
+          urgentReadQueue.add(message);
+        }
         schedulePump();
         return;
       }
-      if (op == 'probe_sizes' ||
-          op == 'probe_sizes_input' ||
-          op == 'warm_sizes' ||
-          op == 'warm_sizes_input') {
-        backgroundQueue.add(message);
+      if (op == 'probe_sizes' || op == 'probe_sizes_input') {
+        interactiveProbeQueue.add(message);
+        schedulePump();
+        return;
+      }
+      if (op == 'warm_sizes' || op == 'warm_sizes_input') {
+        warmQueue.add(message);
         schedulePump();
       }
     });
@@ -1273,6 +1435,8 @@ Map<String, LocalBookImageResult> _readLocalEpubImagesFromInputCached({
         }
       }
       var rescanNeeded = false;
+      var zipIndexDirty = false;
+      final ordered = <({String name, String path, LocalBookZipEntryIndex entry})>[];
       for (final entry in paths.entries) {
         final name = entry.key, path = entry.value;
         final zipEntry = zipIndex[path];
@@ -1288,28 +1452,44 @@ Map<String, LocalBookImageResult> _readLocalEpubImagesFromInputCached({
           );
           continue;
         }
-        try {
-          final bytes = readIndexedLocalBookEntryFromStream(
-            buffer.stream,
-            zipEntry,
-            verifyCrc: false,
-            maxEntryBytes: maxLocalEpubImageBytes,
-          );
-          results[name] = LocalBookImageResult.success(bytes);
-        } on UnsupportedError {
-          fallbackPaths[name] = path;
-        } on LocalBookArchiveCorruption {
-          if (fromCache) {
-            rescanNeeded = true;
-            break;
+        ordered.add((name: name, path: path, entry: zipEntry));
+      }
+      if (!rescanNeeded && ordered.length > 1) {
+        ordered.sort(
+          (a, b) =>
+              a.entry.localHeaderOffset.compareTo(b.entry.localHeaderOffset),
+        );
+      }
+      if (!rescanNeeded) {
+        for (final target in ordered) {
+          final name = target.name, path = target.path, zipEntry = target.entry;
+          final hadOffset = zipEntry.dataOffset != null;
+          try {
+            final bytes = readIndexedLocalBookEntryFromStream(
+              buffer.stream,
+              zipEntry,
+              verifyCrc: false,
+              maxEntryBytes: maxLocalEpubImageBytes,
+            );
+            if (!hadOffset && zipEntry.dataOffset != null) {
+              zipIndexDirty = true;
+            }
+            results[name] = LocalBookImageResult.success(bytes);
+          } on UnsupportedError {
+            fallbackPaths[name] = path;
+          } on LocalBookArchiveCorruption {
+            if (fromCache) {
+              rescanNeeded = true;
+              break;
+            }
+            results[name] = const LocalBookImageResult.failure(
+              '原书插图无法读取，请重新导入完整原书',
+            );
+          } on FormatException {
+            results[name] = const LocalBookImageResult.failure(
+              '原书插图无法读取，请重新导入完整原书',
+            );
           }
-          results[name] = const LocalBookImageResult.failure(
-            '原书插图无法读取，请重新导入完整原书',
-          );
-        } on FormatException {
-          results[name] = const LocalBookImageResult.failure(
-            '原书插图无法读取，请重新导入完整原书',
-          );
         }
       }
       if (rescanNeeded) {
@@ -1319,13 +1499,10 @@ Map<String, LocalBookImageResult> _readLocalEpubImagesFromInputCached({
           for (final p in entries.values.toSet()) p: ?full[p],
         };
         cachedBook.rememberZipIndex(streamLength, zipIndex);
-        _writeCachedZipIndex(
-          directory,
-          indexModifiedMs: indexModifiedMs,
-          originalLength: streamLength,
-          entries: zipIndex,
-        );
+        zipIndexDirty = true;
         fallbackPaths.clear();
+        final rescanned =
+            <({String name, String path, LocalBookZipEntryIndex entry})>[];
         for (final entry in paths.entries) {
           final name = entry.key, path = entry.value;
           final zipEntry = zipIndex[path];
@@ -1337,6 +1514,16 @@ Map<String, LocalBookImageResult> _readLocalEpubImagesFromInputCached({
             );
             continue;
           }
+          rescanned.add((name: name, path: path, entry: zipEntry));
+        }
+        if (rescanned.length > 1) {
+          rescanned.sort(
+            (a, b) =>
+                a.entry.localHeaderOffset.compareTo(b.entry.localHeaderOffset),
+          );
+        }
+        for (final target in rescanned) {
+          final name = target.name, path = target.path, zipEntry = target.entry;
           try {
             final bytes = readIndexedLocalBookEntryFromStream(
               buffer.stream,
@@ -1352,6 +1539,20 @@ Map<String, LocalBookImageResult> _readLocalEpubImagesFromInputCached({
               '原书插图无法读取，请重新导入完整原书',
             );
           }
+        }
+      }
+      if (zipIndexDirty) {
+        if (cache != null && !rescanNeeded) {
+          // Keep hot page-turn reads zero-write; worker flushes lazily on idle/close.
+          cachedBook.zipIndexDirty = true;
+        } else {
+          _writeCachedZipIndex(
+            directory,
+            indexModifiedMs: indexModifiedMs,
+            originalLength: streamLength,
+            entries: zipIndex,
+          );
+          cachedBook.zipIndexDirty = false;
         }
       }
     } else {
@@ -1506,23 +1707,47 @@ Map<String, ({int width, int height})> _probeLocalEpubImageSizesFromInputCached(
         entries: zipIndex,
       );
     }
+    var dirtyOffsets = false;
+    final ordered = <({String name, LocalBookZipEntryIndex entry})>[];
     for (final entry in paths.entries) {
       final zipEntry = zipIndex[entry.value];
-      if (zipEntry == null) continue;
+      if (zipEntry != null) {
+        ordered.add((name: entry.key, entry: zipEntry));
+      }
+    }
+    if (ordered.length > 1) {
+      ordered.sort(
+        (a, b) =>
+            a.entry.localHeaderOffset.compareTo(b.entry.localHeaderOffset),
+      );
+    }
+    for (final item in ordered) {
+      final hadOffset = item.entry.dataOffset != null;
       try {
         final dims = probeIndexedLocalBookImageSizeFromStream(
           buffer.stream,
-          zipEntry,
+          item.entry,
           maxEntryBytes: maxLocalEpubImageBytes,
         );
+        if (!hadOffset && item.entry.dataOffset != null) {
+          dirtyOffsets = true;
+        }
         if (dims != null) {
-          result[entry.key] = dims;
-          cached[entry.key] = [dims.width, dims.height];
+          result[item.name] = dims;
+          cached[item.name] = [dims.width, dims.height];
           dirty = true;
         }
       } catch (_) {
         // Leave unprobed for caller fallback.
       }
+    }
+    if (dirtyOffsets) {
+      _writeCachedZipIndex(
+        directory,
+        indexModifiedMs: indexModifiedMs,
+        originalLength: streamLength,
+        entries: zipIndex,
+      );
     }
   } catch (_) {
     // Return partial probed results; caller falls back for the rest.
@@ -1537,18 +1762,21 @@ Map<String, ({int width, int height})> _probeLocalEpubImageSizesFromInputCached(
 
 class _LinkedBookIndexCache {
   _LinkedBookIndexCache({
+    required this.directory,
     required this.indexModifiedMs,
     required this.recoverDamagedEpub,
     required this.mediaEntries,
     required this.cachedSizes,
   });
 
+  final String directory;
   final int indexModifiedMs;
   final bool recoverDamagedEpub;
   final Map<String, String> mediaEntries;
   final Map<String, List<int>> cachedSizes;
   int? _streamLength;
   Map<String, LocalBookZipEntryIndex>? _zipIndex;
+  bool zipIndexDirty = false;
 
   Map<String, LocalBookZipEntryIndex>? zipIndexFor(int streamLength) =>
       _streamLength == streamLength ? _zipIndex : null;
@@ -1559,6 +1787,17 @@ class _LinkedBookIndexCache {
   ) {
     _streamLength = streamLength;
     _zipIndex = index;
+  }
+
+  void flushZipIndexIfDirty() {
+    if (!zipIndexDirty || _zipIndex == null || _streamLength == null) return;
+    zipIndexDirty = false;
+    _writeCachedZipIndex(
+      directory,
+      indexModifiedMs: indexModifiedMs,
+      originalLength: _streamLength!,
+      entries: _zipIndex!,
+    );
   }
 }
 
@@ -1588,6 +1827,7 @@ _LinkedBookIndexCache _loadLinkedBookMeta({
     }
   }
   final next = _LinkedBookIndexCache(
+    directory: directory,
     indexModifiedMs: indexModifiedMs,
     recoverDamagedEpub: decoded['recoverDamagedEpub'] == true,
     mediaEntries: mediaEntries,
@@ -1597,7 +1837,7 @@ _LinkedBookIndexCache _loadLinkedBookMeta({
     cache.remove(directory);
     cache[directory] = next;
     while (cache.length > 4) {
-      cache.remove(cache.keys.first);
+      cache.remove(cache.keys.first)?.flushZipIndexIfDirty();
     }
   }
   return next;
@@ -1765,4 +2005,35 @@ void _writeCachedMediaSizes(
   } catch (_) {
     // Disk cache write failures are non-fatal.
   }
+}
+
+/// Writes pre-probed image dimensions during EPUB import so first open resolves
+/// chapter pagination from `media_sizes.json` in < 1 ms without cold probing.
+void writeCachedMediaSizesForImport({
+  required String directory,
+  required int indexModifiedMs,
+  required Map<String, ({int width, int height})> sizes,
+}) {
+  if (sizes.isEmpty) return;
+  _writeCachedMediaSizes(directory, indexModifiedMs, {
+    for (final e in sizes.entries) e.key: [e.value.width, e.value.height],
+  });
+}
+
+/// Writes ZIP central-directory entry offsets during EPUB import so first cold
+/// image read skips central-directory scanning.
+void writeCachedZipIndexForImport({
+  required String directory,
+  required int indexModifiedMs,
+  required int originalLength,
+  int? originalModifiedMs,
+  required Map<String, LocalBookZipEntryIndex> entries,
+}) {
+  _writeCachedZipIndex(
+    directory,
+    indexModifiedMs: indexModifiedMs,
+    originalLength: originalLength,
+    originalModifiedMs: originalModifiedMs,
+    entries: entries,
+  );
 }

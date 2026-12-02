@@ -3,11 +3,13 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_ui.dart';
 import 'app_interactions.dart';
+import 'local_book_archive.dart' show probeImageDimensionsFromHeader;
 import 'local_platform.dart';
 import 'legacy_transport.dart';
 import 'local_book_media.dart';
@@ -17,6 +19,131 @@ import 'reader_book_layout.dart';
 import 'gallery_save_button.dart';
 
 typedef IllustrationRequest = Future<Uint8List> Function(String url);
+
+/// Stable [ImageCache] key decoupled from [Uint8List] object identity so
+/// GPU-resident decoded textures remain reusable even after encoded bytes are
+/// evicted from the 128 MiB byte cache.
+@immutable
+class _ReaderIllustrationKey {
+  const _ReaderIllustrationKey(
+    this.url,
+    this.epoch,
+    this.revision,
+    this.width,
+  );
+  final String url;
+  final int epoch;
+  final int revision;
+  final int width;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ReaderIllustrationKey &&
+      other.url == url &&
+      other.epoch == epoch &&
+      other.revision == revision &&
+      other.width == width;
+
+  @override
+  int get hashCode => Object.hash(url, epoch, revision, width);
+}
+
+class _ReaderIllustrationProvider
+    extends ImageProvider<_ReaderIllustrationKey> {
+  const _ReaderIllustrationProvider({
+    required this.key,
+    required this.bytes,
+  });
+
+  final _ReaderIllustrationKey key;
+  final Uint8List? bytes;
+
+  int get width => key.width;
+
+  @override
+  Future<_ReaderIllustrationKey> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture<_ReaderIllustrationKey>(key);
+
+  @override
+  ImageStreamCompleter loadImage(
+    _ReaderIllustrationKey key,
+    ImageDecoderCallback decode,
+  ) => MultiFrameImageStreamCompleter(
+    codec: _loadAsync(key, decode),
+    scale: 1.0,
+    debugLabel: 'ReaderIllustration(${key.url}@${key.width})',
+  );
+
+  Future<ui.Codec> _loadAsync(
+    _ReaderIllustrationKey key,
+    ImageDecoderCallback decode,
+  ) async {
+    final data =
+        bytes ??
+        ReaderIllustrationCache.shared.peek(key.url) ??
+        await ReaderIllustrationCache.shared.load(key.url);
+    final buffer = await ui.ImmutableBuffer.fromUint8List(data);
+    return decode(
+      buffer,
+      getTargetSize: (int intrinsicWidth, int intrinsicHeight) {
+        final target = key.width;
+        if (target <= 0 || target >= intrinsicWidth) {
+          return const ui.TargetImageSize();
+        }
+        return ui.TargetImageSize(width: target);
+      },
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ReaderIllustrationProvider && other.key == key;
+
+  @override
+  int get hashCode => key.hashCode;
+}
+
+/// Bounds concurrent engine bitmap decodes so rapid page-flipping never floods
+/// Flutter's IO/Raster threads with obsolete scrolled-away images.
+class _DecodeGate {
+  static const int _maxConcurrent = 3;
+  int _active = 0;
+  final List<({Completer<bool> completer, bool Function() alive, bool urgent})>
+  _waiters = [];
+
+  Future<bool> acquire({
+    required bool Function() alive,
+    required bool urgent,
+  }) {
+    if (!alive()) return SynchronousFuture<bool>(false);
+    if (_active < _maxConcurrent) {
+      _active++;
+      return SynchronousFuture<bool>(true);
+    }
+    final completer = Completer<bool>();
+    final entry = (completer: completer, alive: alive, urgent: urgent);
+    if (urgent) {
+      // Insert newest urgent page at the front so the landing page decodes first.
+      _waiters.insert(0, entry);
+    } else {
+      _waiters.add(entry);
+    }
+    return completer.future;
+  }
+
+  void release() {
+    if (_active > 0) _active--;
+    while (_active < _maxConcurrent && _waiters.isNotEmpty) {
+      final next = _waiters.removeAt(0);
+      if (!next.alive()) {
+        if (!next.completer.isCompleted) next.completer.complete(false);
+        continue;
+      }
+      _active++;
+      if (!next.completer.isCompleted) next.completer.complete(true);
+    }
+  }
+}
 
 class _IllustrationSource {
   _IllustrationSource(this.epoch, this.revision, {required this.retain});
@@ -39,30 +166,50 @@ typedef _IllustrationImage = ({
 /// Keeps the exact decoded stream live until its leaf leaves the reading window.
 class PreparedLeafArt extends ChangeNotifier {
   final _images = <String, _IllustrationImage>{};
-  final _providers = <String, ResizeImage>{};
+  final _providers = <String, _ReaderIllustrationProvider>{};
   final _release = <VoidCallback>[];
+  final _cancelToken = LocalMediaCancelToken();
   bool _closed = false;
+
+  LocalMediaCancelToken get cancelToken => _cancelToken;
 
   Future<void> prepareImages(
     Map<String, Size> images,
     double ratio, {
     Map<String, Future<Uint8List>>? prefetched,
+    bool urgent = true,
   }) async {
     final entries = images.entries.toList();
     final cache = ReaderIllustrationCache.shared;
     // Two cold images can share one EPUB open. Bound simultaneous decoders.
     for (var i = 0; i < entries.length && !_closed; i += 2) {
       final batch = entries.skip(i).take(2).toList();
-      final missingCold = [
-        for (final entry in batch)
-          if (prefetched?[entry.key] == null &&
-              cache.peek(entry.key) == null &&
-              cache._pendingFor(entry.key) == null)
-            entry.key,
-      ];
+      final missingCold = <String>[];
+      for (final entry in batch) {
+        final knownSize = cache.sizeOf(entry.key);
+        if (knownSize != null) {
+          final width = readerIllustrationDecodeWidth(
+            imageSize: knownSize,
+            available: entry.value,
+            devicePixelRatio: ratio,
+          );
+          if (cache.residentDecodedProvider(entry.key, width) != null) {
+            continue;
+          }
+        }
+        if (prefetched?[entry.key] == null &&
+            cache.peek(entry.key) == null &&
+            cache._pendingFor(entry.key) == null) {
+          missingCold.add(entry.key);
+        }
+      }
       final reads = missingCold.isEmpty
           ? const <String, Future<Uint8List>>{}
-          : LocalBookMedia.loadBatch(missingCold);
+          : LocalBookMedia.loadBatch(
+              missingCold,
+              urgent: urgent,
+              cancelToken: _cancelToken,
+            );
       await Future.wait([
         for (final entry in batch)
           _prepare(
@@ -70,6 +217,7 @@ class PreparedLeafArt extends ChangeNotifier {
             entry.value,
             ratio,
             prefetched?[entry.key] ?? reads[entry.key],
+            urgent: urgent,
           ),
       ]);
     }
@@ -79,12 +227,55 @@ class PreparedLeafArt extends ChangeNotifier {
     String url,
     Size available,
     double ratio,
-    Future<Uint8List>? input,
-  ) async {
+    Future<Uint8List>? input, {
+    bool urgent = true,
+  }) async {
     final cache = ReaderIllustrationCache.shared;
     try {
+      // Fast path: if a compatible decoded GPU texture is already resident in
+      // ImageCache, attach directly with zero ZIP I/O and zero decoding.
+      final knownSize = cache.sizeOf(url);
+      if (knownSize != null) {
+        final targetWidth = readerIllustrationDecodeWidth(
+          imageSize: knownSize,
+          available: available,
+          devicePixelRatio: ratio,
+        );
+        final resident = cache.residentDecodedProvider(url, targetWidth);
+        if (resident != null) {
+          final stream = resident.provider.resolve(ImageConfiguration.empty);
+          final first = Completer<void>();
+          final listener = ImageStreamListener(
+            (image, _) {
+              image.dispose();
+              if (!first.isCompleted) first.complete();
+            },
+            onError: (Object error, StackTrace? stack) {
+              if (!first.isCompleted) first.completeError(error, stack);
+            },
+          );
+          _release.add(() {
+            stream.removeListener(listener);
+            if (!first.isCompleted) first.complete();
+          });
+          stream.addListener(listener);
+          await first.future;
+          if (_closed || !cache._current(url, resident.source)) return;
+          _providers[url] = resident.provider;
+          _images[url] = (
+            bytes: cache.peek(url),
+            size: knownSize,
+            source: resident.source,
+            error: null,
+          );
+          notifyListeners();
+          return;
+        }
+      }
+
       final read = cache._requestFor(url, input: input);
       final bytes = await read.future;
+      if (_closed) return;
       final size =
           cache.sizeOf(url) ??
           await cache._rememberSize(url, bytes, read.source);
@@ -95,24 +286,40 @@ class PreparedLeafArt extends ChangeNotifier {
         devicePixelRatio: ratio,
       );
       final provider = cache._decodeProvider(url, bytes, read.source, width);
-      final stream = provider.resolve(ImageConfiguration.empty);
-      final first = Completer<void>();
-      final listener = ImageStreamListener(
-        (image, _) {
-          image.dispose();
+      final isResident = PaintingBinding.instance.imageCache
+          .statusForKey(provider.key)
+          .keepAlive;
+      var acquired = false;
+      if (!isResident) {
+        acquired = await cache._decodeGate.acquire(
+          alive: () => !_closed && cache._current(url, read.source),
+          urgent: urgent,
+        );
+        if (!acquired) return;
+      }
+      try {
+        final stream = provider.resolve(ImageConfiguration.empty);
+        final first = Completer<void>();
+        final listener = ImageStreamListener(
+          (image, _) {
+            image.dispose();
+            if (!first.isCompleted) first.complete();
+          },
+          onError: (Object error, StackTrace? stack) {
+            if (!first.isCompleted) first.completeError(error, stack);
+          },
+        );
+        _release.add(() {
+          stream.removeListener(listener);
           if (!first.isCompleted) first.complete();
-        },
-        onError: (Object error, StackTrace? stack) {
-          if (!first.isCompleted) first.completeError(error, stack);
-        },
-      );
-      _release.add(() {
-        stream.removeListener(listener);
-        if (!first.isCompleted) first.complete();
-      });
-      stream.addListener(listener);
-      await first.future;
+        });
+        stream.addListener(listener);
+        await first.future;
+      } finally {
+        if (acquired) cache._decodeGate.release();
+      }
       if (_closed || !cache._current(url, read.source)) return;
+      cache._decoded(url, bytes, read.source, provider);
       _providers[url] = provider;
       _images[url] = (
         bytes: bytes,
@@ -121,6 +328,8 @@ class PreparedLeafArt extends ChangeNotifier {
         error: null,
       );
       notifyListeners();
+    } on LocalMediaCancelledException {
+      // Cancelled because this leaf left the reading window; stay silent.
     } catch (error) {
       if (!_closed) {
         _images[url] = (bytes: null, size: null, source: null, error: error);
@@ -132,6 +341,7 @@ class PreparedLeafArt extends ChangeNotifier {
   @override
   void dispose() {
     _closed = true;
+    _cancelToken.cancel();
     for (final release in _release) {
       release();
     }
@@ -154,7 +364,7 @@ class ReaderLeafArtScope extends InheritedNotifier<PreparedLeafArt> {
 class _IllustrationDecodes {
   _IllustrationDecodes(this.source);
   final _IllustrationSource source;
-  final entries = <int, ({ResizeImage provider, ResizeImageKey key})>{};
+  final entries = <int, ({_ReaderIllustrationProvider provider, _ReaderIllustrationKey key})>{};
 }
 
 /// Decoded images are bounded by Flutter's image cache; encoded images by bytes,
@@ -218,10 +428,12 @@ class ReaderIllustrationCache {
   // follow the encoded cache, without retaining another copy of an illustration.
   static final _sizes = Expando<Size>('illustration-size');
   static final _sizeRequests = Expando<Future<Size>>('illustration-size-read');
-  // Only standard provider keys, never pixel frames or another encoded cache.
-  // Weak byte identities follow the source/cache lifetime.
-  var _decodes = Expando<_IllustrationDecodes>('illustration-decodes');
+  // URL-indexed decoded texture registry (bounded alongside ImageCache) so
+  // GPU-resident bitmaps can be reused with 0 disk I/O even after encoded bytes
+  // are evicted from the 128 MiB byte cache.
+  final _decodesByUrl = <String, _IllustrationDecodes>{};
   final _decodedKeys = <Object>{};
+  final _decodeGate = _DecodeGate();
   int _bytes = 0;
   int _epoch = 0;
   int get encodedBytes => _bytes;
@@ -381,28 +593,48 @@ class ReaderIllustrationCache {
     return result;
   }
 
-  Future<Size> _size(Uint8List bytes) => _sizeRequests[bytes] ??= () async {
-    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    try {
-      final descriptor = await ui.ImageDescriptor.encoded(buffer);
-      try {
-        final size = Size(
-          descriptor.width.toDouble(),
-          descriptor.height.toDouble(),
-        );
-        if (size.isEmpty) throw const FormatException('插图尺寸无效');
-        _sizes[bytes] = size;
-        return size;
-      } finally {
-        descriptor.dispose();
-      }
-    } finally {
-      buffer.dispose();
+  Future<Size> _size(Uint8List bytes) {
+    if (_sizes[bytes] case final known?) {
+      return SynchronousFuture<Size>(known);
     }
-  }();
+    final header = probeImageDimensionsFromHeader(bytes);
+    if (header != null && header.width > 0 && header.height > 0) {
+      final size = Size(header.width.toDouble(), header.height.toDouble());
+      _sizes[bytes] = size;
+      return SynchronousFuture<Size>(size);
+    }
+    return _sizeRequests[bytes] ??= () async {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      try {
+        final descriptor = await ui.ImageDescriptor.encoded(buffer);
+        try {
+          final size = Size(
+            descriptor.width.toDouble(),
+            descriptor.height.toDouble(),
+          );
+          if (size.isEmpty) throw const FormatException('插图尺寸无效');
+          _sizes[bytes] = size;
+          return size;
+        } finally {
+          descriptor.dispose();
+        }
+      } finally {
+        buffer.dispose();
+      }
+    }();
+  }
 
   void evict(String url) {
     _dimensions.remove(url)?.source.active = false;
+    final decodes = _decodesByUrl.remove(url);
+    if (decodes != null) {
+      decodes.source.active = false;
+      final cache = PaintingBinding.instance.imageCache;
+      for (final entry in decodes.entries.values) {
+        cache.evict(entry.key, includeLive: false);
+        _decodedKeys.remove(entry.key);
+      }
+    }
     final cached = _cache.remove(url);
     if (cached != null) {
       cached.source.active = false;
@@ -457,18 +689,19 @@ class ReaderIllustrationCache {
     return request;
   }
 
-  /// Warms upcoming local EPUB images into the 128 MiB encoded cache during
-  /// scrolling without evicting already-resident visible images.
+  /// Warms upcoming local EPUB images into the 128 MiB encoded cache using
+  /// low-priority worker reads without evicting already-resident visible images.
   void prefetchLocal(Iterable<String> urls, {int maxCount = 3}) {
     final cold = <String>[];
     for (final url in urls) {
       if (!url.startsWith('wenku-local:')) continue;
       if (peek(url) != null || _pendingFor(url) != null) continue;
+      if (hasResidentDecode(url)) continue;
       if (!cold.contains(url)) cold.add(url);
       if (cold.length >= maxCount) break;
     }
     if (cold.isEmpty) return;
-    final reads = LocalBookMedia.loadBatch(cold);
+    final reads = LocalBookMedia.loadBatch(cold, urgent: false);
     for (final url in cold) {
       final read = _requestFor(url, input: reads[url], retain: false);
       unawaited(
@@ -525,12 +758,52 @@ class ReaderIllustrationCache {
 
   void clearMemory() {
     _epoch++;
-    _decodes = Expando<_IllustrationDecodes>('illustration-decodes');
+    _decodesByUrl.clear();
     evictNonLiveDecodedImages();
     _cache.clear();
     _pending.clear();
     _dimensions.clear();
     _bytes = 0;
+  }
+
+  /// Returns whether any decoded texture for [url] is currently resident in
+  /// Flutter's shared [ImageCache].
+  bool hasResidentDecode(String url) {
+    final known = _decodesByUrl[url];
+    if (known == null || !_current(url, known.source)) return false;
+    final cache = PaintingBinding.instance.imageCache;
+    for (final entry in known.entries.values) {
+      final status = cache.statusForKey(entry.key);
+      if (!status.pending && (status.live || status.keepAlive)) return true;
+    }
+    return false;
+  }
+
+  /// Returns a resident decoded provider for [url] at width >= [minWidth] if
+  /// still live or cached in Flutter's [ImageCache], allowing 0-IO display even
+  /// after the encoded bytes were evicted from the 128 MiB byte cache.
+  ({_ReaderIllustrationProvider provider, _IllustrationSource source})?
+  residentDecodedProvider(String url, int minWidth) {
+    final known = _decodesByUrl[url];
+    if (known == null) return null;
+    if (!_current(url, known.source)) {
+      _decodesByUrl.remove(url);
+      return null;
+    }
+    _ReaderIllustrationProvider? reusable;
+    final cache = PaintingBinding.instance.imageCache;
+    for (final entry in known.entries.entries) {
+      if (entry.key < minWidth) continue;
+      final status = cache.statusForKey(entry.value.key);
+      if (!status.pending && (status.live || status.keepAlive)) {
+        if (reusable == null || entry.key > reusable.width) {
+          reusable = entry.value.provider;
+        }
+      }
+    }
+    if (reusable == null) return null;
+    _trackDecodedKey(reusable.key);
+    return (provider: reusable, source: known.source);
   }
 
   void _trackDecodedKey(Object key) {
@@ -560,77 +833,67 @@ class ReaderIllustrationCache {
         _decodedKeys.remove(key);
       }
     }
+    _decodesByUrl.removeWhere((url, known) {
+      if (!_current(url, known.source)) return true;
+      known.entries.removeWhere(
+        (_, entry) => !cache.statusForKey(entry.key).tracked,
+      );
+      return known.entries.isEmpty;
+    });
   }
 
-  ResizeImage _decodeProvider(
+  _ReaderIllustrationProvider _decodeProvider(
     String url,
-    Uint8List bytes,
+    Uint8List? bytes,
     _IllustrationSource source,
     int width,
   ) {
-    final known = _decodes[bytes];
-    if (_current(url, source) && identical(known?.source, source)) {
-      ResizeImage? reusable;
-      final cache = PaintingBinding.instance.imageCache;
-      for (final entry in known!.entries.entries) {
-        if (entry.key < width) continue;
-        final status = cache.statusForKey(entry.value.key);
-        if (!status.pending && (status.live || status.keepAlive)) {
-          // Prefer the retained detail tier after zoom, even when a reader
-          // underneath still has a live lower-resolution frame.
-          if (reusable == null || entry.key > reusable.width!) {
-            reusable = entry.value.provider;
-          }
-        }
-      }
-      if (reusable != null) {
-        unawaited(
-          reusable.obtainKey(ImageConfiguration.empty).then(_trackDecodedKey),
-        );
-        return reusable;
-      }
+    if (_current(url, source)) {
+      final resident = residentDecodedProvider(url, width);
+      if (resident != null) return resident.provider;
     }
-    final provider = ResizeImage(MemoryImage(bytes), width: width);
-    unawaited(
-      provider.obtainKey(ImageConfiguration.empty).then(_trackDecodedKey),
-    );
+    final key = _ReaderIllustrationKey(url, source.epoch, source.revision, width);
+    final provider = _ReaderIllustrationProvider(key: key, bytes: bytes);
+    _trackDecodedKey(key);
     return provider;
   }
 
   void _decoded(
     String url,
-    Uint8List bytes,
+    Uint8List? bytes,
     _IllustrationSource source,
-    ResizeImage provider,
+    _ReaderIllustrationProvider provider,
   ) {
-    provider.obtainKey(ImageConfiguration.empty).then((key) {
-      if (!_current(url, source)) return;
-      var known = _decodes[bytes];
-      if (!identical(known?.source, source)) {
-        _decodes[bytes] = known = _IllustrationDecodes(source);
+    if (!_current(url, source)) return;
+    final key = provider.key;
+    var known = _decodesByUrl[url];
+    if (known == null || !_current(url, known.source)) {
+      if (_decodesByUrl.length >= 64) {
+        _decodesByUrl.remove(_decodesByUrl.keys.first);
       }
-      final entries = known!.entries;
-      final width = provider.width!;
-      entries[width] = (provider: provider, key: key);
-      final cache = PaintingBinding.instance.imageCache;
-      for (final entry in entries.entries) {
-        if (entry.key < width &&
-            cache.statusForKey(entry.value.key).keepAlive) {
-          // A real higher-resolution frame has reached the tree. Drop only
-          // obsolete cache residency; a reader's live image stays reusable.
-          cache.evict(entry.value.key, includeLive: false);
-        }
+      _decodesByUrl[url] = known = _IllustrationDecodes(source);
+    }
+    final entries = known.entries;
+    final width = provider.width;
+    entries[width] = (provider: provider, key: key);
+    final cache = PaintingBinding.instance.imageCache;
+    for (final entry in entries.entries) {
+      if (entry.key < width &&
+          cache.statusForKey(entry.value.key).keepAlive) {
+        // A real higher-resolution frame has reached the tree. Drop only
+        // obsolete cache residency; a reader's live image stays reusable.
+        cache.evict(entry.value.key, includeLive: false);
       }
-      if (entries.length > 8) {
-        entries.removeWhere(
-          (width, entry) =>
-              entry.key != key && !cache.statusForKey(entry.key).tracked,
-        );
-        while (entries.length > 8) {
-          entries.remove(entries.keys.first);
-        }
+    }
+    if (entries.length > 8) {
+      entries.removeWhere(
+        (width, entry) =>
+            entry.key != key && !cache.statusForKey(entry.key).tracked,
+      );
+      while (entries.length > 8) {
+        entries.remove(entries.keys.first);
       }
-    });
+    }
   }
 }
 
@@ -652,7 +915,11 @@ int readerIllustrationDecodeWidth({
   final fittedWidth = available.height.isFinite
       ? math.min(width, available.height * imageSize.aspectRatio)
       : width;
-  return (fittedWidth * devicePixelRatio).ceil().clamp(1, maximum);
+  final raw = (fittedWidth * devicePixelRatio).ceil();
+  // Quantize to 32px buckets when downscaling so minor layout/chrome shifts
+  // reuse the same GPU-decoded texture instead of re-decoding.
+  final bucketed = raw >= maximum ? maximum : ((raw + 31) ~/ 32) * 32;
+  return bucketed.clamp(1, maximum);
 }
 
 /// Scrolling illustrations use their own aspect ratio and the actual text
@@ -845,9 +1112,12 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
     final prepared = source != null
         ? (_cache._current(widget.url, source) ? candidate : null)
         : candidate;
+    final preparedProvider =
+        prepared != null ? art?._providers[widget.url] : null;
     final cached = _cache.peek(widget.url), size = _cache.sizeOf(widget.url);
-    return RepaintBoundary(
-      child: FutureBuilder<_IllustrationImage>(
+    // In paged mode (sizedFrame == true), ReaderPagedView already wraps each
+    // leaf in a RepaintBoundary; skip the redundant inner offscreen layer.
+    final content = FutureBuilder<_IllustrationImage>(
         key: ValueKey((
           widget.url,
           prepared == null ? _future : prepared.source,
@@ -865,6 +1135,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                 : null),
         builder: (context, snapshot) {
           final bytes = snapshot.data?.bytes;
+          final resolvedSize = snapshot.data?.size ?? size;
           Widget frame(Widget child) {
             if (widget.sizedFrame) {
               if (!widget.localLayout.hasBorderRadius) {
@@ -885,7 +1156,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
               );
             }
             return ReaderIllustrationFrame(
-              imageSize: snapshot.data?.size ?? size,
+              imageSize: resolvedSize,
               fitPage: widget.fullScreen || widget.fitPage,
               preserveSize:
                   !widget.fullScreen && widget.url.startsWith('wenku-local:'),
@@ -958,7 +1229,9 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                     child: failure,
                   );
           }
-          if (bytes == null) {
+          if ((bytes == null && preparedProvider == null) ||
+              resolvedSize == null ||
+              snapshot.data?.source == null) {
             return frame(
               const LoadingSkeleton(
                 layout: SkeletonLayout.cover,
@@ -979,8 +1252,8 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                   label: widget.onOpen == null ? '章节插图' : '章节插图，点击查看大图',
                   image: true,
                   child: _IllustrationPixels(
-                    prepared: identical(prepared?.bytes, bytes)
-                        ? art?._providers[widget.url]
+                    prepared: identical(prepared?.source, snapshot.data!.source)
+                        ? preparedProvider
                         : null,
                     cache: _cache,
                     url: widget.url,
@@ -989,7 +1262,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                     width: constraints.maxWidth,
                     height: constraints.maxHeight,
                     cacheWidth: readerIllustrationDecodeWidth(
-                      imageSize: snapshot.data!.size!,
+                      imageSize: resolvedSize,
                       available: Size(
                         constraints.maxWidth,
                         constraints.maxHeight,
@@ -1019,8 +1292,8 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
             ),
           );
         },
-      ),
-    );
+      );
+    return widget.sizedFrame ? content : RepaintBoundary(child: content);
   }
 }
 
@@ -1040,10 +1313,10 @@ class _IllustrationPixels extends StatefulWidget {
   });
   final ReaderIllustrationCache cache;
   final String url;
-  final Uint8List bytes;
+  final Uint8List? bytes;
   final _IllustrationSource source;
   final double width, height;
-  final ResizeImage? prepared;
+  final _ReaderIllustrationProvider? prepared;
   final int cacheWidth;
   final ImageErrorWidgetBuilder errorBuilder;
 
@@ -1053,12 +1326,12 @@ class _IllustrationPixels extends StatefulWidget {
 
 class _IllustrationPixelsState extends State<_IllustrationPixels> {
   bool _decoded = false;
-  ResizeImage? _recorded;
+  _ReaderIllustrationProvider? _recorded;
 
   @override
   void didUpdateWidget(_IllustrationPixels oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.bytes, widget.bytes) ||
+    if (oldWidget.url != widget.url ||
         !identical(oldWidget.source, widget.source) ||
         oldWidget.cache != widget.cache) {
       _decoded = false;
@@ -1069,7 +1342,9 @@ class _IllustrationPixelsState extends State<_IllustrationPixels> {
   @override
   Widget build(BuildContext context) {
     final provider =
-        widget.prepared ??
+        (widget.prepared != null && widget.prepared!.width >= widget.cacheWidth
+            ? widget.prepared
+            : null) ??
         widget.cache._decodeProvider(
           widget.url,
           widget.bytes,
