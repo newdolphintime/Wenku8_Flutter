@@ -1698,9 +1698,12 @@ class NovelCover extends StatelessWidget {
             backingColor: novel.coverUrl == null
                 ? accent
                 : Theme.of(context).colorScheme.surface,
-            child: FittedBox(
-              fit: BoxFit.fill,
-              child: _visual(recordArrival: false),
+            child: Material(
+              type: MaterialType.transparency,
+              child: FittedBox(
+                fit: BoxFit.fill,
+                child: _visual(recordArrival: false),
+              ),
             ),
           );
         },
@@ -1728,6 +1731,7 @@ class NovelCover extends StatelessWidget {
               fontWeight: FontWeight.w700,
               fontSize: width * .16,
               height: 1.25,
+              decoration: TextDecoration.none,
             ),
           ),
           const SizedBox(height: 8),
@@ -1739,6 +1743,7 @@ class NovelCover extends StatelessWidget {
             style: TextStyle(
               color: Colors.white.withValues(alpha: .75),
               fontSize: width * .085,
+              decoration: TextDecoration.none,
             ),
           ),
         ],
