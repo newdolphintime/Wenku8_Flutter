@@ -9,17 +9,17 @@ import 'library_reflow.dart';
 /// The archive vocabulary is foreground geometry, not another filter layer.
 /// Codes, rules and registration marks are static and carry no idle ticker.
 abstract final class ArchiveDesign {
-  static const background = Color(0xFFF4F3EF);
-  static const surface = Color(0xFFFDFCFA);
-  static const milk = Color(0xFFFEFDF8);
-  static const darkBackground = Color(0xFF191919);
-  static const darkSurface = Color(0xFF242424);
-  static const darkRaised = Color(0xFF2D2D2D);
-  static const darkRaisedHigh = Color(0xFF3A3A3A);
-  static const darkOutline = Color(0xFF3C3C3C);
-  static const darkInk = Color(0xFFF2F2F2);
-  static const darkMuted = Color(0xFFB7B7B7);
-  static const darkMilk = Color(0xFFF6F6F6);
+  static const background = Color(0xFFEBF2FC);
+  static const surface = Color(0xFFF5F8FE);
+  static const milk = Color(0xFFFFFFFF);
+  static const darkBackground = Color(0xFF000000);
+  static const darkSurface = Color(0xFF111214);
+  static const darkRaised = Color(0xFF1A1B1E);
+  static const darkRaisedHigh = Color(0xFF24262B);
+  static const darkOutline = Color(0xFF2A2C32);
+  static const darkInk = Color(0xFFF5F6F8);
+  static const darkMuted = Color(0xFF8E929B);
+  static const darkMilk = Color(0xFFF5F6F8);
   static const panelRadius = 4.0;
 
   /// A thin neutral milk layer, not a white opaque sheet or another blur pass.
@@ -100,8 +100,8 @@ class ArchiveMasthead extends StatelessWidget {
                     style: const TextStyle(
                       fontSize: 23,
                       height: 1.18,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -.7,
+                      fontWeight: FontWeight.w400,
+                      letterSpacing: -.5,
                       shadows: [],
                     ),
                   ),
@@ -212,8 +212,8 @@ class ArchiveSection extends StatelessWidget {
             style: const TextStyle(
               fontSize: 18,
               height: 1.25,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -.3,
+              fontWeight: FontWeight.w500,
+              letterSpacing: -.2,
             ),
           ),
         ),
@@ -253,7 +253,7 @@ class ArchiveRouteTitle extends StatelessWidget {
               textAlign: TextAlign.center,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 14),
             ),
             const SizedBox(height: 3),
             ArchiveCode(code),
@@ -360,29 +360,30 @@ class _ArchiveBackdropPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final bottom = math.min(size.height, top + 240);
     final dark = color.computeLuminance() > .5;
-    final film = Paint()
-      ..color = filmColor.withValues(alpha: dark ? .018 : .42);
-    // Two restrained frosted file planes in the existing small header raster.
-    // They are paint geometry: no backdrop filter, full-screen layer or ticker.
-    canvas.drawPath(
-      Path()
-        ..moveTo(size.width * .42, top)
-        ..lineTo(size.width, top)
-        ..lineTo(size.width, bottom * .82)
-        ..lineTo(size.width * .78, bottom * .82)
-        ..close(),
-      film,
-    );
-    film.color = filmColor.withValues(alpha: dark ? .012 : .28);
-    canvas.drawPath(
-      Path()
-        ..moveTo(size.width * .60, top + 18)
-        ..lineTo(size.width, top + 18)
-        ..lineTo(size.width, bottom)
-        ..lineTo(size.width * .92, bottom)
-        ..close(),
-      film,
-    );
+    if (!dark) {
+      final film = Paint()..color = filmColor.withValues(alpha: .42);
+      // Two restrained frosted file planes in the existing small header raster.
+      // They are paint geometry: no backdrop filter, full-screen layer or ticker.
+      canvas.drawPath(
+        Path()
+          ..moveTo(size.width * .42, top)
+          ..lineTo(size.width, top)
+          ..lineTo(size.width, bottom * .82)
+          ..lineTo(size.width * .78, bottom * .82)
+          ..close(),
+        film,
+      );
+      film.color = filmColor.withValues(alpha: .28);
+      canvas.drawPath(
+        Path()
+          ..moveTo(size.width * .60, top + 18)
+          ..lineTo(size.width, top + 18)
+          ..lineTo(size.width, bottom)
+          ..lineTo(size.width * .92, bottom)
+          ..close(),
+        film,
+      );
+    }
     final paint = Paint()
       ..color = color.withValues(alpha: .045)
       ..strokeWidth = .5;

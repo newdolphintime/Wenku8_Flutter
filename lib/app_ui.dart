@@ -3,12 +3,20 @@ import 'dart:math' as math;
 import 'library_reflow.dart';
 import 'package:flutter/foundation.dart'
     show DiagnosticsProperty, SynchronousFuture, ValueListenable;
-import 'dart:ui' show Codec, ImageFilter, ImmutableBuffer, TileMode;
+import 'dart:ui'
+    show
+        Codec,
+        ImageByteFormat,
+        ImageFilter,
+        ImmutableBuffer,
+        TileMode,
+        instantiateImageCodec;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'archive_design.dart';
 import 'archive_icons.dart';
@@ -43,10 +51,10 @@ export 'app_haptics.dart';
 export 'glass_controls.dart';
 export 'control_material_scope.dart';
 
-const ink = Color(0xFF181818);
-const accent = Color(0xFF202020);
+const ink = Color(0xFF171717);
+const accent = Color(0xFF171717);
 const canvas = ArchiveDesign.background;
-const hairline = Color(0xFFD8DBD5);
+const hairline = Color(0xFFDAE4F2);
 
 /// Live appearance values are shared by controls, navigation and scroll edges.
 class GlassAppearance extends InheritedWidget {
@@ -109,12 +117,11 @@ ThemeData novelTheme(
   late final baseScheme = ColorScheme.fromSeed(
     seedColor: accent,
     brightness: brightness,
-    dynamicSchemeVariant: DynamicSchemeVariant.monochrome,
-    primary: dark ? Colors.white : ink,
-    onPrimary: dark ? ink : Colors.white,
+    primary: dark ? Colors.white : Colors.black,
+    onPrimary: dark ? Colors.black : Colors.white,
     surface: dark ? ArchiveDesign.darkSurface : ArchiveDesign.surface,
     onSurface: dark ? ArchiveDesign.darkInk : ink,
-    onSurfaceVariant: dark ? ArchiveDesign.darkMuted : const Color(0xFF646B62),
+    onSurfaceVariant: dark ? ArchiveDesign.darkMuted : const Color(0xFF6B7B93),
   );
   late final classicScheme = dark
       ? baseScheme.copyWith(
@@ -123,13 +130,22 @@ ThemeData novelTheme(
           surfaceContainerLowest: ArchiveDesign.darkBackground,
           surfaceContainerLow: ArchiveDesign.darkSurface,
           surfaceContainer: ArchiveDesign.darkRaised,
-          surfaceContainerHigh: const Color(0xFF333333),
+          surfaceContainerHigh: const Color(0xFF1F2126),
           surfaceContainerHighest: ArchiveDesign.darkRaisedHigh,
-          outline: const Color(0xFF7A7A7A),
+          outline: const Color(0xFF3A3D45),
           outlineVariant: ArchiveDesign.darkOutline,
           surfaceTint: Colors.transparent,
         )
-      : baseScheme;
+      : baseScheme.copyWith(
+          surfaceContainerLowest: Colors.white,
+          surfaceContainerLow: const Color(0xFFF6F9FF),
+          surfaceContainer: const Color(0xFFEEF4FC),
+          surfaceContainerHigh: const Color(0xFFE4EEFA),
+          surfaceContainerHighest: const Color(0xFFDCE8F8),
+          outline: const Color(0xFF9FB0C8),
+          outlineVariant: hairline,
+          surfaceTint: Colors.transparent,
+        );
   final scheme = original
       ? classicScheme
       : palette.source == AppPaletteSource.system
@@ -143,9 +159,9 @@ ThemeData novelTheme(
     useMaterial3: true,
     brightness: brightness,
     colorScheme: scheme,
-    scaffoldBackgroundColor: original
-        ? (dark ? ArchiveDesign.darkBackground : canvas)
-        : scheme.surface,
+    scaffoldBackgroundColor: dark
+        ? ArchiveDesign.darkBackground
+        : (original ? canvas : scheme.surface),
     extensions: [AppTonalColors.forScheme(scheme, original: original)],
     cupertinoOverrideTheme: CupertinoThemeData(
       brightness: brightness,
@@ -154,6 +170,7 @@ ThemeData novelTheme(
       scaffoldBackgroundColor: scheme.surface,
     ),
     splashFactory: InkRipple.splashFactory,
+    iconTheme: IconThemeData(color: dark ? Colors.white : Colors.black),
     textTheme: ThemeData(brightness: brightness).textTheme.apply(
       fontFamily: fontFamily,
       bodyColor: scheme.onSurface,
@@ -391,6 +408,13 @@ class Atmosphere extends StatelessWidget {
             ],
           )
         : content;
+    final dark = theme.brightness == Brightness.dark;
+    final body = NativeScrollEdgeGroup(
+      child: shareGlass ? NativeGlassGroup(child: background) : background,
+    );
+    if (dark) {
+      return ColoredBox(color: ArchiveDesign.darkBackground, child: body);
+    }
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -401,8 +425,15 @@ class Atmosphere extends StatelessWidget {
               : [theme.scaffoldBackgroundColor, theme.scaffoldBackgroundColor],
         ),
       ),
-      child: NativeScrollEdgeGroup(
-        child: shareGlass ? NativeGlassGroup(child: background) : background,
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: RadialGradient(
+            center: Alignment(0.0, -1.05),
+            radius: 1.15,
+            colors: [Color(0x52B8D8FF), Color(0x00F5F8FE)],
+          ),
+        ),
+        child: body,
       ),
     );
   }
@@ -562,30 +593,14 @@ class GlassHeaderLayout extends StatelessWidget {
         );
 }
 
-/// A light scroll-edge treatment below the dock, not another glass plate.
-/// It extends to the gesture area without adding an opaque footer or hitbox.
+/// Bottom gradient underlay removed per Liquid Glass design so scrolling
+/// book covers extend cleanly beneath the clear floating GlassTabBar.
 class DockUnderlay extends StatelessWidget {
   const DockUnderlay({super.key, this.contentHeight});
   final double? contentHeight;
 
   @override
-  Widget build(BuildContext context) {
-    final blur = GlassAppearance.of(context).blur;
-    return IgnorePointer(
-      child: SizedBox(
-        key: const ValueKey('dock-underlay'),
-        height: DockLayout.underlayExtentOf(
-          context,
-          contentHeight: contentHeight,
-        ),
-        child: ProgressiveBlur(
-          maxSigma: blur,
-          plateauHeight: DockLayout.bottomPaddingOf(context, viewPadding: true),
-          fromBottom: true,
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
 class NovelScrollBehavior extends MaterialScrollBehavior {
@@ -683,6 +698,7 @@ class LiquidGlass extends StatefulWidget {
     this.preserveOptics = false,
     this.morph,
     this.transparent = false,
+    this.selected = false,
   });
 
   final Widget child;
@@ -702,6 +718,7 @@ class LiquidGlass extends StatefulWidget {
   final bool preserveOptics;
   final NativeGlassMorph? morph;
   final bool transparent;
+  final bool selected;
 
   @override
   State<LiquidGlass> createState() => _LiquidGlassState();
@@ -723,30 +740,123 @@ class _LiquidGlassState extends State<LiquidGlass> {
     final tint =
         widget.tintColor ??
         GlassAppearance.tintOf(context, opacity: tintOpacity);
-    return AnimatedScale(
-      scale: _pressed && !media.disableAnimations ? .97 : 1,
-      duration: media.disableAnimations || _cancelledPress
-          ? Duration.zero
-          : _pressed
-          ? NovelMotion.contact
-          : NovelMotion.enter,
-      curve: NovelMotion.settle,
-      child: NativeBackdrop(
+    final insideSolid =
+        lgw.InheritedGlassSurfaceStyle.maybeOf(context) ==
+        lgw.GlassSurfaceStyle.solid;
+    final useLgwGlass =
+        !widget.transparent &&
+        !opaque &&
+        !insideSolid &&
+        PerformanceScope.of(context).glass;
+
+    final interactiveContent = Material(
+      color: Colors.transparent,
+      child: Semantics(
+        button: widget.onTap != null,
+        label: widget.semanticLabel,
+        child: InkWell(
+          enableFeedback: false,
+          onTap: widget.onTap == null
+              ? null
+              : () {
+                  AppHaptics.play(context, widget.haptic);
+                  setState(() => _iconActivation++);
+                  widget.onTap!();
+                },
+          onTapCancel: widget.onTap == null
+              ? null
+              : () => _cancelledPress = true,
+          onHighlightChanged: widget.onTap == null
+              ? null
+              : (pressed) => setState(() {
+                  _pressed = pressed;
+                  if (pressed) _cancelledPress = false;
+                }),
+          splashFactory: NoSplash.splashFactory,
+          splashColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          child: Padding(
+            padding: widget.padding,
+            child: ArchiveIconContact(
+              pressed: _pressed,
+              activation: _iconActivation,
+              child: GlassForeground(child: widget.child),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final Widget plated;
+    if (useLgwGlass) {
+      final base = lgw.LiquidGlassSettings.ios27(context);
+      final resolvedColor = widget.tintColor != null
+          ? widget.tintColor!.withValues(alpha: dark ? 0.14 : 0.18)
+          : (dark ? const Color(0x12FFFFFF) : const Color(0x28FFFFFF));
+      final resolvedSettings = base.copyWith(
+        glassColor: resolvedColor,
+        frost: dark ? 4.0 : 4.5,
+        frostOpacity: dark ? 0.24 : 0.20,
+        bodyShade: dark ? 0.08 : 0.0,
+        rimLight: dark ? 0.90 : 1.0,
+      );
+      plated = lgw.AdaptiveGlass(
+        shape: lgw.LiquidRoundedSuperellipse(borderRadius: widget.radius),
+        quality: lgw.GlassQuality.premium,
+        useOwnLayer: true,
+        isInteractive: widget.onTap != null,
+        settings: resolvedSettings,
+        child: interactiveContent,
+      );
+    } else if (insideSolid && !widget.transparent) {
+      final isSelected = widget.selected;
+      final fillColor = isSelected
+          ? (dark ? const Color(0xF2FFFFFF) : const Color(0xEB18181B))
+          : (dark ? const Color(0xD9232428) : const Color(0xE0FFFFFF));
+      final hairlineColor = isSelected
+          ? Colors.transparent
+          : (dark ? const Color(0x14FFFFFF) : const Color(0x0E000000));
+      plated = DecoratedBox(
+        decoration: BoxDecoration(
+          color: fillColor,
+          borderRadius: BorderRadius.circular(widget.radius),
+          border: hairlineColor == Colors.transparent
+              ? null
+              : Border.all(color: hairlineColor, width: 0.5),
+          boxShadow: dark
+              ? const [
+                  BoxShadow(
+                    color: Color(0x28000000),
+                    blurRadius: 10,
+                    offset: Offset(0, 3),
+                  ),
+                ]
+              : const [
+                  BoxShadow(
+                    color: Color(0x0C000000),
+                    blurRadius: 10,
+                    offset: Offset(0, 2),
+                  ),
+                ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(widget.radius),
+          child: interactiveContent,
+        ),
+      );
+    } else {
+      plated = NativeBackdrop(
         bypass: widget.transparent,
         effect: NativeEffect.glass,
         radius: widget.radius,
         preserveOptics: widget.preserveOptics,
         morph: widget.morph,
         thickness: opaque || widget.transparent ? 0 : widget.thickness,
-        // Small controls transmit the already-frosted live background without
-        // two additional optical-blur passes. Overlays opt into their own
-        // stronger softening; the page's scroll-edge blur remains independent.
         blur: opaque || widget.transparent ? 0 : widget.blur ?? 0,
         refractiveIndex: widget.transparent ? 1 : GlassOptics.refractiveIndex,
         activation: opaque ? 0 : widget.activation,
         touchPosition: widget.touchPosition,
-        // A low, uniform lift across the entire material. No luminous rim,
-        // outline, mask blur or glyph shadow; refraction remains transparent.
         emission: opaque || widget.transparent
             ? 0
             : (dark ? .024 : .010) *
@@ -762,47 +872,21 @@ class _LiquidGlassState extends State<LiquidGlass> {
           fit: StackFit.passthrough,
           children: [
             if (opaque) Positioned.fill(child: ColoredBox(color: surface)),
-            Material(
-              color: Colors.transparent,
-              child: Semantics(
-                button: widget.onTap != null,
-                label: widget.semanticLabel,
-                child: InkWell(
-                  enableFeedback: false,
-                  onTap: widget.onTap == null
-                      ? null
-                      : () {
-                          AppHaptics.play(context, widget.haptic);
-                          setState(() => _iconActivation++);
-                          widget.onTap!();
-                        },
-                  onTapCancel: widget.onTap == null
-                      ? null
-                      : () => _cancelledPress = true,
-                  onHighlightChanged: widget.onTap == null
-                      ? null
-                      : (pressed) => setState(() {
-                          _pressed = pressed;
-                          if (pressed) _cancelledPress = false;
-                        }),
-                  splashFactory: NoSplash.splashFactory,
-                  splashColor: Colors.transparent,
-                  highlightColor: Colors.transparent,
-                  hoverColor: Colors.transparent,
-                  child: Padding(
-                    padding: widget.padding,
-                    child: ArchiveIconContact(
-                      pressed: _pressed,
-                      activation: _iconActivation,
-                      child: GlassForeground(child: widget.child),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            interactiveContent,
           ],
         ),
-      ),
+      );
+    }
+
+    return AnimatedScale(
+      scale: _pressed && !media.disableAnimations ? .97 : 1,
+      duration: media.disableAnimations || _cancelledPress
+          ? Duration.zero
+          : _pressed
+          ? NovelMotion.contact
+          : NovelMotion.enter,
+      curve: NovelMotion.settle,
+      child: plated,
     );
   }
 }
@@ -1289,6 +1373,7 @@ class GlassTextButton extends StatelessWidget {
           child: LiquidGlass(
             radius: 22,
             elevated: false,
+            selected: selected == true,
             tintColor: () {
               final theme = Theme.of(context);
               final dark = theme.brightness == Brightness.dark;
@@ -1332,15 +1417,27 @@ class GlassTextButton extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 14,
                         height: 1.4,
-                        fontWeight: FontWeight.w500,
-                        color:
-                            ((selected == true
+                        fontWeight: selected == true
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: () {
+                          final dark =
+                              Theme.of(context).brightness == Brightness.dark;
+                          final insideSolid =
+                              lgw.InheritedGlassSurfaceStyle.maybeOf(context) ==
+                              lgw.GlassSurfaceStyle.solid;
+                          final baseColor = (selected == true && insideSolid)
+                              ? (dark ? Colors.black : Colors.white)
+                              : ((selected == true
                                         ? Theme.of(
                                             context,
                                           ).extension<AppTonalColors>()?.action
                                         : null) ??
-                                    Theme.of(context).colorScheme.onSurface)
-                                .withValues(alpha: onPressed == null ? .45 : 1),
+                                    Theme.of(context).colorScheme.onSurface);
+                          return baseColor.withValues(
+                            alpha: onPressed == null ? .45 : 1,
+                          );
+                        }(),
                       ),
                       child: ArchivePart(
                         start: .24,
@@ -1623,6 +1720,217 @@ ImageProvider<Object>? novelCoverImageProvider(
   );
 }
 
+/// Extracts and caches a subtle bottom-weighted accent color from a book's
+/// cover image so grid covers can emit a soft zero-flicker under-glow.
+abstract final class CoverGlowColor {
+  static const _maxEntries = 512;
+  static final _cache = <(int, String, int), Color>{};
+  static final _pending = <(int, String, int), Future<Color?>>{};
+
+  static (int, String, int)? _keyFor(Novel novel) {
+    final url = novel.coverUrl;
+    if (url == null) return null;
+    final revision = url.startsWith('wenku-local:')
+        ? LocalBookMedia.revisionOf(url)
+        : 0;
+    return (novel.id, url, revision);
+  }
+
+  static Color? peek(Novel novel) {
+    final key = _keyFor(novel);
+    if (key == null) return null;
+    return _cache[key];
+  }
+
+  static Future<Color?> resolve(Novel novel) {
+    final key = _keyFor(novel);
+    if (key == null) return SynchronousFuture<Color?>(null);
+    final cached = _cache[key];
+    if (cached != null) return SynchronousFuture<Color?>(cached);
+    return _pending.putIfAbsent(key, () async {
+      try {
+        final color = await _extract(novel.id, key.$2);
+        if (color != null) {
+          if (_cache.length >= _maxEntries) {
+            _cache.remove(_cache.keys.first);
+          }
+          _cache[key] = color;
+        }
+        return color;
+      } catch (_) {
+        return null;
+      } finally {
+        _pending.remove(key);
+      }
+    });
+  }
+
+  static Future<Color?> _extract(int bookId, String url) async {
+    final isLocal = url.startsWith('wenku-local:');
+    final bytes = isLocal
+        ? (LocalBookMedia.peek(url) ?? await LocalBookMedia.loadCover(url))
+        : (LegacyCover.peek(bookId) ??
+              await LegacyCover.bytes(bookId, url: url));
+    if (bytes.isEmpty) return null;
+    final codec = await instantiateImageCodec(
+      bytes,
+      targetWidth: 16,
+      targetHeight: 22,
+    );
+    try {
+      final frame = await codec.getNextFrame();
+      final image = frame.image;
+      try {
+        final data = await image.toByteData(format: ImageByteFormat.rawRgba);
+        if (data == null) return null;
+        final pixels = data.buffer.asUint8List();
+        final w = image.width;
+        final h = image.height;
+        double sumR = 0, sumG = 0, sumB = 0, sumW = 0;
+        double fallbackR = 0, fallbackG = 0, fallbackB = 0, fallbackW = 0;
+        for (var y = 0; y < h; y++) {
+          final vRatio = h <= 1 ? 1.0 : y / (h - 1);
+          // Favor the lower portion of the cover so the glow harmonizes with
+          // the bottom edge directly above the halo.
+          final verticalWeight = vRatio < 0.35 ? 0.25 : 0.7 + 1.5 * vRatio;
+          for (var x = 0; x < w; x++) {
+            final offset = (y * w + x) * 4;
+            final a = pixels[offset + 3];
+            if (a < 128) continue;
+            final r = pixels[offset];
+            final g = pixels[offset + 1];
+            final b = pixels[offset + 2];
+            final hsl = HSLColor.fromColor(Color.fromARGB(255, r, g, b));
+            fallbackR += r * verticalWeight;
+            fallbackG += g * verticalWeight;
+            fallbackB += b * verticalWeight;
+            fallbackW += verticalWeight;
+            final lightOk = hsl.lightness >= 0.12 && hsl.lightness <= 0.88;
+            if (!lightOk) continue;
+            final weight = verticalWeight * (0.18 + hsl.saturation * 2.6);
+            sumR += r * weight;
+            sumG += g * weight;
+            sumB += b * weight;
+            sumW += weight;
+          }
+        }
+        final useFallback = sumW <= 0;
+        final totalW = useFallback ? fallbackW : sumW;
+        if (totalW <= 0) return null;
+        final avgColor = Color.fromARGB(
+          255,
+          ((useFallback ? fallbackR : sumR) / totalW).round().clamp(0, 255),
+          ((useFallback ? fallbackG : sumG) / totalW).round().clamp(0, 255),
+          ((useFallback ? fallbackB : sumB) / totalW).round().clamp(0, 255),
+        );
+        final hsl = HSLColor.fromColor(avgColor);
+        if (hsl.saturation < 0.10) {
+          return HSLColor.fromAHSL(1, hsl.hue, 0.08, 0.56).toColor();
+        }
+        return HSLColor.fromAHSL(
+          1,
+          hsl.hue,
+          (hsl.saturation * 1.18).clamp(0.32, 0.76),
+          hsl.lightness.clamp(0.46, 0.62),
+        ).toColor();
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  }
+}
+
+/// Subtle cover-tinted ambient halo placed behind a cover's bottom edge.
+/// Renders purely via cached BoxShadow with zero ShaderMask/Image duplication.
+class CoverBottomGlow extends StatefulWidget {
+  const CoverBottomGlow({super.key, required this.novel, required this.width});
+
+  final Novel novel;
+  final double width;
+
+  @override
+  State<CoverBottomGlow> createState() => _CoverBottomGlowState();
+}
+
+class _CoverBottomGlowState extends State<CoverBottomGlow> {
+  Color? _color;
+  bool _fadeIn = false;
+  int _generation = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncColor();
+  }
+
+  @override
+  void didUpdateWidget(CoverBottomGlow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.novel.id != widget.novel.id ||
+        oldWidget.novel.coverUrl != widget.novel.coverUrl) {
+      _syncColor();
+    }
+  }
+
+  void _syncColor() {
+    _generation++;
+    final cached = CoverGlowColor.peek(widget.novel);
+    if (cached != null) {
+      _color = cached;
+      _fadeIn = false;
+      return;
+    }
+    _color = null;
+    _fadeIn = true;
+    final token = _generation;
+    CoverGlowColor.resolve(widget.novel).then((resolved) {
+      if (!mounted || token != _generation || resolved == null) return;
+      setState(() => _color = resolved);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = _color;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final glow = color == null
+        ? const SizedBox.shrink()
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: [
+                BoxShadow(
+                  color: color.withValues(alpha: dark ? 0.36 : 0.22),
+                  blurRadius: 16,
+                  spreadRadius: -2,
+                  offset: const Offset(0, 4),
+                ),
+                BoxShadow(
+                  color: color.withValues(alpha: dark ? 0.16 : 0.09),
+                  blurRadius: 26,
+                  spreadRadius: 0,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+          );
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: _fadeIn
+            ? AnimatedOpacity(
+                opacity: color == null ? 0 : 1,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOut,
+                child: glow,
+              )
+            : glow,
+      ),
+    );
+  }
+}
+
 class NovelCover extends StatelessWidget {
   const NovelCover(
     this.novel, {
@@ -1632,6 +1940,8 @@ class NovelCover extends StatelessWidget {
     this.heroTag,
     this.isDetailCover = false,
     this.fadeIn = false,
+    this.showShadow = true,
+    this.hardcover = true,
   });
   final Novel novel;
   final double width;
@@ -1639,10 +1949,20 @@ class NovelCover extends StatelessWidget {
   final Object? heroTag;
   final bool isDetailCover;
   final bool fadeIn;
+  final bool showShadow;
+  final bool hardcover;
+
+  static const _hardcoverRadius = BorderRadius.only(
+    topLeft: Radius.circular(2),
+    bottomLeft: Radius.circular(2),
+    topRight: Radius.circular(4.5),
+    bottomRight: Radius.circular(4.5),
+  );
 
   @override
   Widget build(BuildContext context) {
-    final cover = _visual();
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final cover = _visual(dark: dark);
     Widget warning(Widget child) =>
         LocalBookImportWarningCover(book: novel, width: width, child: child);
     if (heroTag == null || MediaQuery.disableAnimationsOf(context)) {
@@ -1674,6 +1994,7 @@ class NovelCover extends StatelessWidget {
             width,
             math.max(endpointWidth(from), endpointWidth(to)),
           );
+          final shuttleDark = Theme.of(context).brightness == Brightness.dark;
           return PaperCoverFlight(
             key: ValueKey('cover-flight-${novel.id}'),
             animation:
@@ -1696,13 +2017,13 @@ class NovelCover extends StatelessWidget {
               pushing ? to : from,
             ),
             backingColor: novel.coverUrl == null
-                ? accent
+                ? const Color(0xFF202020)
                 : Theme.of(context).colorScheme.surface,
             child: Material(
               type: MaterialType.transparency,
               child: FittedBox(
                 fit: BoxFit.fill,
-                child: _visual(recordArrival: false),
+                child: _visual(dark: shuttleDark, recordArrival: false),
               ),
             ),
           );
@@ -1712,41 +2033,114 @@ class NovelCover extends StatelessWidget {
     );
   }
 
-  Widget _visual({bool recordArrival = true}) {
-    final fallback = Padding(
-      padding: EdgeInsets.all(width * .11),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          AppText(
-            novel.title,
-            // This is printed cover artwork; the adjacent book title still
-            // follows the reader's accessibility text scale.
-            textScaler: TextScaler.noScaling,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.w700,
-              fontSize: width * .16,
-              height: 1.25,
-              decoration: TextDecoration.none,
-            ),
+  Widget _spineCrease({required bool dark, required bool whiteClay}) {
+    final List<Color> colors;
+    final List<double> stops;
+    if (whiteClay) {
+      colors = dark
+          ? const [
+              Color(0x1F000000),
+              Color(0x14FFFFFF),
+              Color(0x05000000),
+              Color(0x24000000),
+              Color(0x0D000000),
+              Color(0x17FFFFFF),
+              Color(0x00FFFFFF),
+              Color(0x00FFFFFF),
+              Color(0x12000000),
+            ]
+          : const [
+              Color(0x0C647082),
+              Color(0x8CFFFFFF),
+              Color(0x04647082),
+              Color(0x11647082),
+              Color(0x05647082),
+              Color(0x99FFFFFF),
+              Color(0x00FFFFFF),
+              Color(0x00FFFFFF),
+              Color(0x08647082),
+            ];
+      stops = const [0.0, 0.018, 0.034, 0.049, 0.059, 0.074, 0.125, 0.975, 1.0];
+    } else {
+      colors = const [
+        Color(0x14000000),
+        Color(0x24FFFFFF),
+        Color(0x08FFFFFF),
+        Color(0x1A000000),
+        Color(0x0A000000),
+        Color(0x29FFFFFF),
+        Color(0x08FFFFFF),
+        Color(0x00FFFFFF),
+        Color(0x00FFFFFF),
+        Color(0x0A000000),
+      ];
+      stops = const [
+        0.0,
+        0.016,
+        0.034,
+        0.048,
+        0.058,
+        0.074,
+        0.098,
+        0.135,
+        0.975,
+        1.0,
+      ];
+    }
+    return IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: _hardcoverRadius,
+          gradient: LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: colors,
+            stops: stops,
           ),
-          const SizedBox(height: 8),
-          AppText(
-            novel.author,
-            textScaler: TextScaler.noScaling,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: .75),
-              fontSize: width * .085,
-              decoration: TextDecoration.none,
+        ),
+      ),
+    );
+  }
+
+  Widget _visual({required bool dark, bool recordArrival = true}) {
+    const noCoverBg = Color(0xFF202020);
+    final fallback = ColoredBox(
+      color: noCoverBg,
+      child: Padding(
+        padding: EdgeInsets.all(width * .11),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            AppText(
+              novel.title,
+              // This is printed cover artwork; the adjacent book title still
+              // follows the reader's accessibility text scale.
+              textScaler: TextScaler.noScaling,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: width * .16,
+                height: 1.25,
+                decoration: TextDecoration.none,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(height: 8),
+            AppText(
+              novel.author,
+              textScaler: TextScaler.noScaling,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: .75),
+                fontSize: width * .085,
+                decoration: TextDecoration.none,
+              ),
+            ),
+          ],
+        ),
       ),
     );
     final url = novel.coverUrl;
@@ -1792,11 +2186,51 @@ class NovelCover extends StatelessWidget {
               );
             },
           );
+    final radius = hardcover ? _hardcoverRadius : BorderRadius.zero;
     return Container(
       width: width,
       height: height,
-      color: accent,
-      child: face,
+      decoration: BoxDecoration(
+        color: url == null ? noCoverBg : (dark ? const Color(0xFF1A1B1E) : Colors.white),
+        borderRadius: radius,
+        boxShadow: showShadow
+            ? (dark
+                  ? const [
+                      BoxShadow(
+                        color: Color(0x66000000),
+                        blurRadius: 16,
+                        offset: Offset(0, 7),
+                      ),
+                      BoxShadow(
+                        color: Color(0x40000000),
+                        blurRadius: 4,
+                        offset: Offset(0, 2),
+                      ),
+                    ]
+                  : const [
+                      BoxShadow(
+                        color: Color(0x1E18263E),
+                        blurRadius: 14,
+                        offset: Offset(0, 6),
+                      ),
+                      BoxShadow(
+                        color: Color(0x1018263E),
+                        blurRadius: 4,
+                        offset: Offset(0, 2),
+                      ),
+                    ])
+            : const [],
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            face,
+            if (hardcover) _spineCrease(dark: dark, whiteClay: false),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -2246,18 +2680,57 @@ class _GlassOverlaySurfaceState extends State<GlassOverlaySurface> {
   @override
   Widget build(BuildContext context) {
     final content = KeyedSubtree(key: _contentKey, child: widget.child);
-    return LiquidGlass(
-      transparent: widget.transparent,
-      radius: 28,
-      thickness: 20,
-      elevated: false,
-      preserveOptics: widget.preserveOptics,
-      morph: widget.morph,
-      // Panels contain several labels: soften the underlying text/controls so
-      // they do not read as a second, stationary set of foreground glyphs.
-      // The shared tint/opacity stays untouched; navigation keeps its clear core.
-      blur: math.min(12, GlassAppearance.of(context).blur),
-      child: content,
+    if (widget.transparent) {
+      return lgw.InheritedGlassSurfaceStyle(
+        surfaceStyle: lgw.GlassSurfaceStyle.solid,
+        child: content,
+      );
+    }
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final useGlass = PerformanceScope.of(context).glass && !highContrast;
+    if (!useGlass) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: Theme.of(context).dividerColor, width: 0.8),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(26),
+          child: lgw.InheritedGlassSurfaceStyle(
+            surfaceStyle: lgw.GlassSurfaceStyle.solid,
+            child: content,
+          ),
+        ),
+      );
+    }
+    // Matches liquid_glass_widgets' native iOS 27 overlay platter optics with
+    // balanced opacity so menu text reads clearly while staying glassy.
+    final menuSettings = lgw.LiquidGlassSettings.ios27(context).copyWith(
+      frost: 12.0,
+      frostOpacity: dark ? 0.88 : 0.84,
+      bodyShade: dark ? 0.16 : 0.0,
+      glassColor: dark
+          ? const Color(0x66141416)
+          : const Color(0x8CF8FBFF),
+      rimLight: dark ? 0.95 : 1.0,
+      sizeAdaptive: true,
+    );
+    return lgw.GlassContainer(
+      useOwnLayer: true,
+      allowElevation: false,
+      clipBehavior: Clip.antiAlias,
+      shape: const lgw.LiquidRoundedSuperellipse(borderRadius: 26),
+      quality: lgw.GlassQuality.premium,
+      settings: menuSettings,
+      child: Material(
+        color: Colors.transparent,
+        child: lgw.InheritedGlassSurfaceStyle(
+          surfaceStyle: lgw.GlassSurfaceStyle.solid,
+          child: content,
+        ),
+      ),
     );
   }
 }
@@ -2335,68 +2808,82 @@ class GlassMenuItem extends StatelessWidget {
   final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    selected: selected,
-    child: JellyTapSurface(
-      onTap: onPressed,
-      haptic: HapticCue.selection,
-      child: GlassForeground(
-        child: ArchivePart(
-          start: .06 + order.clamp(0, 8) * .025,
-          end: .62 + order.clamp(0, 8) * .025,
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 52),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: selected
-                  ? Theme.of(
-                      context,
-                    ).colorScheme.onSurface.withValues(alpha: .9)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(ArchiveDesign.panelRadius),
-            ),
-            child: Row(
-              children: [
-                if (icon != null)
-                  ArchiveIcon(icon, size: 20)
-                else
-                  ExcludeSemantics(
-                    child: SizedBox(
-                      width: 3,
-                      height: 3,
-                      child: ColoredBox(
-                        color: selected
-                            ? Theme.of(context).colorScheme.surface
-                            : Theme.of(context).colorScheme.onSurfaceVariant,
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final iconColor = dark ? Colors.white : Colors.black;
+    final selectedTint = dark
+        ? const Color(0x20FFFFFF)
+        : const Color(0x12000000);
+    final selectedInk = iconColor;
+    return Semantics(
+      selected: selected,
+      child: JellyTapSurface(
+        onTap: onPressed,
+        haptic: HapticCue.selection,
+        child: GlassForeground(
+          child: ArchivePart(
+            start: .06 + order.clamp(0, 8) * .025,
+            end: .62 + order.clamp(0, 8) * .025,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: selected ? selectedTint : Colors.transparent,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  if (icon != null)
+                    ArchiveIcon(
+                      icon,
+                      size: 19,
+                      color: iconColor,
+                    )
+                  else
+                    ExcludeSemantics(
+                      child: SizedBox(
+                        width: 4,
+                        height: 4,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: selected
+                                ? selectedInk
+                                : Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant
+                                      .withValues(alpha: .55),
+                          ),
+                        ),
+                      ),
+                    ),
+                  SizedBox(width: icon == null ? 10 : 12),
+                  Expanded(
+                    child: AppText(
+                      label,
+                      style: TextStyle(
+                        color: selected ? selectedInk : null,
+                        fontSize: 14,
+                        fontWeight: selected
+                            ? FontWeight.w500
+                            : FontWeight.w400,
                       ),
                     ),
                   ),
-                SizedBox(width: icon == null ? 10 : 14),
-                Expanded(
-                  child: AppText(
-                    label,
-                    style: TextStyle(
-                      color: selected
-                          ? Theme.of(context).colorScheme.surface
-                          : null,
-                      fontSize: 14,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  if (selected)
+                    ArchiveIcon(
+                      CupertinoIcons.check_mark,
+                      size: 16,
+                      color: iconColor,
                     ),
-                  ),
-                ),
-                if (selected)
-                  ArchiveIcon(
-                    CupertinoIcons.check_mark,
-                    size: 17,
-                    color: Theme.of(context).colorScheme.surface,
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _GlassOverlayRoute<T> extends PopupRoute<T>

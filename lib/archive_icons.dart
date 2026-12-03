@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import 'archive_motion.dart';
-import 'performance_preferences.dart';
 import 'app_haptics.dart';
 
 part 'archive_icon_art.dart';
@@ -358,7 +357,7 @@ class ArchiveIcon extends Icon {
     super.fontWeight,
     this.symbol,
     this.active = false,
-    this.animate = true,
+    this.animate = false,
     this.ambient = false,
     this.trigger,
   });
@@ -372,7 +371,7 @@ class ArchiveIcon extends Icon {
     super.textDirection,
     super.applyTextScaling,
     this.active = false,
-    this.animate = true,
+    this.animate = false,
     this.ambient = false,
     this.trigger,
   }) : super(null);
@@ -420,11 +419,7 @@ class ArchiveIcon extends Icon {
               visible:
                   TickerMode.valuesOf(context).enabled &&
                   ModalRoute.isCurrentOf(context) != false,
-              still:
-                  !animate ||
-                  PerformanceScope.reduceMotionOf(context) ||
-                  !PerformanceScope.of(context).animatedIcons ||
-                  !TickerMode.valuesOf(context).enabled,
+              still: true,
               contrast: MediaQuery.highContrastOf(context),
               mirrored: rtl && directional,
               blendMode: blendMode ?? BlendMode.srcOver,

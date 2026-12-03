@@ -5,8 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 import 'app_ui.dart';
-import 'app_palette.dart';
 import 'archive_scroll_simulation.dart';
 import 'archive_shelf_geometry.dart';
 import 'archive_shelf_loading.dart';
@@ -324,72 +324,145 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                     valueListenable: _active,
                     builder: (context, index, _) {
                       final book = widget.books[index % widget.books.length];
-                      final scale =
-                          MediaQuery.textScalerOf(context).scale(17) / 17;
-                      return SizedBox(
-                        height: 16 + 17 * 1.35 * 2 * scale + 12 * 1.4 * scale,
-                        child: LoadingHandoff(
-                          animation: _entrance,
-                          crossfade: true,
-                          start: .2,
-                          end: .75,
-                          placeholder: const LoadingSkeleton(
-                            layout: SkeletonLayout.actions,
-                          ),
-                          child: JellyTapSurface(
-                            key: const ValueKey('archive-shelf-open'),
-                            // Opening from the cover, caption, or semantics
-                            // uses the same committed-action feedback in _open.
-                            haptic: null,
-                            onTap: () => _open(_pose.focus.round()),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                      return LiquidGlass(
+                        radius: 22,
+                        padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+                        child: lgw.InheritedGlassSurfaceStyle(
+                          surfaceStyle: lgw.GlassSurfaceStyle.solid,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (widget.books.length > 1)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Row(
+                                    children: [
+                                      ArchiveCode(
+                                        book.isComplete ? '已完结' : '连载中',
+                                      ),
+                                      const Spacer(),
+                                      ArchiveIconButton(
+                                        tooltip: '上一份档案',
+                                        haptic: null,
+                                        onPressed: widget.repeatFill || index > 0
+                                            ? () => _step(-1)
+                                            : null,
+                                        icon: const ArchiveIcon(
+                                          CupertinoIcons.chevron_left,
+                                          size: 13,
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      Semantics(
+                                        label:
+                                            '第 ${index % widget.books.length + 1} 本，共 ${widget.books.length} 本${widget.repeatFill ? '，循环浏览' : ''}',
+                                        child: ArchiveCode(
+                                          '${(index % widget.books.length + 1).toString().padLeft(2, '0')} / ${widget.books.length.toString().padLeft(2, '0')}',
+                                        ),
+                                      ),
+                                      ArchiveIconButton(
+                                        tooltip: '下一份档案',
+                                        haptic: null,
+                                        onPressed:
+                                            widget.repeatFill ||
+                                                index < widget.books.length - 1
+                                            ? () => _step(1)
+                                            : null,
+                                        icon: const ArchiveIcon(
+                                          CupertinoIcons.chevron_right,
+                                          size: 13,
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              LoadingHandoff(
+                                animation: _entrance,
+                                crossfade: true,
+                                start: .2,
+                                end: .75,
+                                placeholder: const LoadingSkeleton(
+                                  layout: SkeletonLayout.actions,
+                                ),
+                                child: JellyTapSurface(
+                                  key: const ValueKey('archive-shelf-open'),
+                                  // Opening from the cover, caption, or semantics
+                                  // uses the same committed-action feedback in _open.
+                                  haptic: null,
+                                  onTap: () => _open(_pose.focus.round()),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 2,
+                                    ),
+                                    child: Row(
                                       children: [
-                                        AppText(
-                                          book.title,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 17,
-                                            height: 1.35,
-                                            fontWeight: FontWeight.w700,
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              AppText(
+                                                book.title,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 17,
+                                                  height: 1.32,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                              if (widget.books.length <= 1)
+                                                AppText(
+                                                  book.isComplete
+                                                      ? '已完结'
+                                                      : '连载中',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    height: 1.4,
+                                                    color: Theme.of(context)
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                  ),
+                                                ),
+                                            ],
                                           ),
                                         ),
-                                        AppText(
-                                          '${book.author} · ${book.isComplete ? '已完结' : '连载中'}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            height: 1.4,
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.onSurfaceVariant,
+                                        const SizedBox(width: 10),
+                                        Container(
+                                          width: 34,
+                                          height: 34,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: dark
+                                                ? const Color(0x2EFFFFFF)
+                                                : const Color(0xDCFFFFFF),
+                                          ),
+                                          alignment: Alignment.center,
+                                          child: ArchiveIcon(
+                                            CupertinoIcons.arrow_up_right,
+                                            size: 16,
+                                            color: dark
+                                                ? Colors.white
+                                                : Colors.black,
                                           ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                  const SizedBox(width: 8),
-                                  const ArchiveIcon(
-                                    CupertinoIcons.arrow_up_right,
-                                    size: 20,
-                                  ),
-                                ],
+                                ),
                               ),
-                            ),
+                            ],
                           ),
                         ),
                       );
                     },
                   ),
-                if (widget.showChrome)
+                if (widget.showChrome && wide)
                   ValueListenableBuilder<int>(
                     valueListenable: _active,
                     builder: (context, index, _) => Row(
@@ -641,12 +714,10 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       start: _pose.inkStart(index),
       end: _pose.inkStart(index) + .35,
       base: spine
-          ? (dark ? ArchiveDesign.darkRaised : const Color(0xFFF2F0E9))
+          ? (dark ? const Color(0xFF24262A) : const Color(0xFFECEEF1))
           : dark
-          ? Theme.of(context).extension<AppTonalColors>()?.glassSurface ??
-                ArchiveDesign.darkSurface
-          : Theme.of(context).extension<AppTonalColors>()?.milk ??
-                ArchiveDesign.milk,
+          ? const Color(0xFF1B1D20)
+          : const Color(0xFFF3F4F6),
       ink: Theme.of(context).colorScheme.onSurface,
       spine: spine,
       child: child,
@@ -674,8 +745,8 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                 // Solid physical faces occlude other files; milk comes from shading,
                 // not alpha that lets readable rear text bleed through the surface.
                 backgroundColor: dark
-                    ? ArchiveDesign.darkRaised
-                    : const Color(0xFFF2F0E9),
+                    ? const Color(0xFF24262A)
+                    : const Color(0xFFECEEF1),
                 onTap: tap,
                 child: MediaQuery.withNoTextScaling(
                   child: Column(
@@ -711,12 +782,8 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                 radius: 0,
                 padding: const EdgeInsets.fromLTRB(10, 9, 10, 8),
                 backgroundColor: dark
-                    ? Theme.of(
-                            context,
-                          ).extension<AppTonalColors>()?.glassSurface ??
-                          ArchiveDesign.darkSurface
-                    : Theme.of(context).extension<AppTonalColors>()?.milk ??
-                          ArchiveDesign.milk,
+                    ? const Color(0xFF1B1D20)
+                    : const Color(0xFFF3F4F6),
                 onTap: tap,
                 child: Column(
                   children: [
@@ -1069,6 +1136,8 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
                     height: widget.height,
                     heroTag: widget.heroTag,
                     fadeIn: true,
+                    showShadow: false,
+                    hardcover: false,
                   ),
                 ),
               ),
@@ -1477,12 +1546,15 @@ class ArchiveShelfSceneRender extends RenderBox
           depth + tail,
           tail,
         ], true);
-      final ink = _dark ? ArchiveDesign.milk : const Color(0xFF8A806B);
+      final ink = _dark ? const Color(0xFF040914) : const Color(0xFF3C4A62);
       _floorPaint = Paint()
         ..shader = LinearGradient(
           begin: Alignment.topRight,
           end: Alignment.bottomLeft,
-          colors: [ink.withValues(alpha: .10), ink.withValues(alpha: 0)],
+          colors: [
+            ink.withValues(alpha: _dark ? .16 : .065),
+            ink.withValues(alpha: 0),
+          ],
         ).createShader(_floorPath!.getBounds());
       debugFloorShaderBuildCount++;
     }
@@ -1802,14 +1874,14 @@ class ArchiveBoxDepthRender extends RenderBox
       _capFill = Paint()
         ..shader = LinearGradient(
           colors: _dark
-              ? [ArchiveDesign.darkRaisedHigh, ArchiveDesign.darkRaised]
-              : [const Color(0xFFE3DFD3), ArchiveDesign.milk],
+              ? const [Color(0xFF2F3238), Color(0xFF1F2126)]
+              : const [Color(0xFFE2E5E9), Color(0xFFF3F4F6)],
         ).createShader(_capPath!.getBounds());
       _capStroke = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = .4
-        ..color = (_dark ? ArchiveDesign.darkMilk : const Color(0xFF9A927F))
-            .withValues(alpha: .24);
+        ..strokeWidth = .55
+        ..color = (_dark ? Colors.white : const Color(0xFF8C929B))
+            .withValues(alpha: _dark ? .22 : .26);
       debugTopShaderBuildCount++;
     }
     final canvas = context.canvas;

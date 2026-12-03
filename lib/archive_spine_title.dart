@@ -31,7 +31,7 @@ class ArchiveSpineTitle extends StatelessWidget {
     const style = TextStyle(
       fontSize: 9,
       height: 1.08,
-      fontWeight: FontWeight.w600,
+      fontWeight: FontWeight.w400,
     );
     return FittedBox(
       fit: BoxFit.scaleDown,

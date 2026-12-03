@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'app_ui.dart';
 import 'app_window_insets.dart';
@@ -43,6 +44,7 @@ import 'book_search.dart';
 import 'blocked_tags_controls.dart';
 import 'catalog.dart';
 import 'glass_dock.dart';
+import 'performance_preferences.dart';
 import 'home_navigation.dart';
 import 'library_state.dart';
 import 'reading_activity.dart';
@@ -170,6 +172,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     search: true,
   )..searchField = BookSearchField.title;
   final _localLibrary = LocalLibraryController();
+  final _contentAwareKey = GlobalKey<lgw.GlassContentAwareScopeState>();
   List<Widget> _pageWidgets = const [];
   List<WidgetBuilder> _headers = const [];
   int _tab = 0;
@@ -204,6 +207,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         ..addStatusListener((status) {
           if (status == AnimationStatus.completed && mounted) {
             setState(() => _outgoingTab = null);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _contentAwareKey.currentState?.requestSample();
+            });
           }
         });
 
@@ -390,6 +396,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       _tab = index;
       _visitedTabs.add(index);
     });
+    if (reduceMotion) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _contentAwareKey.currentState?.requestSample();
+      });
+    }
   }
 
   Widget _tabPlane(int index) {
@@ -454,28 +465,37 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop && _searchMounted) _closeSearch();
       },
-      child: Scaffold(
-        body: Atmosphere(
-          // Each tab/search paints its own archive diagram; the shell only
-          // supplies the fallback canvas during a transition.
-          archiveBackdrop: false,
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          for (var i = 0; i < _pageWidgets.length; i++)
-                            if (i != _tab && i != _outgoingTab) _tabPlane(i),
-                          if (_outgoingTab case final outgoing?)
-                            _tabPlane(outgoing),
-                          _tabPlane(_tab),
-                        ],
+      child: lgw.GlassContentAwareScope(
+        key: _contentAwareKey,
+        sampleInterval: const Duration(milliseconds: 140),
+        flipDuration: const Duration(milliseconds: 180),
+        lightToDarkThreshold: 0.52,
+        darkToLightThreshold: 0.55,
+        child: Scaffold(
+          body: Atmosphere(
+            // Each tab/search paints its own archive diagram; the shell only
+            // supplies the fallback canvas during a transition.
+            archiveBackdrop: false,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: lgw.GlassContentAwareContent(
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              for (var i = 0; i < _pageWidgets.length; i++)
+                                if (i != _tab && i != _outgoingTab)
+                                  _tabPlane(i),
+                              if (_outgoingTab case final outgoing?)
+                                _tabPlane(outgoing),
+                              _tabPlane(_tab),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
                     if (_searchMounted)
                       Positioned.fill(
                         child: IgnorePointer(
@@ -630,13 +650,93 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                       DockLayout.bottomPaddingOf(context),
                     ),
                     child: LibraryReflowPart(
-                      child: GlassDock(
-                        key: const ValueKey('liquid-dock'),
-                        selectedIndex: _tab,
-                        reduceMotion: widget.state.reduceMotion,
-                        onSelected: _selectTab,
-                        onReselected: _scrollTabToTop,
-                        items: _dockItems,
+                      child: Builder(
+                        builder: (context) {
+                          final dark =
+                              Theme.of(context).brightness == Brightness.dark;
+                          final highContrast = MediaQuery.highContrastOf(
+                            context,
+                          );
+                          final useGlass =
+                              PerformanceScope.of(context).glass &&
+                              !highContrast;
+                          Widget buildTabBar(double darkAmount) {
+                            final iconColor = dark
+                                ? Colors.white
+                                : Color.lerp(
+                                    Colors.black,
+                                    Colors.white,
+                                    darkAmount,
+                                  )!;
+                            final glassColor = dark
+                                ? const Color(0x14FFFFFF)
+                                : Color.lerp(
+                                    const Color(0x18FFFFFF),
+                                    const Color(0x14FFFFFF),
+                                    darkAmount,
+                                  )!;
+                            final rimLight = dark
+                                ? 0.80
+                                : 0.94 - 0.14 * darkAmount;
+                            return lgw.GlassTabBar.bottom(
+                              key: const ValueKey('liquid-dock'),
+                              selectedIndex: _tab,
+                              onTabSelected: (index) {
+                                if (index == _tab) {
+                                  _scrollTabToTop(index);
+                                } else {
+                                  _selectTab(index);
+                                }
+                              },
+                              barHeight: 48,
+                              tabWidth: 88,
+                              horizontalPadding: 0,
+                              verticalPadding: 0,
+                              iconSize: 18,
+                              labelFontSize: 10.5,
+                              iconLabelSpacing: 2,
+                              selectedIconColor: iconColor,
+                              selectedLabelColor: iconColor,
+                              unselectedIconColor: iconColor,
+                              unselectedLabelColor: iconColor,
+                              indicatorLens: lgw.IndicatorLensOptics.native,
+                              indicatorJelly: lgw.IndicatorJellyPhysics.native,
+                              quality: useGlass
+                                  ? lgw.GlassQuality.premium
+                                  : lgw.GlassQuality.minimal,
+                              interactionBehavior:
+                                  widget.state.reduceMotion ||
+                                      MediaQuery.disableAnimationsOf(context)
+                                  ? lgw.GlassInteractionBehavior.none
+                                  : lgw.GlassInteractionBehavior.full,
+                              settings: lgw.LiquidGlassSettings.clear(context)
+                                  .copyWith(
+                                    blur: 2.0,
+                                    glassColor: glassColor,
+                                    rimLight: rimLight,
+                                    saturation: 1.22,
+                                  ),
+                              tabs: [
+                                for (final item in _dockItems)
+                                  lgw.GlassTab(
+                                    icon: Icon(item.icon),
+                                    label: appText(context, item.label),
+                                    semanticLabel: item.semanticLabel,
+                                  ),
+                              ],
+                            );
+                          }
+
+                          if (!useGlass || dark) {
+                            return buildTabBar(dark ? 1.0 : 0.0);
+                          }
+                          return lgw.GlassContentAwareBrightness(
+                            gridColumns: 8,
+                            gridRows: 2,
+                            builder: (context, _, darkAmount) =>
+                                buildTabBar(darkAmount),
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -654,6 +754,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
               ),
             ],
           ),
+        ),
         ),
       ),
     ),

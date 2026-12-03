@@ -4,7 +4,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 import 'app_haptics.dart';
+import 'app_language.dart';
 
 /// App adapters add controlled values, disabled states and accessibility to the
 /// package's own glass controls; the package still owns touch and lens motion.
@@ -79,24 +81,22 @@ class _AppGlassSwitchState extends State<AppGlassSwitch> {
                 onPointerCancel: _released,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(minHeight: 48),
-                  child: easy.LiquidGlassSwitch(
-                    value: _value,
-                    enableHaptics: false,
-                    horizontalDragOnly: true,
-                    onChanged: _change,
-                    activeColor: enabled
-                        ? widget.activeColor
-                        : widget.activeColor.withValues(alpha: .4),
-                    inactiveColor: enabled
-                        ? widget.inactiveColor
-                        : widget.inactiveColor.withValues(alpha: .5),
-                    thumbColor: enabled
-                        ? widget.thumbColor
-                        : widget.thumbColor.withValues(alpha: .55),
-                    style: widget.style,
-                    layout: const easy.LiquidGlassSwitchLayout().scaled(.9),
-                    reserveSwellRoom: true,
-                    reduceMotion: widget.reduceMotion,
+                  child: Center(
+                    widthFactor: 1,
+                    child: lgw.GlassSwitch(
+                      value: _value,
+                      useOwnLayer: true,
+                      enableHaptics: false,
+                      onChanged: enabled ? _change : null,
+                      activeColor: widget.activeColor,
+                      inactiveColor: widget.inactiveColor,
+                      thumbColor: widget.thumbColor,
+                      width: 56,
+                      height: 28,
+                      quality: widget.style.liteGlass
+                          ? lgw.GlassQuality.minimal
+                          : null,
+                    ),
                   ),
                 ),
               ),
@@ -235,40 +235,34 @@ class _AppGlassSliderState extends State<AppGlassSlider> {
           child: IgnorePointer(
             ignoring: !enabled,
             child: ExcludeSemantics(
-              child: LayoutBuilder(
-                builder: (context, constraints) => easy.LiquidGlassSlider(
-                  value: _draft,
-                  enableHaptics: false,
-                  horizontalDragOnly: true,
-                  minimumValue: widget.min,
-                  maximumValue: widget.max,
-                  onChanged: _change,
-                  onChangeStart: _start,
-                  onChangeEnd: _end,
-                  width: constraints.maxWidth,
-                  height: widget.compact ? 48 : 52,
-                  minimumTouchHeight: 48,
-                  layout: widget.compact
-                      ? const easy.LiquidGlassSliderLayout(
-                          thumbWidth: 24,
-                          thumbHeight: 24,
-                          liftedThumbWidth: 36,
-                          liftedThumbHeight: 36,
-                          horizontalInset: 8,
-                        )
-                      : const easy.LiquidGlassSliderLayout(),
-                  motion: widget.compact
-                      ? const easy.LiquidGlassLensMotionSpec(maxDeformation: 0)
-                      : const easy.LiquidGlassLensMotionSpec(),
-                  activeColor: enabled
-                      ? widget.activeColor
-                      : widget.activeColor.withValues(alpha: .4),
-                  inactiveColor: widget.inactiveColor,
-                  thumbColor: enabled
-                      ? widget.thumbColor
-                      : widget.thumbColor.withValues(alpha: .55),
-                  style: widget.style,
-                  reduceMotion: widget.reduceMotion,
+              child: SizedBox(
+                height: widget.compact ? 44 : 48,
+                child: Center(
+                  child: lgw.GlassSlider(
+                    value: _draft,
+                    min: widget.min,
+                    max: widget.max,
+                    divisions: widget.divisions,
+                    useOwnLayer: true,
+                    onChanged: enabled ? _change : null,
+                    onChangeStart: enabled ? _start : null,
+                    onChangeEnd: enabled ? _end : null,
+                    activeColor: enabled
+                        ? widget.activeColor
+                        : widget.activeColor.withValues(alpha: .4),
+                    inactiveColor: widget.inactiveColor,
+                    thumbColor: enabled
+                        ? widget.thumbColor
+                        : widget.thumbColor.withValues(alpha: .55),
+                    trackHeight: widget.compact ? 5.0 : 6.0,
+                    thumbRadius: widget.compact ? 12.0 : 14.0,
+                    quality: widget.style.liteGlass
+                        ? lgw.GlassQuality.minimal
+                        : null,
+                    interactionBehavior: widget.reduceMotion
+                        ? lgw.GlassInteractionBehavior.none
+                        : lgw.GlassInteractionBehavior.full,
+                  ),
                 ),
               ),
             ),
@@ -300,72 +294,94 @@ class AppGlassSegments<T extends Object> extends StatelessWidget {
   final easy.LiquidGlassSegmentedPillStyle pillStyle;
   final Color foregroundColor;
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final keys = children.keys.toList();
-      final labels = [
-        for (final child in children.values)
-          child is Text ? child.data ?? '' : '',
-      ];
-      final textOnly = children.values.every((child) => child is Text);
-      final textStyle = DefaultTextStyle.of(
-        context,
-      ).style.copyWith(fontSize: 14, height: 1.4, color: foregroundColor);
-      // Reserve the package pill's complete bulge, including two-item selectors.
-      final growth = pillStyle.growHeight;
-      final gutter = math
-          .max(
-            4.0,
-            (growth * (constraints.maxWidth - 8) / (2 * keys.length * 40) - 4) /
-                (1 + growth / (keys.length * 40)),
-          )
-          .ceilToDouble();
-      final width = math.max(1.0, constraints.maxWidth - gutter * 2);
-      final cellWidth = math.max(1.0, (width - 8) / keys.length);
-      var height = 48.0;
-      for (final label in labels) {
-        final painter = TextPainter(
-          text: TextSpan(text: label, style: textStyle),
-          textScaler: MediaQuery.textScalerOf(context),
-          textDirection: Directionality.of(context),
-        )..layout(maxWidth: cellWidth);
-        height = math.max(height, painter.height + 12);
-        painter.dispose();
+  Widget build(BuildContext context) {
+    final keys = children.keys.toList();
+    if (keys.length < 2) {
+      return children.values.firstOrNull ?? const SizedBox.shrink();
+    }
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final selectedIndex = math.max(
+      0,
+      keys.indexWhere((key) => key == groupValue),
+    );
+    final segments = <lgw.GlassSegment>[
+      for (final key in keys)
+        () {
+          final child = children[key]!;
+          final enabled = !disabledChildren.contains(key);
+          if (child is Text) {
+            return lgw.GlassSegment(label: child.data ?? '', enabled: enabled);
+          }
+          if (child is AppText) {
+            return lgw.GlassSegment(
+              label: appText(context, child.data),
+              enabled: enabled,
+            );
+          }
+          return lgw.GlassSegment(
+            icon: IconTheme(
+              data: IconThemeData(color: dark ? Colors.white : Colors.black),
+              child: child,
+            ),
+            enabled: enabled,
+          );
+        }(),
+    ];
+    final selectedTextStyle = TextStyle(
+      fontSize: 13.5,
+      height: 1.3,
+      fontWeight: FontWeight.w500,
+      color: dark ? Colors.white : Colors.black,
+    );
+    final unselectedTextStyle = TextStyle(
+      fontSize: 13.5,
+      height: 1.3,
+      fontWeight: FontWeight.w400,
+      color: (dark ? Colors.white : Colors.black).withValues(alpha: .72),
+    );
+    final trackColor = dark
+        ? const Color(0x18FFFFFF)
+        : const Color(0x10000000);
+    final quality = !pillStyle.glass || style.liteGlass
+        ? lgw.GlassQuality.minimal
+        : null;
+    void handleSelect(int index) {
+      final key = keys[index];
+      if (disabledChildren.contains(key)) return;
+      if (haptics && key != groupValue) {
+        AppHaptics.play(context, HapticCue.selection);
       }
-      return Padding(
-        padding: EdgeInsets.symmetric(horizontal: gutter, vertical: 4),
-        child: easy.LiquidGlassSegmented(
-          segments: labels,
-          selectedIndex: math.max(
-            0,
-            keys.indexWhere((key) => key == groupValue),
-          ),
-          disabledIndices: {
-            for (var index = 0; index < keys.length; index++)
-              if (disabledChildren.contains(keys[index])) index,
-          },
-          onChanged: (index) {
-            if (!disabledChildren.contains(keys[index])) {
-              if (haptics && keys[index] != groupValue) {
-                AppHaptics.play(context, HapticCue.selection);
-              }
-              onValueChanged(keys[index]);
-            }
-          },
-          width: width,
-          height: height,
-          style: style,
-          pillStyle: pillStyle,
-          labelStyle: easy.LiquidGlassSegmentedLabelStyle(
-            selectedColor: foregroundColor,
-            unselectedColor: foregroundColor.withValues(alpha: .72),
-            fontSize: 14,
-          ),
-          segmentBuilder: textOnly
-              ? null
-              : (context, index, selected, color) => children[keys[index]]!,
-        ),
-      );
-    },
-  );
+      onValueChanged(key);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: segments.length > 6
+          ? lgw.GlassSegmentedControl.scrollable(
+              segments: segments,
+              selectedIndex: selectedIndex,
+              onSegmentSelected: handleSelect,
+              height: 40,
+              useOwnLayer: true,
+              backgroundColor: trackColor,
+              selectedTextStyle: selectedTextStyle,
+              unselectedTextStyle: unselectedTextStyle,
+              quality: quality,
+              indicatorLens: lgw.IndicatorLensOptics.native,
+            )
+          : lgw.GlassSegmentedControl(
+              segments: segments,
+              selectedIndex: selectedIndex,
+              onSegmentSelected: handleSelect,
+              height: 40,
+              useOwnLayer: true,
+              backgroundColor: trackColor,
+              selectedTextStyle: selectedTextStyle,
+              unselectedTextStyle: unselectedTextStyle,
+              quality: quality,
+              indicatorLens: lgw.IndicatorLensOptics.native,
+              indicatorJelly: lgw.IndicatorJellyPhysics.native,
+            ),
+    );
+  }
 }

@@ -643,7 +643,7 @@
      ========================================================================== */
   .shelf-stage-wrap {
     margin: 2px -22px 10px;
-    height: 248px;
+    height: 340px;
     position: relative;
     overflow: hidden;
     cursor: grab;
@@ -651,7 +651,7 @@
     touch-action: pan-y;
   }
   .shelf-stage-wrap:active { cursor: grabbing; }
-  .shelf-stage-wrap svg { width: 394px; height: 248px; display: block; overflow: visible; }
+  .shelf-stage-wrap svg { width: 394px; height: 340px; display: block; overflow: visible; }
   .book-hit { cursor: pointer; }
 
   /* ==========================================================================
@@ -756,21 +756,6 @@
   .fc-open-btn:hover { transform: scale(1.07); }
   .fc-open-btn:active { transform: scale(0.92); }
 
-  .fc-progress-row {
-    margin-top: 12px; padding-top: 10px; border-top: 0.75px solid rgba(255, 255, 255, 0.30);
-    display: flex; align-items: center; gap: 10px;
-  }
-  .focus-card.style-white .fc-progress-row { border-top-color: var(--hairline); }
-  body.dark .focus-card.style-blue .fc-progress-row { border-top-color: rgba(255, 255, 255, 0.16); }
-  .fc-track { flex: 1; height: 3.5px; border-radius: 99px; background: rgba(255, 255, 255, 0.34); overflow: hidden; }
-  .focus-card.style-white .fc-track { background: var(--solid-well); }
-  body.dark .focus-card.style-blue .fc-track { background: rgba(255, 255, 255, 0.18); }
-  .fc-fill { height: 100%; border-radius: 99px; background: #FFFFFF; transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1); }
-  .focus-card.style-white .fc-fill { background: linear-gradient(90deg, #86B7FC 0%, var(--blue) 100%); }
-  .fc-prog-text { font-size: 10.5px; font-weight: 500; white-space: nowrap; }
-  .focus-card.style-blue .fc-prog-text { color: #FFFFFF; }
-  .focus-card.style-white .fc-prog-text { color: var(--mint); }
-
   /* ==========================================================================
      3-COLUMN BOOK GRID — Authentic iOS Apple Books Hardcover + Mirror Reflection
      ========================================================================== */
@@ -820,16 +805,16 @@
     content: ""; position: absolute; inset: 0; border-radius: inherit;
     background: linear-gradient(
       90deg,
-      rgba(0, 0, 0, 0.18) 0%,
-      rgba(255, 255, 255, 0.26) 1.6%,
-      rgba(255, 255, 255, 0.06) 3.4%,
-      rgba(0, 0, 0, 0.24) 4.8%,
-      rgba(0, 0, 0, 0.10) 5.8%,
-      rgba(255, 255, 255, 0.34) 7.4%,
-      rgba(255, 255, 255, 0.08) 9.8%,
-      rgba(255, 255, 255, 0.0) 14%,
-      rgba(255, 255, 255, 0.0) 97%,
-      rgba(0, 0, 0, 0.09) 100%
+      rgba(0, 0, 0, 0.08) 0%,
+      rgba(255, 255, 255, 0.14) 1.6%,
+      rgba(255, 255, 255, 0.03) 3.4%,
+      rgba(0, 0, 0, 0.10) 4.8%,
+      rgba(0, 0, 0, 0.04) 5.8%,
+      rgba(255, 255, 255, 0.16) 7.4%,
+      rgba(255, 255, 255, 0.03) 9.8%,
+      rgba(255, 255, 255, 0.0) 13.5%,
+      rgba(255, 255, 255, 0.0) 97.5%,
+      rgba(0, 0, 0, 0.04) 100%
     );
     pointer-events: none; z-index: 5;
   }
@@ -837,36 +822,36 @@
     content: ""; position: absolute; inset: 0; border-radius: inherit;
     box-shadow:
       inset 0 0.75px 0 rgba(255, 255, 255, 0.36),
-      inset 0 -0.75px 0 rgba(0, 0, 0, 0.12),
+      inset 0 -0.75px 0 rgba(0, 0, 0, 0.10),
       inset -0.75px 0 0 rgba(255, 255, 255, 0.16);
     pointer-events: none; z-index: 6;
   }
   .g-cover.white-clay::before {
     background: linear-gradient(
       90deg,
-      rgba(100, 112, 130, 0.10) 0%,
-      rgba(255, 255, 255, 0.75) 1.8%,
-      rgba(100, 112, 130, 0.03) 3.4%,
-      rgba(100, 112, 130, 0.14) 4.9%,
-      rgba(100, 112, 130, 0.05) 5.9%,
-      rgba(255, 255, 255, 0.80) 7.4%,
-      rgba(255, 255, 255, 0.0) 13%,
+      rgba(100, 112, 130, 0.045) 0%,
+      rgba(255, 255, 255, 0.55) 1.8%,
+      rgba(100, 112, 130, 0.015) 3.4%,
+      rgba(100, 112, 130, 0.065) 4.9%,
+      rgba(100, 112, 130, 0.02) 5.9%,
+      rgba(255, 255, 255, 0.60) 7.4%,
+      rgba(255, 255, 255, 0.0) 12.5%,
       rgba(255, 255, 255, 0.0) 97.5%,
-      rgba(100, 112, 130, 0.06) 100%
+      rgba(100, 112, 130, 0.03) 100%
     );
   }
   body.dark .g-cover.white-clay::before {
     background: linear-gradient(
       90deg,
-      rgba(0, 0, 0, 0.28) 0%,
-      rgba(255, 255, 255, 0.14) 1.8%,
-      rgba(0, 0, 0, 0.05) 3.4%,
-      rgba(0, 0, 0, 0.32) 4.9%,
-      rgba(0, 0, 0, 0.12) 5.9%,
-      rgba(255, 255, 255, 0.16) 7.4%,
-      rgba(255, 255, 255, 0.0) 13%,
+      rgba(0, 0, 0, 0.12) 0%,
+      rgba(255, 255, 255, 0.08) 1.8%,
+      rgba(0, 0, 0, 0.02) 3.4%,
+      rgba(0, 0, 0, 0.14) 4.9%,
+      rgba(0, 0, 0, 0.05) 5.9%,
+      rgba(255, 255, 255, 0.09) 7.4%,
+      rgba(255, 255, 255, 0.0) 12.5%,
       rgba(255, 255, 255, 0.0) 97.5%,
-      rgba(0, 0, 0, 0.16) 100%
+      rgba(0, 0, 0, 0.07) 100%
     );
   }
 
@@ -922,9 +907,8 @@
   }
   .g-foot { margin-top: 4px; display: flex; align-items: center; justify-content: space-between; gap: 4px; }
   .g-foot-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .g-author { font-size: 10.5px; font-weight: 300; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .g-prog { font-size: 10.5px; font-weight: 400; color: var(--blue-deep); font-variant-numeric: tabular-nums; }
-  .g-prog.done { color: var(--mint); }
+  .g-prog { font-size: 10.5px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .g-prog.done { color: var(--muted); }
   .g-prog.unread { color: var(--muted); font-weight: 300; }
   .g-more {
     border: none; background: transparent; color: var(--muted); font-size: 13px; letter-spacing: 1px;
@@ -1127,7 +1111,7 @@
     background: transparent !important; /* Explicitly NO bottom gradient veil */
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: center;
     gap: 10px;
     z-index: 35;
     pointer-events: none;
@@ -1329,47 +1313,6 @@
   }
   body.dark .lg-tab-item.active { color: #1E94FF; }
   .lg-tab-bar.lifted .lg-tab-item.active { transform: scale(1.12); }
-
-  /* Compact original-size ultra-clear GlassTabBarExtraButton (44px circle) */
-  .lg-extra-btn {
-    pointer-events: auto;
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    border: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--ink);
-    cursor: pointer;
-    background: linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(246,251,255,0.08) 100%);
-    backdrop-filter: blur(4px) saturate(1.95) contrast(1.04) brightness(1.04);
-    -webkit-backdrop-filter: blur(4px) saturate(1.95) contrast(1.04) brightness(1.04);
-    box-shadow:
-      inset 0 1.3px 0 rgba(255, 255, 255, 0.96),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.64),
-      inset 1px 0 0 rgba(255, 255, 255, 0.74),
-      inset -1px 0 0 rgba(255, 255, 255, 0.74),
-      0 10px 26px rgba(20, 48, 104, 0.11),
-      0 0 0 0.7px rgba(255, 255, 255, 0.80);
-    transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
-  }
-  body.dark .lg-extra-btn {
-    color: rgba(255, 255, 255, 0.94);
-    background: linear-gradient(180deg, rgba(255,255,255,0.10) 0%, rgba(18,22,30,0.22) 100%);
-    backdrop-filter: blur(4px) saturate(1.75) contrast(1.06) brightness(1.08);
-    -webkit-backdrop-filter: blur(4px) saturate(1.75) contrast(1.06) brightness(1.08);
-    box-shadow:
-      inset 0 1.15px 0 rgba(255, 255, 255, 0.36),
-      inset 0 -0.9px 0 rgba(255, 255, 255, 0.20),
-      inset 1px 0 0 rgba(255, 255, 255, 0.22),
-      inset -1px 0 0 rgba(255, 255, 255, 0.22),
-      0 12px 30px rgba(0, 0, 0, 0.48),
-      0 0 0 0.7px rgba(255, 255, 255, 0.22);
-  }
-  .lg-extra-btn svg { position: relative; z-index: 2; }
-  .lg-extra-btn:hover { transform: scale(1.05); }
-  .lg-extra-btn:active { transform: scale(0.92); }
 
   .home-bar {
     position: absolute;
@@ -1639,15 +1582,11 @@
           <div class="fc-main">
             <div style="min-width:0;flex:1">
               <div class="fc-title" id="fc-title">星海彼岸 · 四部曲</div>
-              <div class="fc-meta" id="fc-meta">林清澄 · 已完结 · 进度 4/5</div>
+              <div class="fc-meta" id="fc-meta">已完结 · 进度 4/5</div>
             </div>
             <button class="fc-open-btn" onclick="openFocusedDetail()" aria-label="打开详情">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
             </button>
-          </div>
-          <div class="fc-progress-row">
-            <div class="fc-track"><div class="fc-fill" id="fc-fill" style="width:80%"></div></div>
-            <span class="fc-prog-text" id="fc-prog-text">4/5 · 80%</span>
           </div>
         </div>
 
@@ -1787,9 +1726,6 @@
           <span>我的</span>
         </button>
       </div>
-      <button class="lg-extra-btn" title="快速打开当前聚焦书籍" onclick="openFocusedDetail()">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
-      </button>
     </div>
     <div class="home-bar"></div>
 
@@ -1802,7 +1738,7 @@
         <div class="sheet-head">
           <div>
             <div class="sheet-title" id="ds-title">书名</div>
-            <div class="sheet-sub" id="ds-sub">作者 · 进度</div>
+            <div class="sheet-sub" id="ds-sub">本地书库</div>
           </div>
           <button class="sheet-close" onclick="closeDetail()" aria-label="关闭">×</button>
         </div>
@@ -1945,28 +1881,30 @@ function bindGlassGlow() {
 
 // ==================== 3D WHITE-CLAY ARCHIVE SHELF RENDERER ====================
 function renderShelf() {
-  const W = 394, H = 248;
+  const W = 394, H = 340;
   const dark = state.theme === 'dark';
-  const depthX = 0.66, depthY = -0.30, rowStep = 2.4;
-  const spine = 15.6;
+  // Matches Flutter ArchiveShelfGeometry (lib/archive_shelf_geometry.dart)
+  const shelfWidth = 350;
+  const depthX = 0.66, depthY = -0.30, rowStep = 2.5;
+  const spine = Math.max(14.0, Math.min(18.0, shelfWidth * 0.043));
   const pitch = spine + 11.0;
-  const cover = 104.0;
-  const bodyH = 136.0;
+  const cover = Math.max(100.0, Math.min(128.0, shelfWidth * 0.32));
+  const bodyH = (cover - 20) * 166 / 118 + 54;
   const pullDist = cover * 0.84;
-  const baseY = 102;
+  const baseY = 128;
   const radius = 1.48;
 
-  const railY = (d) => { const c = Math.max(-7, Math.min(7, d)); return c * rowStep + c * c * 0.36; };
+  const railY = (d) => { const c = Math.max(-7, Math.min(7, d)); return c * rowStep + c * c * 0.45; };
   const weightFor = (d) => { const ad = Math.abs(d); if (ad >= radius) return 0; const t = 1 - ad / radius; return 0.5 - 0.5 * Math.cos(Math.PI * t); };
   const bookOrigin = (w) => {
     const pull = pullDist * w * (1.24 - 0.24 * w);
     const lift = w * w * (3 - 2 * w);
-    return { dx: -pull * depthX, dy: baseY - pull * depthY - bodyH * 0.55 * lift };
+    return { dx: -pull * depthX, dy: baseY - pull * depthY - bodyH * 0.60 * lift };
   };
 
   const footprint = spine + cover * depthX;
   const focusedPullX = -pullDist * depthX;
-  const startX = (W / 2 - footprint / 2) - state.focus * pitch - focusedPullX - 18;
+  const startX = (W / 2 - footprint / 2) - state.focus * pitch - focusedPullX - 8;
 
   const topA = dark ? '#2D3A52' : '#FFFFFF';
   const topB = dark ? '#243045' : '#FFFFFF';
@@ -1988,10 +1926,10 @@ function renderShelf() {
   const defs = `
     <defs>
       <filter id="ao" x="-25%" y="-15%" width="155%" height="150%">
-        <feDropShadow dx="-4" dy="10" stdDeviation="7" flood-color="${shadowCol}" flood-opacity="${dark ? 0.36 : 0.11}"/>
+        <feDropShadow dx="-3" dy="8" stdDeviation="6" flood-color="${shadowCol}" flood-opacity="${dark ? 0.22 : 0.065}"/>
       </filter>
       <filter id="aoHero" x="-30%" y="-20%" width="165%" height="165%">
-        <feDropShadow dx="-6" dy="15" stdDeviation="12" flood-color="${dark ? '#1F52A8' : '#3267C4'}" flood-opacity="${dark ? 0.38 : 0.19}"/>
+        <feDropShadow dx="-4" dy="12" stdDeviation="10" flood-color="${dark ? '#1F52A8' : '#3267C4'}" flood-opacity="${dark ? 0.26 : 0.12}"/>
       </filter>
       <linearGradient id="cTop" x1="0" y1="0" x2="1" y2="0.4">
         <stop offset="0%" stop-color="${topA}"/><stop offset="65%" stop-color="${topB}"/><stop offset="100%" stop-color="${topC}"/>
@@ -2006,7 +1944,7 @@ function renderShelf() {
         <stop offset="0%" stop-color="${fA}"/><stop offset="55%" stop-color="${fB}"/><stop offset="100%" stop-color="${fC}"/>
       </linearGradient>
       <linearGradient id="floorG" x1="1" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="${shadowCol}" stop-opacity="${dark ? 0.26 : 0.11}"/>
+        <stop offset="0%" stop-color="${shadowCol}" stop-opacity="${dark ? 0.16 : 0.065}"/>
         <stop offset="100%" stop-color="${shadowCol}" stop-opacity="0"/>
       </linearGradient>
       ${Object.entries(ART_THEMES).map(([k, v]) => `
@@ -2049,44 +1987,44 @@ function renderShelf() {
     floorLayer += `<polygon points="${fx},${fy} ${fx+spine},${fy+1.4} ${fx+spine+dx},${fy+1.4+dy} ${fx+dx},${fy+dy} ${fx+dx-10},${fy+dy+10} ${fx-10},${fy+10}" fill="url(#floorG)"/>`;
 
     const showCoverArt = state.shelfMode === 'cover' ? true : state.shelfMode === 'white' ? false : b.hasCover;
+    const innerW = cover - 20;
+    const innerH = innerW * 166 / 118;
     let faceContent = '';
     if (showCoverArt) {
       const theme = ART_THEMES[b.art];
       faceContent = `
         <rect x="0" y="0" width="${cover}" height="${bodyH}" fill="url(#cFace)"/>
-        <text x="9" y="13" font-size="6.4" font-weight="400" fill="${dark ? '#9AB0D4' : '#7C8CA4'}" font-family="ui-monospace,Menlo,monospace">NO.0${b.num}</text>
-        <g transform="translate(8.5, 18)">
-          <rect x="0" y="0" width="${cover-17}" height="${bodyH-32}" rx="4" fill="url(#art-${b.art})"/>
-          <circle cx="${(cover-17)*0.68}" cy="${(bodyH-32)*0.33}" r="18" fill="${theme.orb}" opacity="0.28"/>
-          <circle cx="${(cover-17)*0.68}" cy="${(bodyH-32)*0.33}" r="10" fill="${theme.orb}" opacity="0.50"/>
-          <path d="M6,${(bodyH-32)*0.60} Q${(cover-17)*0.48},${(bodyH-32)*0.36} ${cover-23},${(bodyH-32)*0.48}" fill="none" stroke="#FFFFFF" stroke-width="1.1" opacity="0.68"/>
-          <text x="8" y="${bodyH-51}" font-size="11.5" font-weight="400" fill="#FFFFFF">${b.title.slice(0, 5)}</text>
-          <text x="8" y="${bodyH-39}" font-size="7.5" font-weight="300" fill="#FFFFFF" opacity="0.82">${b.author}</text>
-          <rect x="0" y="0" width="${cover-17}" height="${bodyH-32}" rx="4" fill="url(#artShine)"/>
+        <text x="10" y="14.5" font-size="6.4" font-weight="400" fill="${dark ? '#9AB0D4' : '#7C8CA4'}" font-family="ui-monospace,Menlo,monospace">NO.0${b.num}</text>
+        <g transform="translate(10, 22)">
+          <rect x="0" y="0" width="${innerW}" height="${innerH}" rx="4" fill="url(#art-${b.art})"/>
+          <circle cx="${innerW*0.68}" cy="${innerH*0.32}" r="20" fill="${theme.orb}" opacity="0.28"/>
+          <circle cx="${innerW*0.68}" cy="${innerH*0.32}" r="11" fill="${theme.orb}" opacity="0.50"/>
+          <path d="M6,${innerH*0.60} Q${innerW*0.48},${innerH*0.38} ${innerW-6},${innerH*0.49}" fill="none" stroke="#FFFFFF" stroke-width="1.15" opacity="0.68"/>
+          <text x="8" y="${innerH-14}" font-size="12" font-weight="400" fill="#FFFFFF">${b.title.slice(0, 5)}</text>
+          <rect x="0" y="0" width="${innerW}" height="${innerH}" rx="4" fill="url(#artShine)"/>
         </g>
-        <text x="${cover/2}" y="${bodyH-5.5}" text-anchor="middle" font-size="6.2" font-weight="400" fill="${dark ? '#8EA4C8' : '#8C9AB0'}" font-family="ui-monospace,Menlo,monospace">WK-000${b.num}</text>
+        <text x="${cover/2}" y="${bodyH-11}" text-anchor="middle" font-size="6.4" font-weight="400" fill="${dark ? '#8EA4C8' : '#8C9AB0'}" font-family="ui-monospace,Menlo,monospace">WK-000${b.num}</text>
         <rect x="0" y="0" width="${cover}" height="${bodyH}" fill="none" stroke="${isFocused ? strokeFoc : strokeSub}" stroke-width="0.7"/>
       `;
     } else {
       faceContent = `
         <rect x="0" y="0" width="${cover}" height="${bodyH}" fill="url(#cFace)"/>
-        <text x="9" y="13" font-size="6.4" font-weight="400" fill="${dark ? '#9AB0D4' : '#7C8CA4'}" font-family="ui-monospace,Menlo,monospace">NO.0${b.num}</text>
-        <g transform="translate(8.5, 18)">
-          <rect x="0" y="0" width="${cover-17}" height="${bodyH-32}" rx="4" fill="${dark ? '#1C2638' : '#FFFFFF'}" stroke="${dark ? 'rgba(130,174,244,0.22)' : 'rgba(70,131,238,0.16)'}" stroke-width="0.75"/>
-          <rect x="9" y="10" width="24" height="10" rx="3.5" fill="${dark ? 'rgba(118,174,255,0.16)' : 'rgba(70,131,238,0.10)'}"/>
-          <text x="21" y="17.3" text-anchor="middle" font-size="5.8" font-weight="500" fill="${dark ? '#91BFFF' : '#2F6CE0'}">${b.fmt}</text>
-          <line x1="9" y1="27" x2="26" y2="27" stroke="${dark ? '#76AEFF' : '#4683EE'}" stroke-width="1.0" opacity="0.45"/>
-          <text x="9" y="${bodyH-65}" font-size="11.5" font-weight="400" fill="${dark ? '#F0F5FF' : '#172133'}">${b.title.slice(0, 5)}</text>
-          <text x="9" y="${bodyH-51}" font-size="10.2" font-weight="300" fill="${dark ? '#B6C5DC' : '#4E5E75'}">${b.title.slice(5, 11)}</text>
-          <text x="9" y="${bodyH-38}" font-size="7.2" font-weight="300" fill="${dark ? '#7888A2' : '#8493A9'}">${b.author}</text>
+        <text x="10" y="14.5" font-size="6.4" font-weight="400" fill="${dark ? '#9AB0D4' : '#7C8CA4'}" font-family="ui-monospace,Menlo,monospace">NO.0${b.num}</text>
+        <g transform="translate(10, 22)">
+          <rect x="0" y="0" width="${innerW}" height="${innerH}" rx="4" fill="${dark ? '#1C2638' : '#FFFFFF'}" stroke="${dark ? 'rgba(130,174,244,0.22)' : 'rgba(70,131,238,0.16)'}" stroke-width="0.75"/>
+          <rect x="9" y="11" width="24" height="10" rx="3.5" fill="${dark ? 'rgba(118,174,255,0.16)' : 'rgba(70,131,238,0.10)'}"/>
+          <text x="21" y="18.3" text-anchor="middle" font-size="5.8" font-weight="500" fill="${dark ? '#91BFFF' : '#2F6CE0'}">${b.fmt}</text>
+          <line x1="9" y1="29" x2="26" y2="29" stroke="${dark ? '#76AEFF' : '#4683EE'}" stroke-width="1.0" opacity="0.45"/>
+          <text x="9" y="${innerH-28}" font-size="12" font-weight="400" fill="${dark ? '#F0F5FF' : '#172133'}">${b.title.slice(0, 5)}</text>
+          <text x="9" y="${innerH-13}" font-size="10.5" font-weight="300" fill="${dark ? '#B6C5DC' : '#4E5E75'}">${b.title.slice(5, 11)}</text>
         </g>
-        <text x="${cover/2}" y="${bodyH-5.5}" text-anchor="middle" font-size="6.2" font-weight="400" fill="${dark ? '#8EA4C8' : '#8C9AB0'}" font-family="ui-monospace,Menlo,monospace">WK-000${b.num}</text>
+        <text x="${cover/2}" y="${bodyH-11}" text-anchor="middle" font-size="6.4" font-weight="400" fill="${dark ? '#8EA4C8' : '#8C9AB0'}" font-family="ui-monospace,Menlo,monospace">WK-000${b.num}</text>
         <rect x="0" y="0" width="${cover}" height="${bodyH}" fill="none" stroke="${isFocused ? strokeFoc : strokeSub}" stroke-width="0.7"/>
       `;
     }
 
     const spineText = b.spine.slice(0, 5).split('').map((ch, idx) =>
-      `<text x="${spine/2}" y="${30 + idx * 12.6}" text-anchor="middle" font-size="8.2" font-weight="${isFocused ? '400' : '300'}" fill="${isFocused ? (dark ? '#91BFFF' : '#2F6CE0') : (dark ? '#A4B5CE' : '#65748A')}">${ch}</text>`
+      `<text x="${spine/2}" y="${36 + idx * 16.5}" text-anchor="middle" font-size="8.6" font-weight="${isFocused ? '400' : '300'}" fill="${isFocused ? (dark ? '#91BFFF' : '#2F6CE0') : (dark ? '#A4B5CE' : '#65748A')}">${ch}</text>`
     ).join('');
 
     booksLayer += `
@@ -2116,9 +2054,7 @@ function renderShelf() {
   document.getElementById('fc-tag').textContent = `${active.fmt} · ${active.status}`;
   document.getElementById('fc-counter').textContent = `${String(nearest + 1).padStart(2, '0')} / ${String(SHELF_BOOKS.length).padStart(2, '0')}`;
   document.getElementById('fc-title').textContent = active.title;
-  document.getElementById('fc-meta').textContent = `${active.author} · ${active.status} · 进度 ${active.prog}`;
-  document.getElementById('fc-fill').style.width = `${active.pct}%`;
-  document.getElementById('fc-prog-text').textContent = `${active.prog} · ${active.pct}%`;
+  document.getElementById('fc-meta').textContent = `${active.status} · 进度 ${active.prog}`;
 }
 
 function animateTo(target) {
@@ -2220,7 +2156,6 @@ function renderGrid() {
             </svg>
             <div class="art-scrim">
               <div class="art-t">${b.title.slice(0, 6)}</div>
-              <div class="art-s">${b.author}</div>
             </div>
           </div>
         `
@@ -2252,7 +2187,6 @@ function renderGrid() {
         <div class="g-title">${b.title}</div>
         <div class="g-foot">
           <div class="g-foot-left">
-            <span class="g-author">${b.author}</span>
             <span class="g-prog ${progCls}">${b.prog}</span>
           </div>
           <button class="g-more" aria-label="书籍操作" onclick="event.stopPropagation(); showGlassToast('快捷操作：${b.title.slice(0, 8)}')">···</button>
@@ -2542,7 +2476,7 @@ function onSearchInput(v) { state.searchQuery = v; renderGrid(); }
 
 function openDetail(book) {
   document.getElementById('ds-title').textContent = book.title;
-  document.getElementById('ds-sub').textContent = `${book.author} · 本地书库`;
+  document.getElementById('ds-sub').textContent = `本地书库 · ${book.status || '阅读中'}`;
   document.getElementById('ds-fmt').textContent = book.fmt || 'EPUB';
   document.getElementById('ds-prog').textContent = book.prog || '未读';
   document.getElementById('ds-status').textContent = book.status || '阅读中';

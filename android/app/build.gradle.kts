@@ -29,13 +29,14 @@ android {
     }
 
     defaultConfig {
-        // Give this build its own Android app and data sandbox.
-        applicationId = "org.mewx.wenku8_flutter.wenku_local"
+        // UI exploration preview uses an isolated Android package so it installs
+        // side-by-side without overwriting the user's existing app.
+        applicationId = "org.mewx.wenku8_flutter.wenku_local.ui_preview"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = "v${flutter.versionName}"
-        manifestPlaceholders["wenkuAppLabel"] = "文库"
+        manifestPlaceholders["wenkuAppLabel"] = "文库体验"
         // AGP otherwise builds upstream desktop utilities too, including the
         // DRM tool whose encryption code is intentionally disabled in this app.
         externalNativeBuild.cmake.targets.addAll(listOf("mobi", "wenku_mobi"))
