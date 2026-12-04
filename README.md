@@ -10,7 +10,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Branch-feat%2Fui--exploration-2F6CE0?style=flat-square&logo=git&logoColor=white" alt="Branch feat/ui-exploration" />
   <img src="https://img.shields.io/badge/Version-v2.1.8%2B20131-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Version v2.1.8+20131" />
-  <img src="https://img.shields.io/badge/Flutter-%5E3.11.3-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter" />
+  <img src="https://img.shields.io/badge/Flutter-3.41.9-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.41.9" />
   <img src="https://img.shields.io/badge/Liquid%20Glass-liquid__glass__widgets%20%5E1.25.0-6E8EF5?style=flat-square" alt="Liquid Glass" />
   <a href="assets/licenses/GPL-3.0.txt"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square&logo=gnu&logoColor=white" alt="GPL 3.0" /></a>
 </p>
@@ -129,7 +129,7 @@
 ## 五、本地构建与签名指南
 
 ### 环境要求
-- **Flutter SDK**：`3.41.x`（Dart SDK `^3.11.3`）
+- **Flutter SDK**：`3.41.9`（stable，Dart `3.11.5`，与 `pubspec.lock` 及 `docs/RELEASING.md` 严格对齐）
 - **JDK**：OpenJDK 17
 - **Android SDK**：Compile/Target SDK 36（兼容 SDK 35）、NDK `28.2.13676358`、CMake `3.22.1`
 
