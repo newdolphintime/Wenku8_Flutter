@@ -2133,7 +2133,8 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
   (int, String, int)? _key;
   VoidCallback? _cancel;
   ValueNotifier<bool>? _scrollNotifier;
-  Timer? _settleTimer;
+  bool _scrolling = false;
+    Timer? _settleTimer;
 
   @override
   void initState() {
@@ -2144,9 +2145,9 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_color == null && _cancel == null && _settleTimer == null) {
-      _detachScrollListener();
-      _scheduleResolve();
+   final next = Scrollable.maybeOf(context)?.position.isScrollingNotifier; if (!identical(next, _scrollNotifier)) { _scrollNotifier?.removeListener(_onScrollActivityChanged); _scrollNotifier = next; _scrollNotifier?.addListener(_onScrollActivityChanged); } _scrolling = _scrollNotifier?.value == true;
+      if (_color == null && _cancel == null && _settleTimer == null && !_scrolling) {
+      _startSubscription();
     }
   }
 
@@ -2155,9 +2156,9 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
     super.didUpdateWidget(oldWidget);
     final nextKey = CoverGlowColor._keyFor(widget.novel);
     if (_key != nextKey) {
-      _cancelPending();
+      _settleTimer?.cancel(); _settleTimer = null; _cancel?.call(); _cancel = null;
       _syncCached();
-      if (_color == null) _scheduleResolve();
+      if (_color == null && !_scrolling) _startSubscription();
     }
   }
 
@@ -2174,24 +2175,21 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
     _fadeIn = true;
   }
 
-  void _scheduleResolve() {
-    if (_key == null || !mounted) return;
-    final scrolling = Scrollable.maybeOf(context)?.position.isScrollingNotifier;
-    _scrollNotifier = scrolling;
-    scrolling?.addListener(_onScrollActivityChanged);
-    if (scrolling?.value != true) _startSubscription();
-  }
+ 
 
   void _onScrollActivityChanged() {
     _settleTimer?.cancel();
-    if (_scrollNotifier?.value == true) {
+   final scrolling = _scrollNotifier?.value == true;
+      if (scrolling != _scrolling && mounted) { setState(() => _scrolling = scrolling); } else { _scrolling = scrolling; }
+      if (_scrollNotifier?.value == true) {
       // Drop queued work when the user resumes scrolling. An active decode
       // can finish populating the cache without repainting this tile.
       _cancel?.call();
       _cancel = null;
       return;
     }
-    _settleTimer = Timer(const Duration(milliseconds: 220), () {
+   if (_color != null) return;
+      _settleTimer = Timer(const Duration(milliseconds: 220), () {
       _settleTimer = null;
       _startSubscription();
     });
@@ -2204,7 +2202,6 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
     _cancel = CoverGlowColor.subscribe(widget.novel, (resolved) {
       _cancel = null;
       if (!mounted || token != _generation || resolved == null) return;
-      _detachScrollListener();
       setState(() => _color = resolved);
     });
   }
@@ -2233,7 +2230,7 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
   Widget build(BuildContext context) {
     final color = _color;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final glow = color == null
+    final glow = (color == null || _scrolling)
         ? const SizedBox.shrink()
         : CustomPaint(
             painter: _CoverBottomGlowPainter(
@@ -2475,9 +2472,7 @@ class NovelCover extends StatelessWidget {
     );
   }
 
-  static const _compactDarkShadows = <BoxShadow>[
-    BoxShadow(color: Color(0x6E000000), blurRadius: 13, offset: Offset(0, 5)),
-  ];
+  static const _compactDarkShadows = <BoxShadow>[];
   static const _compactLightShadows = <BoxShadow>[
     BoxShadow(color: Color(0x2218263E), blurRadius: 12, offset: Offset(0, 5)),
   ];
@@ -2529,53 +2524,28 @@ class NovelCover extends StatelessWidget {
         ],
       );
     } else {
-      final face = Builder(
-        builder: (context) {
-          final revision = url.startsWith('wenku-local:')
-              ? LocalBookMedia.revisionOf(url)
-              : 0;
-          final coverIdentity = (novel.id, url, revision);
-          final placeholder = ColoredBox(
-            color: Theme.of(context).colorScheme.surface,
-            child: const LoadingSkeleton(
-              layout: SkeletonLayout.cover,
-              label: '正在载入封面',
-            ),
-          );
-          return Image(
-            key: ValueKey(('book-cover', novel.id, url)),
-            image: novelCoverImageProvider(
-              novel,
-              width: width,
-              pixelRatio: MediaQuery.devicePixelRatioOf(context),
-            )!,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (context, error, stack) => buildFallback(),
-            frameBuilder: (context, child, frame, synchronous) => CoverArrival(
-              identity: coverIdentity,
-              ready: frame != null,
-              placeholder: placeholder,
-              recordArrival: recordArrival,
-              fade: fadeIn,
-              // Transparent PNGs keep the same substrate when the
-              // skeleton leaves; only the decorative bones vanish.
-              child: ColoredBox(
-                color: Theme.of(context).colorScheme.surface,
-                child: child,
-              ),
-            ),
-          );
-        },
+      final face = _DeferredCoverImage(
+        novel: novel,
+        url: url,
+        width: width,
+        fadeIn: fadeIn,
+        recordArrival: recordArrival,
+        fallback: buildFallback,
       );
-      final stack = Stack(
+      content = Stack(
         fit: StackFit.expand,
         children: [
-          face,
-          if (hardcover) _spineCrease(dark: dark, whiteClay: false),
+          hardcover
+              ? ClipRRect(
+                  borderRadius: radius,
+                  clipBehavior: Clip.hardEdge,
+                  child: face,
+                )
+              : face,
+          if (hardcover)
+            _spineCrease(dark: dark, whiteClay: false, borderRadius: radius),
         ],
       );
-      content = hardcover ? ClipRRect(borderRadius: radius, child: stack) : stack;
     }
     return Container(
       width: width,
@@ -2584,7 +2554,7 @@ class NovelCover extends StatelessWidget {
         color: url == null
             ? noCoverBg
             : (dark ? const Color(0xFF1A1B1E) : Colors.white),
-        borderRadius: radius,
+        borderRadius: radius, border: (dark && compactShadow && url != null) ? Border.all(color: Colors.white.withValues(alpha: 0.08), width: 0.65) : null,
         boxShadow: showShadow
             ? (compactShadow
                   ? (dark ? _compactDarkShadows : _compactLightShadows)
@@ -2592,6 +2562,106 @@ class NovelCover extends StatelessWidget {
             : const [],
       ),
       child: content,
+    );
+  }
+}
+
+class _DeferredCoverImage extends StatefulWidget {
+  const _DeferredCoverImage({
+    required this.novel,
+    required this.url,
+    required this.width,
+    required this.fadeIn,
+    required this.recordArrival,
+    required this.fallback,
+  });
+
+  final Novel novel;
+  final String url;
+  final double width;
+  final bool fadeIn;
+  final bool recordArrival;
+  final Widget Function() fallback;
+
+  @override
+  State<_DeferredCoverImage> createState() => _DeferredCoverImageState();
+}
+
+class _DeferredCoverImageState extends State<_DeferredCoverImage> {
+  bool _deferred = false;
+  ValueNotifier<bool>? _scrollNotifier;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final shouldDefer = Scrollable.recommendDeferredLoadingForContext(context);
+    if (shouldDefer && !_deferred) {
+      _deferred = true;
+      final notifier = Scrollable.maybeOf(context)?.position.isScrollingNotifier;
+      if (_scrollNotifier != notifier) {
+        _scrollNotifier?.removeListener(_onScrollChanged);
+        _scrollNotifier = notifier;
+        _scrollNotifier?.addListener(_onScrollChanged);
+      }
+    } else if (!shouldDefer && _deferred) {
+      _releaseDeferred();
+    }
+  }
+
+  void _onScrollChanged() {
+    if (_scrollNotifier?.value != true && mounted) {
+      _releaseDeferred();
+      setState(() {});
+    }
+  }
+
+  void _releaseDeferred() {
+    _deferred = false;
+    _scrollNotifier?.removeListener(_onScrollChanged);
+    _scrollNotifier = null;
+  }
+
+  @override
+  void dispose() {
+    _scrollNotifier?.removeListener(_onScrollChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = Theme.of(context).colorScheme.surface;
+    if (_deferred) {
+      return ColoredBox(color: surface);
+    }
+    final revision = widget.url.startsWith('wenku-local:')
+        ? LocalBookMedia.revisionOf(widget.url)
+        : 0;
+    final coverIdentity = (widget.novel.id, widget.url, revision);
+    final placeholder = ColoredBox(
+      color: surface,
+      child: const LoadingSkeleton(
+        layout: SkeletonLayout.cover,
+        label: '正在载入封面',
+      ),
+    );
+    return Image(
+      key: ValueKey(('book-cover', widget.novel.id, widget.url)),
+      image: novelCoverImageProvider(
+        widget.novel,
+        width: widget.width,
+        pixelRatio: MediaQuery.devicePixelRatioOf(context),
+      )!,
+      fit: BoxFit.cover,
+      gaplessPlayback: true,
+      errorBuilder: (context, error, stack) => widget.fallback(),
+      frameBuilder: (context, child, frame, synchronous) => CoverArrival(
+        identity: coverIdentity,
+        ready: frame != null,
+        placeholder: placeholder,
+        recordArrival: widget.recordArrival,
+        fade: widget.fadeIn,
+        child: ColoredBox(color: surface, child: child),
+      ),
     );
   }
 }
