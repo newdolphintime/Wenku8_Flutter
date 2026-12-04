@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 import 'app_ui.dart';
-import 'app_palette.dart';
 import 'archive_scroll_simulation.dart';
 import 'archive_shelf_geometry.dart';
 import 'archive_shelf_loading.dart';
@@ -31,6 +32,7 @@ class ArchiveFileCarousel extends StatefulWidget {
     this.repeatFill = true,
     this.showChrome = true,
     this.initialIndex = 0,
+    this.chromeHorizontalPadding = 0,
   });
   final List<Novel> books;
   final void Function(Novel book, Object heroTag) onOpen;
@@ -45,6 +47,10 @@ class ArchiveFileCarousel extends StatefulWidget {
 
   /// Applied only when this carousel is first mounted, within the book range.
   final int initialIndex;
+
+  /// Horizontal inset applied only to the focus card below the shelf so the
+  /// 3D CoverFlow bank can extend full-bleed to the viewport edges.
+  final double chromeHorizontalPadding;
   @override
   State<ArchiveFileCarousel> createState() => _ArchiveFileCarouselState();
 }
@@ -245,15 +251,31 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
               widget.showChrome &&
               constraints.maxWidth >= 880 &&
               MediaQuery.orientationOf(context) == Orientation.landscape;
-          final width = math.min(
-            constraints.maxWidth,
+          final inset = widget.chromeHorizontalPadding;
+          final contentWidth = math.max(0.0, constraints.maxWidth - inset * 2);
+          final metricWidth = math.min(
+            contentWidth,
             ArchiveShelfGeometry.maxViewportWidth,
           );
-          final spine = _WavePose.spineFor(width);
-          final pitch = _WavePose.pitchFor(width);
-          final cover = _WavePose.coverFor(width);
+          final shelfWidth = wide ? metricWidth : constraints.maxWidth;
+          // When hosted inside a horizontally padded column (e.g. discovery /
+          // bookshelf), bleed the 3D viewport out to the screen edges so books
+          // never get clipped by an inner page margin.
+          final horizontalBleed = !wide && inset == 0
+              ? ((MediaQuery.sizeOf(context).width - constraints.maxWidth) / 2)
+                    .clamp(0.0, 48.0)
+              : 0.0;
+          final spine = _WavePose.spineFor(metricWidth);
+          final pitch = _WavePose.pitchFor(metricWidth);
+          final cover = _WavePose.coverFor(metricWidth);
           final height = ArchiveShelfGeometry.bodyHeight(cover);
-          _pose.configure(width, pitch);
+          _pose.configure(
+            shelfWidth,
+            pitch,
+            metricWidth: metricWidth,
+            bleed: horizontalBleed,
+            horizontalInset: wide ? 0 : inset,
+          );
           _scroll ??= ScrollController(
             initialScrollOffset: _pose.logicalFocus * pitch,
             // This state owns the unbounded lane. Nested discovery PageStorage
@@ -263,133 +285,236 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
           final rowHeight = ArchiveShelfGeometry.rowHeight(cover, height);
           final dark = Theme.of(context).brightness == Brightness.dark;
           final shelf = SizedBox(
-            width: width,
+            width: shelfWidth,
             child: Column(
               key: const ValueKey('archive-shelf-arrival'),
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 SizedBox(
+                  width: shelfWidth,
                   height: rowHeight,
-                  child: NotificationListener<ScrollNotification>(
-                    onNotification: (notification) {
-                      if (notification is ScrollStartNotification &&
-                          notification.dragDetails != null) {
-                        _finishEntrance();
-                        _targetIndex = null;
-                        _command++;
-                        _hapticGesture = true;
-                        _lastDetent = _pose.logicalFocus.round();
-                      } else if (notification is ScrollStartNotification &&
-                          _targetIndex != null) {
-                        _hapticGesture = true;
-                      } else if (notification is ScrollEndNotification) {
-                        _hapticGesture = false;
-                      }
-                      return false;
-                    },
-                    child: Scrollable(
-                      key: const ValueKey('archive-file-carousel'),
-                      controller: _scroll,
-                      axisDirection: AxisDirection.right,
-                      physics: widget.books.length == 1
-                          ? const NeverScrollableScrollPhysics()
-                          : _ArchiveSnapPhysics(pose: _pose),
-                      viewportBuilder: (context, offset) => _ShelfRow(
-                        offset: offset,
-                        pose: _pose,
-                        spine: spine,
-                        cover: cover,
-                        height: height,
-                        dark: dark,
-                        children: [
-                          for (var i = 0; i < _pose.poolCount; i++)
-                            _volume(
-                              context,
-                              widget.books[_pose.bookIndex(i)],
-                              i,
-                              spine,
-                              cover,
-                              height,
-                            ),
-                        ],
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Positioned(
+                        left: -horizontalBleed,
+                        right: -horizontalBleed,
+                        top: -28,
+                        bottom: -36,
+                        child: _ShelfAmbientGlow(
+                          books: widget.books,
+                          active: _active,
+                          dark: dark,
+                          reduceMotion: _reduced,
+                        ),
                       ),
-                    ),
+                      // Keep horizontal CoverFlow scroll events local so swiping
+                      // books at the top never triggers bottom-bar GPU readbacks.
+                      NotificationListener<ScrollMetricsNotification>(
+                        onNotification: (_) => true,
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: (notification) {
+                            if (notification is ScrollStartNotification &&
+                                notification.dragDetails != null) {
+                              _finishEntrance();
+                              _targetIndex = null;
+                              _command++;
+                              _hapticGesture = true;
+                              _lastDetent = _pose.logicalFocus.round();
+                            } else if (notification is ScrollStartNotification &&
+                                _targetIndex != null) {
+                              _hapticGesture = true;
+                            } else if (notification is ScrollEndNotification) {
+                              _hapticGesture = false;
+                            }
+                            return true;
+                          },
+                          child: Scrollable(
+                            key: const ValueKey('archive-file-carousel'),
+                            controller: _scroll,
+                            axisDirection: AxisDirection.right,
+                            physics: widget.books.length == 1
+                                ? const NeverScrollableScrollPhysics()
+                                : _ArchiveSnapPhysics(pose: _pose),
+                            viewportBuilder: (context, offset) => _ShelfRow(
+                              offset: offset,
+                              pose: _pose,
+                              spine: spine,
+                              cover: cover,
+                              height: height,
+                              dark: dark,
+                              bleed: horizontalBleed,
+                              children: [
+                                for (var i = 0; i < _pose.poolCount; i++)
+                                  _volume(
+                                    context,
+                                    widget.books[_pose.bookIndex(i)],
+                                    i,
+                                    spine,
+                                    cover,
+                                    height,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 // Only labels change at index crossings. Never rebuild the bank for
                 // each scroll pixel, and never restart a separate extraction timer.
                 if (widget.showChrome && !wide)
-                  ValueListenableBuilder<int>(
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: inset),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: metricWidth),
+                      child: ValueListenableBuilder<int>(
                     valueListenable: _active,
                     builder: (context, index, _) {
                       final book = widget.books[index % widget.books.length];
-                      final scale =
-                          MediaQuery.textScalerOf(context).scale(17) / 17;
-                      return SizedBox(
-                        height: 16 + 17 * 1.35 * 2 * scale + 12 * 1.4 * scale,
-                        child: LoadingHandoff(
-                          animation: _entrance,
-                          crossfade: true,
-                          start: .2,
-                          end: .75,
-                          placeholder: const LoadingSkeleton(
-                            layout: SkeletonLayout.actions,
-                          ),
-                          child: JellyTapSurface(
-                            key: const ValueKey('archive-shelf-open'),
-                            // Opening from the cover, caption, or semantics
-                            // uses the same committed-action feedback in _open.
-                            haptic: null,
-                            onTap: () => _open(_pose.focus.round()),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                      return LiquidGlass(
+                        radius: 22,
+                        padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+                        child: lgw.InheritedGlassSurfaceStyle(
+                          surfaceStyle: lgw.GlassSurfaceStyle.solid,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (widget.books.length > 1)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Row(
+                                    children: [
+                                      ArchiveCode(
+                                        book.isComplete ? '已完结' : '连载中',
+                                      ),
+                                      const Spacer(),
+                                      ArchiveIconButton(
+                                        tooltip: '上一份档案',
+                                        haptic: null,
+                                        onPressed: widget.repeatFill || index > 0
+                                            ? () => _step(-1)
+                                            : null,
+                                        icon: const ArchiveIcon(
+                                          CupertinoIcons.chevron_left,
+                                          size: 13,
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      Semantics(
+                                        label:
+                                            '第 ${index % widget.books.length + 1} 本，共 ${widget.books.length} 本${widget.repeatFill ? '，循环浏览' : ''}',
+                                        child: ArchiveCode(
+                                          '${(index % widget.books.length + 1).toString().padLeft(2, '0')} / ${widget.books.length.toString().padLeft(2, '0')}',
+                                        ),
+                                      ),
+                                      ArchiveIconButton(
+                                        tooltip: '下一份档案',
+                                        haptic: null,
+                                        onPressed:
+                                            widget.repeatFill ||
+                                                index < widget.books.length - 1
+                                            ? () => _step(1)
+                                            : null,
+                                        icon: const ArchiveIcon(
+                                          CupertinoIcons.chevron_right,
+                                          size: 13,
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              LoadingHandoff(
+                                animation: _entrance,
+                                crossfade: true,
+                                start: .2,
+                                end: .75,
+                                placeholder: const LoadingSkeleton(
+                                  layout: SkeletonLayout.actions,
+                                ),
+                                child: JellyTapSurface(
+                                  key: const ValueKey('archive-shelf-open'),
+                                  // Opening from the cover, caption, or semantics
+                                  // uses the same committed-action feedback in _open.
+                                  haptic: null,
+                                  onTap: () => _open(_pose.focus.round()),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 2,
+                                    ),
+                                    child: Row(
                                       children: [
-                                        AppText(
-                                          book.title,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 17,
-                                            height: 1.35,
-                                            fontWeight: FontWeight.w700,
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              AppText(
+                                                book.title,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontSize: 17,
+                                                  height: 1.32,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                              if (widget.books.length <= 1)
+                                                AppText(
+                                                  book.isComplete
+                                                      ? '已完结'
+                                                      : '连载中',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    height: 1.4,
+                                                    color: Theme.of(context)
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                  ),
+                                                ),
+                                            ],
                                           ),
                                         ),
-                                        AppText(
-                                          '${book.author} · ${book.isComplete ? '已完结' : '连载中'}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            height: 1.4,
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.onSurfaceVariant,
+                                        const SizedBox(width: 10),
+                                        Container(
+                                          width: 34,
+                                          height: 34,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: dark
+                                                ? const Color(0x2EFFFFFF)
+                                                : const Color(0xDCFFFFFF),
+                                          ),
+                                          alignment: Alignment.center,
+                                          child: ArchiveIcon(
+                                            CupertinoIcons.arrow_up_right,
+                                            size: 16,
+                                            color: dark
+                                                ? Colors.white
+                                                : Colors.black,
                                           ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                  const SizedBox(width: 8),
-                                  const ArchiveIcon(
-                                    CupertinoIcons.arrow_up_right,
-                                    size: 20,
-                                  ),
-                                ],
+                                ),
                               ),
-                            ),
+                            ],
                           ),
                         ),
                       );
                     },
                   ),
-                if (widget.showChrome)
+                ),
+              ),
+                if (widget.showChrome && wide)
                   ValueListenableBuilder<int>(
                     valueListenable: _active,
                     builder: (context, index, _) => Row(
@@ -438,7 +563,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
           );
           return Center(
             child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: wide ? 1040 : width),
+              constraints: BoxConstraints(maxWidth: wide ? 1040 : shelfWidth),
               child: Row(
                 children: [
                   shelf,
@@ -635,19 +760,15 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   ) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final number = _pose.bookIndex(index) + 1;
+    final spineInk = Colors.white.withValues(alpha: .92);
+    final spineMuted = Colors.white.withValues(alpha: .56);
     void tap() => _tap(index);
     Widget ink(Widget child, {bool spine = false}) => ArchiveShelfInk(
       animation: _entrance,
       start: _pose.inkStart(index),
       end: _pose.inkStart(index) + .35,
-      base: spine
-          ? (dark ? ArchiveDesign.darkRaised : const Color(0xFFF2F0E9))
-          : dark
-          ? Theme.of(context).extension<AppTonalColors>()?.glassSurface ??
-                ArchiveDesign.darkSurface
-          : Theme.of(context).extension<AppTonalColors>()?.milk ??
-                ArchiveDesign.milk,
-      ink: Theme.of(context).colorScheme.onSurface,
+      base: const Color(0xFF202020),
+      ink: Colors.white,
       spine: spine,
       child: child,
     );
@@ -666,33 +787,42 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
         ExcludeSemantics(
           child: RepaintBoundary(
             child: ink(
-              ContentPanel(
+              _SculptedBookFace(
                 key: ValueKey('archive-spine-$index'),
-                haptic: null,
-                radius: 0,
-                padding: const EdgeInsets.symmetric(horizontal: 1, vertical: 9),
-                // Solid physical faces occlude other files; milk comes from shading,
-                // not alpha that lets readable rear text bleed through the surface.
-                backgroundColor: dark
-                    ? ArchiveDesign.darkRaised
-                    : const Color(0xFFF2F0E9),
+                spine: true,
+                dark: dark,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 2,
+                  vertical: 11,
+                ),
                 onTap: tap,
                 child: MediaQuery.withNoTextScaling(
                   child: Column(
                     children: [
                       FittedBox(
                         fit: BoxFit.scaleDown,
-                        child: ArchiveCode(number.toString().padLeft(2, '0')),
+                        child: ArchiveCode(
+                          number.toString().padLeft(2, '0'),
+                          color: spineMuted,
+                        ),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       Expanded(
-                        child: Center(child: ArchiveSpineTitle(book.title)),
+                        child: Center(
+                          child: DefaultTextStyle.merge(
+                            style: TextStyle(color: spineInk),
+                            child: ArchiveSpineTitle(
+                              book.title,
+                              fontSize: (spine * .64).clamp(9.8, 12.0),
+                            ),
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 8),
                       ArchiveIcon(
                         CupertinoIcons.circle,
-                        size: 6,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        size: (spine * .44).clamp(6.8, 8.4),
+                        color: spineMuted,
                       ),
                     ],
                   ),
@@ -705,50 +835,32 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
         ExcludeSemantics(
           child: RepaintBoundary(
             child: ink(
-              ContentPanel(
+              _SculptedBookFace(
                 key: ValueKey('archive-cover-$index'),
-                haptic: null,
-                radius: 0,
-                padding: const EdgeInsets.fromLTRB(10, 9, 10, 8),
-                backgroundColor: dark
-                    ? Theme.of(
-                            context,
-                          ).extension<AppTonalColors>()?.glassSurface ??
-                          ArchiveDesign.darkSurface
-                    : Theme.of(context).extension<AppTonalColors>()?.milk ??
-                          ArchiveDesign.milk,
+                spine: false,
+                dark: dark,
+                padding: EdgeInsets.zero,
                 onTap: tap,
-                child: Column(
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ArchiveCode(
-                            'NO.${number.toString().padLeft(3, '0')}',
-                          ),
-                        ),
-                        if (widget.sourceLabel?.call(book) case final label?)
-                          BookSourceBadge(label),
-                      ],
+                    _LazyArchiveCover(
+                      book: book,
+                      pose: _pose,
+                      index: index,
+                      width: cover,
+                      height: height,
+                      // Only the focused copy participates in Hero. Its stable
+                      // identity survives pool wrapping and viewport resizing.
+                      heroTag: CoverHeroTag(this, book.id),
+                      reduced: _reduced,
                     ),
-                    const SizedBox(height: 7),
-                    Expanded(
-                      child: _LazyArchiveCover(
-                        book: book,
-                        pose: _pose,
-                        index: index,
-                        width: cover - 20,
-                        height: (cover - 20) * 166 / 118,
-                        // Only the focused copy participates in Hero. Its stable
-                        // identity survives pool wrapping and viewport resizing.
-                        heroTag: CoverHeroTag(this, book.id),
-                        reduced: _reduced,
+                    if (widget.sourceLabel?.call(book) case final label?)
+                      Positioned(
+                        top: 5,
+                        right: 5,
+                        child: BookSourceBadge(label),
                       ),
-                    ),
-                    if (widget.showChrome) ...[
-                      const SizedBox(height: 4),
-                      ArchiveCode(ArchiveDesign.fileCode(book.id)),
-                    ],
                   ],
                 ),
               ),
@@ -831,17 +943,19 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
     child: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
-        child: NotificationListener<ScrollNotification>(
-          onNotification: (notification) {
-            if (notification is ScrollStartNotification &&
-                notification.dragDetails != null) {
-              _userPaging = true;
-            } else if (notification is ScrollEndNotification) {
-              _userPaging = false;
-            }
-            return false;
-          },
-          child: PageView.builder(
+        child: NotificationListener<ScrollMetricsNotification>(
+          onNotification: (_) => true,
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (notification is ScrollStartNotification &&
+                  notification.dragDetails != null) {
+                _userPaging = true;
+              } else if (notification is ScrollEndNotification) {
+                _userPaging = false;
+              }
+              return true;
+            },
+            child: PageView.builder(
             key: ObjectKey(_pages),
             controller: _pages,
             itemCount: widget.repeatFill ? null : widget.books.length,
@@ -932,9 +1046,138 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
             },
           ),
         ),
+        ),
       ),
     ),
   );
+}
+
+/// Ultra-restrained cover-tinted ambient glow behind the 3D hardcover shelf.
+/// Renders as a single GPU radial gradient quad (zero blur/saveLayer cost) and
+/// only reacts to integer active-book index crossings.
+class _ShelfAmbientGlow extends StatefulWidget {
+  const _ShelfAmbientGlow({
+    required this.books,
+    required this.active,
+    required this.dark,
+    required this.reduceMotion,
+  });
+
+  final List<Novel> books;
+  final ValueListenable<int> active;
+  final bool dark;
+  final bool reduceMotion;
+
+  @override
+  State<_ShelfAmbientGlow> createState() => _ShelfAmbientGlowState();
+}
+
+class _ShelfAmbientGlowState extends State<_ShelfAmbientGlow> {
+  Color? _color;
+  bool _hasCover = false;
+  int _generation = 0;
+  VoidCallback? _cancel;
+
+  Novel? get _activeBook => widget.books.isEmpty
+      ? null
+      : widget.books[widget.active.value % widget.books.length];
+
+  @override
+  void initState() {
+    super.initState();
+    widget.active.addListener(_syncBook);
+    _syncBook(notify: false);
+  }
+
+  @override
+  void didUpdateWidget(_ShelfAmbientGlow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      oldWidget.active.removeListener(_syncBook);
+      widget.active.addListener(_syncBook);
+      _syncBook();
+    } else if (!identical(oldWidget.books, widget.books)) {
+      _syncBook();
+    }
+  }
+
+  void _syncBook({bool notify = true}) {
+    _generation++;
+    _cancel?.call();
+    _cancel = null;
+    final book = _activeBook;
+    if (book == null || book.coverUrl == null) {
+      final changed = _hasCover || _color != null;
+      _hasCover = false;
+      _color = null;
+      if (notify && changed && mounted) setState(() {});
+      return;
+    }
+    _hasCover = true;
+    final cached = CoverGlowColor.peek(book);
+    if (cached != null) {
+      final changed = _color != cached;
+      _color = cached;
+      if (notify && changed && mounted) setState(() {});
+      return;
+    }
+    final token = _generation;
+    _cancel = CoverGlowColor.subscribe(book, (resolved) {
+      _cancel = null;
+      if (!mounted || token != _generation || resolved == null) return;
+      if (_color != resolved) setState(() => _color = resolved);
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.active.removeListener(_syncBook);
+    _cancel?.call();
+    _cancel = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.highContrastOf(context)) return const SizedBox.shrink();
+    final dark = widget.dark;
+    final neutral = dark ? const Color(0xFF6B84B0) : const Color(0xFF7CA4E8);
+    final accent = _hasCover ? (_color ?? neutral) : neutral;
+    final peakAlpha = _hasCover
+        ? (dark ? 0.21 : 0.14)
+        : (dark ? 0.11 : 0.06);
+    final targetColor = accent.withValues(alpha: peakAlpha);
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: RepaintBoundary(
+          child: TweenAnimationBuilder<Color?>(
+            tween: ColorTween(end: targetColor),
+            duration: widget.reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 420),
+            curve: Curves.easeOutCubic,
+            builder: (context, animated, _) {
+              final core = animated ?? targetColor;
+              return DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(0, -0.04),
+                    radius: 0.72,
+                    colors: [
+                      core,
+                      core.withValues(alpha: core.a * 0.42),
+                      core.withValues(alpha: 0),
+                    ],
+                    stops: const [0.0, 0.46, 0.94],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Keep only the crest and its two neighbours mounted as actual image widgets.
@@ -959,8 +1202,21 @@ class _LazyArchiveCover extends StatefulWidget {
 }
 
 class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
-  bool get _near => (widget.pose.focus.round() - widget.index).abs() <= 1;
-  bool get _warm => (widget.pose.focus.round() - widget.index).abs() <= 2;
+  bool get _near {
+    final delta = widget.index - widget.pose.focus.round();
+    final isTrailingEnd =
+        !widget.pose.repeatFill &&
+        widget.index == widget.pose.poolCount - 1 &&
+        delta >= 0 &&
+        delta <= 6;
+    return (delta >= -2 && delta <= 4) || isTrailingEnd;
+  }
+
+  bool get _warm {
+    final delta = widget.index - widget.pose.focus.round();
+    return (delta >= -3 && delta <= 5) || _near;
+  }
+
   bool get _focused => widget.pose.focus.round() == widget.index;
   late bool _lastNear, _lastFocused, _lastWarm;
   Object? _warming;
@@ -1046,7 +1302,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
 
   @override
   Widget build(BuildContext context) => !_near
-      ? const SizedBox.expand()
+      ? const _OffFocusHardcoverBacking()
       : Align(
           alignment: Alignment.topCenter,
           child: SizedBox(
@@ -1069,6 +1325,8 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
                     height: widget.height,
                     heroTag: widget.heroTag,
                     fadeIn: true,
+                    showShadow: false,
+                    hardcover: true,
                   ),
                 ),
               ),
@@ -1104,12 +1362,12 @@ class _ArchiveSnapPhysics extends ScrollPhysics {
     // Infinite extents keep extentBefore/After unchanged, so the framework's
     // last metrics can hold old pixels. Use live pixels with the old pitch.
     final focus =
-        newPosition.pixels / _WavePose.pitchFor(oldPosition.viewportDimension);
+        newPosition.pixels / pose.pitchForViewport(oldPosition.viewportDimension);
     if (!isScrolling &&
         oldPosition.viewportDimension != newPosition.viewportDimension) {
       pose.holdLayoutFocus = true;
     }
-    return (focus * _WavePose.pitchFor(newPosition.viewportDimension)).clamp(
+    return (focus * pose.pitchForViewport(newPosition.viewportDimension)).clamp(
       newPosition.minScrollExtent,
       newPosition.maxScrollExtent,
     );
@@ -1128,7 +1386,7 @@ class _ArchiveSnapPhysics extends ScrollPhysics {
     if (position.outOfRange) {
       return super.createBallisticSimulation(position, velocity);
     }
-    final pitch = _WavePose.pitchFor(position.viewportDimension);
+    final pitch = pose.pitch;
     final simulation = ArchiveScrollSimulation(
       position: position.pixels,
       velocity: velocity,
@@ -1217,23 +1475,50 @@ class _WavePose extends ChangeNotifier {
       ArchiveShelfGeometry.footprint(spine, cover);
   static double pullDistance(double cover) =>
       ArchiveShelfGeometry.pullDistance(cover);
-  static double baseY(double cover, double height) =>
-      ArchiveShelfGeometry.baseY(cover, height);
-  void configure(double width, double nextPitch) {
-    if (_configured && viewport == width && pitch == nextPitch) return;
+  double pitchForViewport(double viewportWidth) => pitchFor(
+    math.min(
+      math.max(0.0, viewportWidth - _horizontalInset * 2),
+      ArchiveShelfGeometry.maxViewportWidth,
+    ),
+  );
+
+  void configure(
+    double width,
+    double nextPitch, {
+    double? metricWidth,
+    double bleed = 0,
+    double horizontalInset = 0,
+  }) {
+    final sizing = metricWidth ?? width;
+    final visualWidth = width + bleed * 2;
+    if (_configured &&
+        viewport == width &&
+        pitch == nextPitch &&
+        _visualWidth == visualWidth &&
+        _metricWidth == sizing &&
+        _horizontalInset == horizontalInset) {
+      return;
+    }
     _configured = true;
     viewport = width;
     pitch = nextPitch;
-    final cover = coverFor(width);
+    _visualWidth = visualWidth;
+    _metricWidth = sizing;
+    _horizontalInset = horizontalInset;
+    final cover = coverFor(sizing);
     edgeSlots =
-        ((width / 2 +
-                    footprint(spineFor(width), cover) +
+        ((visualWidth / 2 +
+                    footprint(spineFor(sizing), cover) +
                     pullDistance(cover) * depthX) /
                 pitch)
             .ceil() +
         2;
     revision++;
   }
+
+  double _visualWidth = 0;
+  double _metricWidth = 0;
+  double _horizontalInset = 0;
 
   void move(double next, {bool notify = true}) {
     if (count < 2) next = 0;
@@ -1266,20 +1551,29 @@ class _ShelfRow extends MultiChildRenderObjectWidget {
     required this.cover,
     required this.height,
     required this.dark,
+    this.bleed = 0,
     required super.children,
   });
   final ViewportOffset offset;
   final _WavePose pose;
-  final double spine, cover, height;
+  final double spine, cover, height, bleed;
   final bool dark;
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      ArchiveShelfSceneRender._(offset, pose, spine, cover, height, dark);
+      ArchiveShelfSceneRender._(
+        offset,
+        pose,
+        spine,
+        cover,
+        height,
+        dark,
+        bleed,
+      );
   @override
   void updateRenderObject(
     BuildContext context,
     ArchiveShelfSceneRender renderObject,
-  ) => renderObject._update(offset, pose, spine, cover, height, dark);
+  ) => renderObject._update(offset, pose, spine, cover, height, dark, bleed);
 }
 
 class _ShelfParentData extends ContainerBoxParentData<RenderBox> {}
@@ -1296,21 +1590,20 @@ class ArchiveShelfSceneRender extends RenderBox
     this._cover,
     this._height,
     this._dark,
+    this._bleed,
   );
   ViewportOffset _scrollOffset;
   _WavePose _pose;
-  double _spine, _cover, _height;
+  double _spine, _cover, _height, _bleed;
   bool _dark;
   final _boxes = <RenderBox>[];
   final _x = <double>[];
   final _clipLayer = LayerHandle<ClipRectLayer>();
   int debugLayoutCount = 0;
 
-  /// Static shadow ink is shared by every translated volume in this scene.
+  /// Retained for test compatibility; floor shadows are disabled on the shelf.
   @visibleForTesting
   int debugFloorShaderBuildCount = 0;
-  Path? _floorPath;
-  Paint? _floorPaint;
 
   /// Number of visibility projections, shared by paint, touch and cover flight.
   @visibleForTesting
@@ -1349,7 +1642,8 @@ class ArchiveShelfSceneRender extends RenderBox
     return occluded ? mask : null;
   }
 
-  Rect get _viewport => Offset.zero & size;
+  Rect get _viewport =>
+      Rect.fromLTRB(-_bleed, 0, size.width + _bleed, size.height);
   Offset _offset(int i) =>
       Offset(_x[i] - _pose.focus * _pose.pitch, _pose.railY(i));
   List<int> get _visible {
@@ -1376,15 +1670,16 @@ class ArchiveShelfSceneRender extends RenderBox
     double cover,
     double height,
     bool dark,
+    double bleed,
   ) {
     final geometryChanged =
         _scrollOffset != offset ||
         _pose != pose ||
         _spine != spine ||
         _cover != cover ||
-        _height != height;
+        _height != height ||
+        _bleed != bleed;
     final inkChanged = _dark != dark;
-    final surfaceChanged = _spine != spine || _cover != cover || inkChanged;
     _scrollOffset = offset;
     if (_pose != pose) {
       if (attached) _pose.removeListener(_changed);
@@ -1395,10 +1690,7 @@ class ArchiveShelfSceneRender extends RenderBox
     _cover = cover;
     _height = height;
     _dark = dark;
-    if (surfaceChanged) {
-      _floorPath = null;
-      _floorPaint = null;
-    }
+    _bleed = bleed;
     if (geometryChanged) {
       _visibleRevision = -1;
       markNeedsLayout();
@@ -1460,44 +1752,6 @@ class ArchiveShelfSceneRender extends RenderBox
     debugLayoutCount++;
   }
 
-  void _floor(Canvas canvas, Offset offset, List<int> visible) {
-    if (_floorPath == null) {
-      final depth = Offset(
-        _cover * _WavePose.depthX,
-        _cover * _WavePose.depthY,
-      );
-      const tail = Offset(-10, 10);
-      final front = Offset(_spine, 1.4);
-      _floorPath = Path()
-        ..addPolygon([
-          Offset.zero,
-          front,
-          front + depth,
-          depth,
-          depth + tail,
-          tail,
-        ], true);
-      final ink = _dark ? ArchiveDesign.milk : const Color(0xFF8A806B);
-      _floorPaint = Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-          colors: [ink.withValues(alpha: .10), ink.withValues(alpha: 0)],
-        ).createShader(_floorPath!.getBounds());
-      debugFloorShaderBuildCount++;
-    }
-    for (final i in visible) {
-      final origin =
-          offset +
-          _offset(i) +
-          Offset(0, _WavePose.baseY(_cover, _height) + _height);
-      canvas.save();
-      canvas.translate(origin.dx, origin.dy);
-      canvas.drawPath(_floorPath!, _floorPaint!);
-      canvas.restore();
-    }
-  }
-
   @override
   void paint(PaintingContext context, Offset offset) {
     final visible = _visible;
@@ -1506,7 +1760,6 @@ class ArchiveShelfSceneRender extends RenderBox
       offset,
       _viewport,
       (context, offset) {
-        _floor(context.canvas, offset, visible);
         for (final i in visible) {
           context.paintChild(_boxes[i], offset + _offset(i));
         }
@@ -1635,8 +1888,8 @@ class ArchiveBoxDepthRender extends RenderBox
   /// Translation does not change a book's cap geometry or gradient.
   @visibleForTesting
   int debugTopShaderBuildCount = 0;
-  Path? _capPath;
-  Paint? _capFill, _capStroke;
+  Path? _capPath, _pagesPath, _pageLinesPath, _capHighlightPath;
+  Paint? _capFill, _capStroke, _pagesFill, _pageLinesPaint, _capHighlightPaint;
 
   /// Culling, paint and accessibility reuse one exact pose per wave revision.
   @visibleForTesting
@@ -1733,8 +1986,14 @@ class ArchiveBoxDepthRender extends RenderBox
     _geometryRevision = -1;
     if (_spine != spine || _cover != cover || _dark != dark) {
       _capPath = null;
+      _pagesPath = null;
+      _pageLinesPath = null;
+      _capHighlightPath = null;
       _capFill = null;
       _capStroke = null;
+      _pagesFill = null;
+      _pageLinesPaint = null;
+      _capHighlightPaint = null;
     }
     if (_pose != pose) {
       if (attached) _pose.removeListener(_changed);
@@ -1797,19 +2056,120 @@ class ArchiveBoxDepthRender extends RenderBox
         _cover * _WavePose.depthX,
         _cover * _WavePose.depthY,
       );
-      _capPath = Path()
-        ..addPolygon([Offset.zero, front, front + depth, depth], true);
+      Offset pt(double u, double v) => front * u + depth * v;
+      // Match the front cover's 4.5px rounded top-right corner seamlessly so
+      // the 3D top board wraps along the exact oblique silhouette with no gap.
+      const coverRadius = 4.5;
+      const arcSteps = 6;
+      final r = math.min(coverRadius, _cover * .25);
+      final tHorizon = math.atan(-_WavePose.depthY + .10 * _WavePose.depthX);
+      Offset capArc(double u, double t) {
+        final x = _cover - r + r * math.sin(t);
+        final y = r * (1 - math.cos(t));
+        return front * u +
+            Offset(x * _WavePose.depthX, x * _WavePose.depthY + y);
+      }
+
+      final frontCornerStart = capArc(1.0, 0);
+      final cap = Path()
+        ..moveTo(0, 0)
+        ..lineTo(front.dx, front.dy)
+        ..lineTo(frontCornerStart.dx, frontCornerStart.dy);
+      for (var i = 1; i <= arcSteps; i++) {
+        final p = capArc(1.0, tHorizon * i / arcSteps);
+        cap.lineTo(p.dx, p.dy);
+      }
+      for (var i = arcSteps; i >= 0; i--) {
+        final p = capArc(0.0, tHorizon * i / arcSteps);
+        cap.lineTo(p.dx, p.dy);
+      }
+      cap.close();
+      _capPath = cap;
+
+      // Open-fore-edge page block framed only by slim front/back hardcover
+      // boards and the closed spine wrap — no dark plug sealing the right end.
+      const board = .11;
+      final pages = Path()
+        ..moveTo(pt(board, .03).dx, pt(board, .03).dy)
+        ..quadraticBezierTo(
+          pt(.50, .012).dx,
+          pt(.50, .012).dy,
+          pt(1 - board, .03).dx,
+          pt(1 - board, .03).dy,
+        )
+        ..lineTo(capArc(1 - board, 0).dx, capArc(1 - board, 0).dy);
+      for (var i = 1; i <= arcSteps; i++) {
+        final p = capArc(1 - board, tHorizon * i / arcSteps);
+        pages.lineTo(p.dx, p.dy);
+      }
+      for (var i = arcSteps; i >= 0; i--) {
+        final p = capArc(board, tHorizon * i / arcSteps);
+        pages.lineTo(p.dx, p.dy);
+      }
+      pages.close();
+      _pagesPath = pages;
+
+      // Fine stacked paper striations flowing cleanly out to the open fore-edge.
+      final lines = Path();
+      for (final u in const [.27, .42, .58, .73]) {
+        final a = pt(u, .035);
+        final mid = capArc(u, 0);
+        lines
+          ..moveTo(a.dx, a.dy)
+          ..lineTo(mid.dx, mid.dy);
+        for (var i = 1; i <= arcSteps; i++) {
+          final p = capArc(u, tHorizon * i / arcSteps);
+          lines.lineTo(p.dx, p.dy);
+        }
+      }
+      _pageLinesPath = lines;
+
+      // Soft specular lip highlight following the rounded front board rim.
+      final highlight = Path()
+        ..moveTo(0, 0)
+        ..lineTo(front.dx, front.dy)
+        ..lineTo(frontCornerStart.dx, frontCornerStart.dy);
+      for (var i = 1; i <= arcSteps; i++) {
+        final p = capArc(1.0, tHorizon * i / arcSteps);
+        highlight.lineTo(p.dx, p.dy);
+      }
+      _capHighlightPath = highlight;
+
+      final bounds = _capPath!.getBounds();
       _capFill = Paint()
         ..shader = LinearGradient(
+          begin: Alignment.bottomLeft,
+          end: Alignment.topRight,
           colors: _dark
-              ? [ArchiveDesign.darkRaisedHigh, ArchiveDesign.darkRaised]
-              : [const Color(0xFFE3DFD3), ArchiveDesign.milk],
-        ).createShader(_capPath!.getBounds());
+              ? const [Color(0xFF2D2E33), Color(0xFF232428), Color(0xFF1D1E22)]
+              : const [Color(0xFF2A2A2E), Color(0xFF222226), Color(0xFF1C1C1F)],
+        ).createShader(bounds);
+      _pagesFill = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: _dark
+              ? const [Color(0xFF6E737D), Color(0xFFAEB4BF), Color(0xFF7E848F)]
+              : const [Color(0xFFCFD4DC), Color(0xFFF2F4F8), Color(0xFFDCE0E8)],
+          stops: const [0, .55, 1],
+        ).createShader(_pagesPath!.getBounds());
+      _pageLinesPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = .45
+        ..color = (_dark ? const Color(0xFF3E434D) : const Color(0xFF9AA2B0))
+            .withValues(alpha: _dark ? .44 : .46);
+      _capHighlightPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = .75
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..color = Colors.white.withValues(alpha: _dark ? .19 : .17);
       _capStroke = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = .4
-        ..color = (_dark ? ArchiveDesign.darkMilk : const Color(0xFF9A927F))
-            .withValues(alpha: .24);
+        ..strokeWidth = .55
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..color = Colors.white.withValues(alpha: _dark ? .13 : .10);
       debugTopShaderBuildCount++;
     }
     final canvas = context.canvas;
@@ -1818,6 +2178,9 @@ class ArchiveBoxDepthRender extends RenderBox
     canvas.translate(origin.dx, origin.dy);
     canvas.drawPath(_capPath!, _capFill!);
     canvas.drawPath(_capPath!, _capStroke!);
+    canvas.drawPath(_pagesPath!, _pagesFill!);
+    canvas.drawPath(_pageLinesPath!, _pageLinesPaint!);
+    canvas.drawPath(_capHighlightPath!, _capHighlightPaint!);
     canvas.restore();
     _spineLayer.layer = context.pushTransform(
       needsCompositing,
@@ -1899,5 +2262,178 @@ class ArchiveBoxDepthRender extends RenderBox
     _spineLayer.layer = null;
     _coverLayer.layer = null;
     super.dispose();
+  }
+}
+
+/// Zero-cost matte hardcover backing for off-focus volumes whose left hinge
+/// edge peeks out between neighbouring spines on the 3D shelf.
+class _OffFocusHardcoverBacking extends StatelessWidget {
+  const _OffFocusHardcoverBacking();
+
+  @override
+  Widget build(BuildContext context) => const DecoratedBox(
+    decoration: BoxDecoration(
+      color: Color(0xFF202020),
+      gradient: LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: [
+          Color(0xFF1B1B1B),
+          Color(0xFF282828),
+          Color(0xFF222222),
+          Color(0xFF191919),
+          Color(0xFF1D1D1D),
+          Color(0xFF2A2A2A),
+          Color(0xFF222222),
+          Color(0xFF202020),
+          Color(0xFF202020),
+          Color(0xFF1C1C1C),
+        ],
+        stops: [
+          0.0,
+          0.016,
+          0.034,
+          0.048,
+          0.058,
+          0.074,
+          0.098,
+          0.135,
+          0.975,
+          1.0,
+        ],
+      ),
+    ),
+  );
+}
+
+/// Pure-code sculpted 3D hardcover face matching the grid's matte `#202020`
+/// hardcover aesthetic with full-bleed cover art, vertical spine specular
+/// ridge highlights, and clean fore-edge bevels.
+class _SculptedBookFace extends StatelessWidget {
+  const _SculptedBookFace({
+    super.key,
+    required this.spine,
+    required this.dark,
+    required this.padding,
+    required this.onTap,
+    required this.child,
+  });
+
+  final bool spine;
+  final bool dark;
+  final EdgeInsetsGeometry padding;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = spine
+        ? const BorderRadius.only(
+            topLeft: Radius.circular(1.0),
+            bottomLeft: Radius.circular(1.0),
+          )
+        : const BorderRadius.only(
+            topRight: Radius.circular(4.5),
+            bottomRight: Radius.circular(4.5),
+          );
+
+    final spineGradient = LinearGradient(
+      begin: Alignment.centerLeft,
+      end: Alignment.centerRight,
+      colors: dark
+          ? const [
+              Color(0xFF16171A),
+              Color(0xFF1F2024),
+              Color(0xFF25262B),
+              Color(0xFF303238),
+              Color(0xFF1B1C1F),
+            ]
+          : const [
+              Color(0xFF161618),
+              Color(0xFF1F1F22),
+              Color(0xFF242428),
+              Color(0xFF2E2E33),
+              Color(0xFF1A1A1D),
+            ],
+      stops: const [0.0, 0.20, 0.68, 0.88, 1.0],
+    );
+
+    final borderColor = spine
+        ? Colors.white.withValues(alpha: dark ? .12 : .08)
+        : (dark
+              ? Colors.white.withValues(alpha: .10)
+              : Colors.black.withValues(alpha: .10));
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: ClipRRect(
+        borderRadius: radius,
+        child: DecoratedBox(
+          decoration: spine
+              ? BoxDecoration(gradient: spineGradient)
+              : const BoxDecoration(color: Color(0xFF202020)),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (spine)
+                // Vertical studio depth shading along the hardcover spine.
+                IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.white.withValues(alpha: dark ? .055 : .045),
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: .26),
+                        ],
+                        stops: const [0.0, 0.45, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+              Padding(padding: padding, child: child),
+              // Subtle right fore-edge bevel & outer hardcover perimeter rim.
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    gradient: spine
+                        ? null
+                        : LinearGradient(
+                            begin: Alignment.centerLeft,
+                            end: Alignment.centerRight,
+                            colors: [
+                              Colors.transparent,
+                              Colors.transparent,
+                              Colors.black.withValues(alpha: .16),
+                            ],
+                            stops: const [0.0, 0.96, 1.0],
+                          ),
+                    border: Border.all(color: borderColor, width: .6),
+                  ),
+                ),
+              ),
+              // Soft top inner specular rim highlight.
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: spine ? .9 : .8,
+                child: IgnorePointer(
+                  child: ColoredBox(
+                    color: Colors.white.withValues(
+                      alpha: spine ? (dark ? .13 : .11) : (dark ? .11 : .08),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

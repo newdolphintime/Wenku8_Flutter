@@ -45,37 +45,17 @@ _Art _foldDrawing(
     case ArchiveSymbol.book:
       a.path(
         (s) => s
-            .m(3.1, 6)
-            .q(7.5, 4.1 - .7 * p, 12, 7)
-            .q(16, 4.3 - .7 * r, 20.9, 6)
-            .l(20.3, 18.6)
-            .q(16.1, 17.8, 12, 20)
-            .q(7.9, 17.8, 3.7, 18.6)
-            .z(),
-        fill: true,
-        opacity: .06 + active * .13,
-      );
-      a.path(
-        (s) => s
-            .m(3.1, 6)
-            .q(7.5, 4.1 - .7 * p, 12, 7)
-            .q(16, 4.3 - .7 * r, 20.9, 6)
-            .l(20.3, 18.6)
-            .q(16.1, 17.8, 12, 20)
-            .q(7.9, 17.8, 3.7, 18.6)
+            .m(3.2, 5.2)
+            .q(7.8, 4.4 - .5 * p, 12, 6.8)
+            .q(16.2, 4.4 - .5 * r, 20.8, 5.2)
+            .l(20.8, 17.0)
+            .q(20.8, 18.2, 19.6, 18.2)
+            .q(15.6, 18.2, 12, 19.8)
+            .q(8.4, 18.2, 4.4, 18.2)
+            .q(3.2, 18.2, 3.2, 17.0)
             .z(),
       );
-      a.poly([3.5, 21, 8.1, 20.3, 12, 21.5, 15.9, 20.3, 20.5, 21], opacity: .5);
-      a.path((s) => s.m(12, 7).l(12, 20));
-      // A real turning leaf sweeps across the gutter, not a scaled book.
-      a.path(
-        (s) => s
-            .m(12, 7)
-            .q(16.6 - 8 * q, 2.3 - p, 19.6 - 6.5 * q, 4.7)
-            .l(19.5 - 6.5 * q, 16.9)
-            .q(15 - 4 * q, 16.6, 12, 20),
-      );
-      a.line(5.7, 9.5, 8.8, 10.1);
+      a.line(12, 6.8, 12, 19.8);
     case ArchiveSymbol.folder:
     case ArchiveSymbol.folderOpen:
     case ArchiveSymbol.folderAdd:
@@ -527,23 +507,9 @@ _Art _foldDrawing(
       });
       a.mark(11.3, 11.3, 1.4);
     case ArchiveSymbol.search:
-      a.move(.7 * p, -.7 * p, () {
-        a.arc(10.3, 10.3, 6.5 - .75 * q, 6.5 + .35 * q, -.65, math.pi * 1.83);
-        a.mark(13.8, 4.1, 1.3, angle: math.pi / 4);
-        a.poly(
-          [
-            14.8,
-            16,
-            16,
-            14.8,
-            21 + .5 * r,
-            19.8 + .5 * r,
-            19.8 + .5 * r,
-            21 + .5 * r,
-          ],
-          close: true,
-          fill: true,
-        );
+      a.move(.4 * p, -.4 * p, () {
+        a.circle(10.5, 10.5, 6.9);
+        a.line(15.4, 15.4, 20.4 + .4 * r, 20.4 + .4 * r);
       });
     case ArchiveSymbol.filter:
       // Three calibrated tracks: the blocks move independently, while the
@@ -740,16 +706,33 @@ _Art _foldDrawing(
       a.poly([8, 11.8 - 1.8 * q, 12, 7.8 - 1.8 * p, 16, 11.8 - 1.8 * q]);
       a.line(12, 7.8 - 1.8 * p, 12, 17.2);
     case ArchiveSymbol.importFile:
+      a.path(
+        (s) => s
+            .m(11.6, 20.4)
+            .l(6.6, 20.4)
+            .q(4.8, 20.4, 4.8, 18.6)
+            .l(4.8, 5.4)
+            .q(4.8, 3.6, 6.6, 3.6)
+            .l(13.2, 3.6)
+            .l(18.6, 9.0)
+            .l(18.6, 10.6),
+      );
+      a.path(
+        (s) => s
+            .m(13.2, 3.6)
+            .l(13.2, 7.6)
+            .q(13.2, 9.0, 14.6, 9.0)
+            .l(18.6, 9.0),
+      );
+      a.move(0, 1.0 * p, () {
+        a.line(17.1, 13.0, 17.1, 20.4);
+        a.poly([14.2, 17.5, 17.1, 20.4, 20.0, 17.5]);
+      });
     case ArchiveSymbol.document:
       a.card(5, 3, 14, 18, fold: 4, shade: .11);
-      if (pose.symbol == ArchiveSymbol.document) {
-        a.line(8.2, 11.2, 15.8 - 2.4 * p, 11.2);
-        a.line(8.2, 14.7, 15.8 - 2.4 * q, 14.7);
-        a.line(8.2, 18.2, 12.5 - r, 18.2);
-      } else {
-        a.line(12, 10.4 + q, 12, 17.3 + p);
-        a.poly([9, 14.3 + p, 12, 17.3 + p, 15, 14.3 + p]);
-      }
+      a.line(8.2, 11.2, 15.8 - 2.4 * p, 11.2);
+      a.line(8.2, 14.7, 15.8 - 2.4 * q, 14.7);
+      a.line(8.2, 18.2, 12.5 - r, 18.2);
     case ArchiveSymbol.wand:
       a.poly(
         [3.8, 19.5, 13.4, 9.9, 15.5, 12, 5.9, 21.6],

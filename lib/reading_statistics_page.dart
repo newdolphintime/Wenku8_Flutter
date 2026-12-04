@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_interactions.dart';
@@ -10,7 +12,6 @@ import 'bookmark_library_page.dart';
 import 'catalog.dart';
 import 'dock_layout.dart';
 import 'feature_pages.dart';
-import 'glass_dock.dart';
 import 'library_state.dart';
 import 'offline_repository.dart';
 import 'performance_preferences.dart';
@@ -64,6 +65,11 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
       category: ScrollController(),
   };
   final _revealedSections = <String>{};
+  final _contentAwareKey = GlobalKey<lgw.GlassContentAwareScopeState>();
+  final _themeDefaultBrightness = ValueNotifier<Brightness>(Brightness.light);
+  Brightness? _lastThemeBrightness;
+  bool _themeSettling = false;
+  Timer? _themeSampleTimer;
   Set<ReadingReportModule> _modules = ReadingReportModule.statisticsValues
       .toSet();
   static const _modulesKey = 'reading_statistics_modules_v1';
@@ -131,7 +137,38 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
   }
 
   void _selectCategory(_StatisticsCategory value) {
-    if (_category != value) setState(() => _category = value);
+    if (_category == value) return;
+    setState(() => _category = value);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _contentAwareKey.currentState?.requestSample();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final brightness = Theme.of(context).brightness;
+    if (_lastThemeBrightness == null) {
+      _lastThemeBrightness = brightness;
+      _themeDefaultBrightness.value = brightness;
+    } else if (_lastThemeBrightness != brightness) {
+      _lastThemeBrightness = brightness;
+      _themeDefaultBrightness.value = brightness;
+      _themeSampleTimer?.cancel();
+      _themeSettling = true;
+      final reduceMotion =
+          widget.state.reduceMotion || MediaQuery.disableAnimationsOf(context);
+      final delay = reduceMotion
+          ? const Duration(milliseconds: 32)
+          : NovelMotion.enter + const Duration(milliseconds: 60);
+      _themeSampleTimer = Timer(delay, () {
+        if (!mounted) return;
+        setState(() => _themeSettling = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _contentAwareKey.currentState?.requestSample();
+        });
+      });
+    }
   }
 
   @override
@@ -291,6 +328,8 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
 
   @override
   void dispose() {
+    _themeSampleTimer?.cancel();
+    _themeDefaultBrightness.dispose();
     _changes.removeListener(_refresh);
     for (final scroll in _scrolls.values) {
       scroll.dispose();
@@ -421,95 +460,178 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
               ((constraints.maxWidth -
                           24 -
                           MediaQuery.paddingOf(context).horizontal -
-                          DockLayout.horizontalInset * 2) /
+                          16) /
                       categories.length)
-                  .clamp(48.0, DockLayout.itemWidth)
+                  .clamp(48.0, 88.0)
                   .toDouble();
           final toolsHeight = _toolsHeight(context);
           final footerHeight = toolsHeight + 8 + DockLayout.heightOf(context);
           final padding = featurePadding(context).copyWith(
             bottom: DockLayout.scrollPaddingOf(context) + toolsHeight + 8,
           );
-          return Stack(
-            children: [
-              Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1100),
-                  child: _category == _StatisticsCategory.touch
-                      ? ReadingTouchContent(
-                          key: const ValueKey('statistics-content-touch'),
-                          controller: _scrolls[_category],
-                          padding: padding,
-                        )
-                      : ListView(
-                          key: PageStorageKey('statistics-${_category.name}'),
-                          controller: _scrolls[_category],
-                          cacheExtent: 0,
-                          padding: padding,
-                          children: _categorySections(context, wide: wide),
+          final themeBrightness = Theme.of(context).brightness;
+          final themeDark = themeBrightness == Brightness.dark;
+          final highContrast = MediaQuery.highContrastOf(context);
+          final useGlass = PerformanceScope.of(context).glass && !highContrast;
+          final adaptiveQuality =
+              lgw.GlassAdaptiveScopeData.maybeOf(context)?.effectiveQuality ??
+              lgw.GlassQuality.premium;
+          final selectedIndex = categories
+              .indexOf(_category)
+              .clamp(0, categories.length - 1);
+
+          Widget buildTabBar(double darkAmount) {
+            final iconColor = Color.lerp(
+              Colors.black,
+              Colors.white,
+              darkAmount,
+            )!;
+            final glassColor = Color.lerp(
+              const Color(0x18FFFFFF),
+              const Color(0x14FFFFFF),
+              darkAmount,
+            )!;
+            final rimLight = 0.94 - 0.14 * darkAmount;
+            return lgw.GlassTabBar.bottom(
+              key: const ValueKey('statistics-dock'),
+              selectedIndex: selectedIndex,
+              onTabSelected: (index) {
+                final target = categories[index];
+                if (target == _category) {
+                  final scroll = _scrolls[_category]!;
+                  if (scroll.hasClients) {
+                    if (widget.state.reduceMotion ||
+                        PerformanceScope.reduceMotionOf(context)) {
+                      scroll.jumpTo(0);
+                    } else {
+                      scroll.animateTo(
+                        0,
+                        duration: NovelMotion.enter,
+                        curve: NovelMotion.ease,
+                      );
+                    }
+                  }
+                } else {
+                  _selectCategory(target);
+                }
+              },
+              barHeight: 48,
+              tabWidth: laneWidth,
+              horizontalPadding: 0,
+              verticalPadding: 0,
+              iconSize: 18,
+              labelFontSize: 10.5,
+              iconLabelSpacing: 2,
+              selectedIconColor: iconColor,
+              selectedLabelColor: iconColor,
+              unselectedIconColor: iconColor,
+              unselectedLabelColor: iconColor,
+              indicatorLens: lgw.IndicatorLensOptics.native,
+              indicatorJelly: lgw.IndicatorJellyPhysics.native,
+              quality: useGlass ? adaptiveQuality : lgw.GlassQuality.minimal,
+              interactionBehavior:
+                  widget.state.reduceMotion ||
+                      MediaQuery.disableAnimationsOf(context)
+                  ? lgw.GlassInteractionBehavior.none
+                  : lgw.GlassInteractionBehavior.full,
+              settings: lgw.LiquidGlassSettings.clear(context).copyWith(
+                blur: 2.0,
+                glassColor: glassColor,
+                rimLight: rimLight,
+                saturation: 1.22,
+              ),
+              tabs: [
+                for (final category in categories)
+                  lgw.GlassTab(
+                    icon: ArchiveIcon(category.icon),
+                    label: appText(context, category.label),
+                  ),
+              ],
+            );
+          }
+
+          return lgw.GlassContentAwareScope(
+            key: _contentAwareKey,
+            sampleInterval: const Duration(milliseconds: 240),
+            flipDuration: const Duration(milliseconds: 180),
+            lightToDarkThreshold: 0.52,
+            darkToLightThreshold: 0.55,
+            backgroundColor: themeDark
+                ? ArchiveDesign.darkBackground
+                : ArchiveDesign.background,
+            child: lgw.GlassBackdropGroup.hoisted(
+              backdrop: lgw.GlassContentAwareContent(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1100),
+                    child: _category == _StatisticsCategory.touch
+                        ? ReadingTouchContent(
+                            key: const ValueKey('statistics-content-touch'),
+                            controller: _scrolls[_category],
+                            padding: padding,
+                          )
+                        : ListView(
+                            key: PageStorageKey('statistics-${_category.name}'),
+                            controller: _scrolls[_category],
+                            cacheExtent: 0,
+                            padding: padding,
+                            children: _categorySections(context, wide: wide),
+                          ),
+                  ),
+                ),
+              ),
+              overlay: Positioned.fill(
+                child: Stack(
+                  children: [
+                    Positioned(
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      child: DockUnderlay(contentHeight: footerHeight),
+                    ),
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          12 + MediaQuery.paddingOf(context).left,
+                          0,
+                          12 + MediaQuery.paddingOf(context).right,
+                          DockLayout.bottomPaddingOf(context),
                         ),
-                ),
-              ),
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: DockUnderlay(contentHeight: footerHeight),
-              ),
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    12 + MediaQuery.paddingOf(context).left,
-                    0,
-                    12 + MediaQuery.paddingOf(context).right,
-                    DockLayout.bottomPaddingOf(context),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 620),
-                        child: _bottomTools(context),
-                      ),
-                      const SizedBox(height: 8),
-                      GlassDock(
-                        key: const ValueKey('statistics-dock'),
-                        itemWidth: laneWidth,
-                        selectedIndex: categories.indexOf(_category),
-                        reduceMotion: widget.state.reduceMotion,
-                        onSelected: (index) =>
-                            _selectCategory(categories[index]),
-                        onReselected: (_) {
-                          final scroll = _scrolls[_category]!;
-                          if (scroll.hasClients) {
-                            if (widget.state.reduceMotion ||
-                                PerformanceScope.reduceMotionOf(context)) {
-                              scroll.jumpTo(0);
-                            } else {
-                              scroll.animateTo(
-                                0,
-                                duration: NovelMotion.enter,
-                                curve: NovelMotion.ease,
-                              );
-                            }
-                          }
-                        },
-                        items: [
-                          for (final category in categories)
-                            GlassDockItem(
-                              category.icon,
-                              category.label,
-                              id: 'statistics-category-${category.name}',
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 620),
+                              child: _bottomTools(context),
                             ),
-                        ],
+                            const SizedBox(height: 8),
+                            if (!useGlass)
+                              buildTabBar(themeDark ? 1.0 : 0.0)
+                            else
+                              MediaQuery(
+                                data: MediaQuery.of(
+                                  context,
+                                ).copyWith(platformBrightness: themeBrightness),
+                                child: lgw.GlassContentAwareBrightness(
+                                  brightnessOverride: _themeSettling
+                                      ? _themeDefaultBrightness
+                                      : null,
+                                  gridColumns: 8,
+                                  gridRows: 2,
+                                  builder: (context, _, darkAmount) =>
+                                      buildTabBar(darkAmount),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           );
         },
       ),

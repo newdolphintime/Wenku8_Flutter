@@ -23,10 +23,12 @@ Future<bool> confirmNovelAction(
   required String message,
   required String confirmLabel,
   bool reduceMotion = false,
+  Widget Function(Widget)? surfaceWrapper,
 }) async =>
     await showJellySheet<bool>(
       context: context,
       reduceMotion: reduceMotion,
+      surfaceWrapper: surfaceWrapper,
       builder: (sheet) => Padding(
         padding: const EdgeInsets.all(24),
         child: Column(

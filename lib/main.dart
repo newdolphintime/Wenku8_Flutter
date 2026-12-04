@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter/services.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_ui.dart';
@@ -53,6 +54,7 @@ import 'reading_moments_ui.dart';
 
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  await lgw.LiquidGlassWidgets.initialize();
   registerAppLicenses();
   TouchSamplingPolicy(binding);
   // Do not hold the first frame while Android is applying window insets.
@@ -122,29 +124,39 @@ Future<void> main() async {
         )
       : null;
   runApp(
-    NovelApp(
-      state: state,
-      repository: repository,
-      features: features,
-      listening: listening,
-      network: network,
-      updates: defaultTargetPlatform == TargetPlatform.android
-          ? AppUpdates(preferences: await SharedPreferences.getInstance())
-          : LocalPlatform.ios
-          ? AppUpdates(
-              preferences: await SharedPreferences.getInstance(),
-              platform: IOSUpdatePlatform(),
-              packageUpdates: false,
-              notificationAssetExtension: '.ipa',
-            )
-          : LocalPlatform.harmony
-          ? AppUpdates(
-              preferences: await SharedPreferences.getInstance(),
-              platform: HarmonyUpdatePlatform(),
-              packageUpdates: false,
-              notificationAssetExtension: '.hap',
-            )
-          : null,
+    lgw.LiquidGlassWidgets.wrap(
+      adaptiveQuality: true,
+      adaptiveConfig: const lgw.GlassAdaptiveScopeConfig(
+        initialQuality: lgw.GlassQuality.premium,
+        frostStep: true,
+      ),
+      respectSystemAccessibility: true,
+      brightnessResolver: Theme.maybeBrightnessOf,
+      theme: const lgw.GlassThemeData.ios27(),
+      child: NovelApp(
+        state: state,
+        repository: repository,
+        features: features,
+        listening: listening,
+        network: network,
+        updates: defaultTargetPlatform == TargetPlatform.android
+            ? AppUpdates(preferences: await SharedPreferences.getInstance())
+            : LocalPlatform.ios
+            ? AppUpdates(
+                preferences: await SharedPreferences.getInstance(),
+                platform: IOSUpdatePlatform(),
+                packageUpdates: false,
+                notificationAssetExtension: '.ipa',
+              )
+            : LocalPlatform.harmony
+            ? AppUpdates(
+                preferences: await SharedPreferences.getInstance(),
+                platform: HarmonyUpdatePlatform(),
+                packageUpdates: false,
+                notificationAssetExtension: '.hap',
+              )
+            : null,
+      ),
     ),
   );
   if (listening != null) {

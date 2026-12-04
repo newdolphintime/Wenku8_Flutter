@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'app_ui.dart';
 import 'app_interactions.dart';
+import 'reader_appearance.dart';
 import 'gallery_save_button.dart';
 import 'local_platform.dart';
 import 'reading_moment_content.dart';
@@ -28,6 +29,27 @@ Future<void> showReadingMoment(
 }) async {
   final quiet = reduceMotion || MediaQuery.disableAnimationsOf(context);
   if (celebrate && !isPreview) AppHaptics.play(context, HapticCue.success);
+  final themes = InheritedTheme.capture(
+    from: context,
+    to: Navigator.of(context, rootNavigator: true).context,
+  );
+  final appearance = GlassAppearance.of(context);
+  final dialog = ReaderAppearance.inherit(
+    context,
+    annotateSystemUi: false,
+    child: GlassAppearance(
+      blur: appearance.blur,
+      opacity: appearance.opacity,
+      child: ReadingMomentDialog(
+        moment: moment,
+        reduceMotion: quiet,
+        celebrate: celebrate,
+        confetti: confetti,
+        isPreview: isPreview,
+        theme: theme,
+      ),
+    ),
+  );
   await showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
@@ -38,14 +60,7 @@ Future<void> showReadingMoment(
         : const Duration(milliseconds: 260),
     transitionBuilder: (context, animation, _, child) =>
         FadeTransition(opacity: animation, child: child),
-    pageBuilder: (context, _, _) => ReadingMomentDialog(
-      moment: moment,
-      reduceMotion: quiet,
-      celebrate: celebrate,
-      confetti: confetti,
-      isPreview: isPreview,
-      theme: theme,
-    ),
+    pageBuilder: (context, _, _) => themes.wrap(dialog),
   );
 }
 

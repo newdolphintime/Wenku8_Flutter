@@ -159,10 +159,10 @@ class AppTonalColors extends ThemeExtension<AppTonalColors> {
     return AppTonalColors(
       pageStart: original
           ? (dark ? ArchiveDesign.darkBackground : ArchiveDesign.surface)
-          : s.surface,
+          : (dark ? ArchiveDesign.darkBackground : s.surface),
       pageEnd: original
-          ? (dark ? ArchiveDesign.darkSurface : ArchiveDesign.background)
-          : s.surfaceContainerLow,
+          ? (dark ? ArchiveDesign.darkBackground : ArchiveDesign.background)
+          : (dark ? ArchiveDesign.darkBackground : s.surfaceContainerLow),
       milk: original
           ? ArchiveDesign.milk
           : Color.lerp(s.surfaceContainerLowest, s.primaryContainer, .18)!,
@@ -176,14 +176,16 @@ class AppTonalColors extends ThemeExtension<AppTonalColors> {
           ? Color.lerp(s.surface, s.primary, .62)!
           : s.primary,
       track: original
-          ? Color.lerp(s.surface, s.onSurface, dark ? .16 : .10)!
+          ? (dark ? const Color(0x2EFFFFFF) : const Color(0x1E000000))
           : s.surfaceContainerHighest,
       thumb: original
           ? ArchiveDesign.milk
           : dark
           ? s.onSurface
           : s.surfaceContainerLowest,
-      action: original ? s.onSurface : s.primary,
+      action: original
+          ? (dark ? Colors.white : Colors.black)
+          : s.primary,
     );
   }
   Color tint(Brightness brightness, double opacity) =>

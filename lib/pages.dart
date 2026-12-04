@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/foundation.dart' show listEquals, setEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, listEquals, setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'app_ui.dart';
 import 'app_window_insets.dart';
@@ -43,6 +45,7 @@ import 'book_search.dart';
 import 'blocked_tags_controls.dart';
 import 'catalog.dart';
 import 'glass_dock.dart';
+import 'performance_preferences.dart';
 import 'home_navigation.dart';
 import 'library_state.dart';
 import 'reading_activity.dart';
@@ -154,7 +157,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   ];
   final _searchScroll = ScrollController(debugLabel: 'home-search');
   static const _dockItems = [
-    GlassDockItem(CupertinoIcons.folder, '本地'),
+    GlassDockItem(CupertinoIcons.book, '书架'),
     GlassDockItem(CupertinoIcons.person_crop_circle, '我的'),
   ];
   LocalBookStore? get _localBooks => widget.repository is OfflineNovelRepository
@@ -170,6 +173,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     search: true,
   )..searchField = BookSearchField.title;
   final _localLibrary = LocalLibraryController();
+  final _contentAwareKey = GlobalKey<lgw.GlassContentAwareScopeState>();
+  final _themeDefaultBrightness = ValueNotifier<Brightness>(Brightness.light);
+  Brightness? _lastThemeBrightness;
+  bool _themeSettling = false;
+  Timer? _themeSampleTimer;
   List<Widget> _pageWidgets = const [];
   List<WidgetBuilder> _headers = const [];
   int _tab = 0;
@@ -204,6 +212,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         ..addStatusListener((status) {
           if (status == AnimationStatus.completed && mounted) {
             setState(() => _outgoingTab = null);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _contentAwareKey.currentState?.requestSample();
+            });
           }
         });
 
@@ -274,7 +285,38 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final brightness = Theme.of(context).brightness;
+    if (_lastThemeBrightness == null) {
+      _lastThemeBrightness = brightness;
+      _themeDefaultBrightness.value = brightness;
+    } else if (_lastThemeBrightness != brightness) {
+      // On theme switches, immediately anchor bottom bar icons to the theme
+      // default (black in light mode, white in dark mode), wait for
+      // AnimatedTheme to finish transitioning, then resume content-aware
+      // contrast sampling on the settled page.
+      _lastThemeBrightness = brightness;
+      _themeDefaultBrightness.value = brightness;
+      _themeSampleTimer?.cancel();
+      _themeSettling = true;
+      final delay = _reduceMotion
+          ? const Duration(milliseconds: 32)
+          : NovelMotion.enter + const Duration(milliseconds: 60);
+      _themeSampleTimer = Timer(delay, () {
+        if (!mounted) return;
+        setState(() => _themeSettling = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _contentAwareKey.currentState?.requestSample();
+        });
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    _themeSampleTimer?.cancel();
+    _themeDefaultBrightness.dispose();
     _pageTransition.dispose();
     _searchExpansion.dispose();
     _searchText.dispose();
@@ -390,6 +432,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       _tab = index;
       _visitedTabs.add(index);
     });
+    if (reduceMotion) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _contentAwareKey.currentState?.requestSample();
+      });
+    }
   }
 
   Widget _tabPlane(int index) {
@@ -447,33 +494,47 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     ),
   );
 
-  Widget _buildWorkspace(BuildContext context) => LibraryWorkspace(
-    reduceMotion: widget.state.reduceMotion,
-    child: PopScope<void>(
-      canPop: !_searchMounted,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && _searchMounted) _closeSearch();
-      },
-      child: Scaffold(
-        body: Atmosphere(
-          // Each tab/search paints its own archive diagram; the shell only
-          // supplies the fallback canvas during a transition.
-          archiveBackdrop: false,
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: Stack(
+  Widget _buildWorkspace(BuildContext context) {
+    final themeBrightness = Theme.of(context).brightness;
+    final themeDark = themeBrightness == Brightness.dark;
+    return LibraryWorkspace(
+      reduceMotion: widget.state.reduceMotion,
+      child: PopScope<void>(
+        canPop: !_searchMounted,
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop && _searchMounted) _closeSearch();
+        },
+        child: lgw.GlassContentAwareScope(
+          key: _contentAwareKey,
+          sampleInterval: const Duration(milliseconds: 240),
+          flipDuration: const Duration(milliseconds: 180),
+          lightToDarkThreshold: 0.52,
+          darkToLightThreshold: 0.55,
+          backgroundColor: themeDark
+              ? ArchiveDesign.darkBackground
+              : ArchiveDesign.background,
+          child: Scaffold(
+            body: Atmosphere(
+              // Each tab/search paints its own archive diagram; the shell only
+              // supplies the fallback canvas during a transition.
+              archiveBackdrop: false,
+              child: lgw.GlassBackdropGroup.hoisted(
+                backdrop: Stack(
+                  fit: StackFit.expand,
                   children: [
                     Positioned.fill(
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          for (var i = 0; i < _pageWidgets.length; i++)
-                            if (i != _tab && i != _outgoingTab) _tabPlane(i),
-                          if (_outgoingTab case final outgoing?)
-                            _tabPlane(outgoing),
-                          _tabPlane(_tab),
-                        ],
+                      child: lgw.GlassContentAwareContent(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            for (var i = 0; i < _pageWidgets.length; i++)
+                              if (i != _tab && i != _outgoingTab)
+                                _tabPlane(i),
+                            if (_outgoingTab case final outgoing?)
+                              _tabPlane(outgoing),
+                            _tabPlane(_tab),
+                          ],
+                        ),
                       ),
                     ),
                     if (_searchMounted)
@@ -501,163 +562,270 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                           ),
                         ),
                       ),
-                    Positioned(
-                      key: const ValueKey('home-pinned-header'),
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: FrostedHeader(
-                        extraHeight: _searchMounted
-                            ? _searchTabsHeight(context)
-                            : 0,
-                        child: _searchMounted
-                            ? Column(
-                                children: [
-                                  SizedBox(
-                                    height: FrostedHeader.toolbarHeight,
-                                    child: _expandedSearchHeader(context),
-                                  ),
-                                  SizedBox(
-                                    height: _searchTabsHeight(context),
-                                    child: _searchTabs(context),
-                                  ),
-                                ],
-                              )
-                            : ArchiveMotionScope(
-                                animation: _pageTransition,
-                                enabled: !_reduceMotion,
-                                child: Row(
-                                  children: [
-                                    Expanded(child: _headers[_tab](context)),
-                                    if (ListeningScope.maybeOf(context)
-                                        case final listening?)
-                                      SelectedValueBuilder<
-                                        ListeningSnapshot,
-                                        Novel?
-                                      >(
-                                        listenable: listening.snapshot,
-                                        select: (session) => session.active
-                                            ? session.novel
-                                            : null,
-                                        builder: (context, novel, _) =>
-                                            novel == null
-                                            ? const SizedBox.shrink()
-                                            : Padding(
-                                                padding: const EdgeInsets.only(
-                                                  left: 4,
-                                                ),
-                                                child: GlassIconButton(
-                                                  key: const ValueKey(
-                                                    'home-listening-entry',
-                                                  ),
-                                                  icon:
-                                                      CupertinoIcons.headphones,
-                                                  label:
-                                                      '正在听书 · ${novel.title}',
-                                                  onPressed: () {
-                                                    // This button does not rebuild at clip boundaries;
-                                                    // opening the panel still uses the live cursor.
-                                                    final session = listening
-                                                        .snapshot
-                                                        .value;
-                                                    if (session.novel == null ||
-                                                        !session.active) {
-                                                      return;
-                                                    }
-                                                    showListeningPanel(
-                                                      context,
-                                                      controller: listening,
-                                                      novel: session.novel!,
-                                                      chapter: session.chapter,
-                                                      paragraph:
-                                                          session
-                                                              .current
-                                                              ?.paragraph ??
-                                                          0,
-                                                      reduceMotion: widget
-                                                          .state
-                                                          .reduceMotion,
-                                                      onOpenReader: (target) =>
-                                                          pushNovelPage<void>(
-                                                            context,
-                                                            ReaderPage(
-                                                              novel:
-                                                                  target.novel,
-                                                              state:
-                                                                  widget.state,
-                                                              repository: widget
-                                                                  .repository,
-                                                              initialChapter:
-                                                                  target
-                                                                      .position
-                                                                      .chapter,
-                                                              initialPosition:
-                                                                  target
-                                                                      .position,
-                                                            ),
-                                                            reduceMotion: widget
-                                                                .state
-                                                                .reduceMotion,
-                                                          ),
-                                                    );
-                                                  },
-                                                ),
-                                              ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                      ),
-                    ),
                   ],
                 ),
-              ),
-              const Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: DockUnderlay(),
-              ),
-              AnimatedBuilder(
-                animation: _searchExpansion,
-                child: Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      22 + MediaQuery.paddingOf(context).left,
-                      0,
-                      22 + MediaQuery.paddingOf(context).right,
-                      DockLayout.bottomPaddingOf(context),
-                    ),
-                    child: LibraryReflowPart(
-                      child: GlassDock(
-                        key: const ValueKey('liquid-dock'),
-                        selectedIndex: _tab,
-                        reduceMotion: widget.state.reduceMotion,
-                        onSelected: _selectTab,
-                        onReselected: _scrollTabToTop,
-                        items: _dockItems,
+                overlay: Positioned.fill(
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        key: const ValueKey('home-pinned-header'),
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: FrostedHeader(
+                          extraHeight: _searchMounted
+                              ? _searchTabsHeight(context)
+                              : 0,
+                          child: _searchMounted
+                              ? Column(
+                                  children: [
+                                    SizedBox(
+                                      height: FrostedHeader.toolbarHeight,
+                                      child: _expandedSearchHeader(context),
+                                    ),
+                                    SizedBox(
+                                      height: _searchTabsHeight(context),
+                                      child: _searchTabs(context),
+                                    ),
+                                  ],
+                                )
+                              : ArchiveMotionScope(
+                                  animation: _pageTransition,
+                                  enabled: !_reduceMotion,
+                                  child: Row(
+                                    children: [
+                                      Expanded(child: _headers[_tab](context)),
+                                      if (ListeningScope.maybeOf(context)
+                                          case final listening?)
+                                        SelectedValueBuilder<
+                                          ListeningSnapshot,
+                                          Novel?
+                                        >(
+                                          listenable: listening.snapshot,
+                                          select: (session) => session.active
+                                              ? session.novel
+                                              : null,
+                                          builder: (context, novel, _) =>
+                                              novel == null
+                                              ? const SizedBox.shrink()
+                                              : Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                        left: 10,
+                                                      ),
+                                                  child: GlassIconButton(
+                                                    key: const ValueKey(
+                                                      'home-listening-entry',
+                                                    ),
+                                                    icon: CupertinoIcons
+                                                        .headphones,
+                                                    label:
+                                                        '正在听书 · ${novel.title}',
+                                                    onPressed: () {
+                                                      // This button does not rebuild at clip boundaries;
+                                                      // opening the panel still uses the live cursor.
+                                                      final session = listening
+                                                          .snapshot
+                                                          .value;
+                                                      if (session.novel ==
+                                                              null ||
+                                                          !session.active) {
+                                                        return;
+                                                      }
+                                                      showListeningPanel(
+                                                        context,
+                                                        controller: listening,
+                                                        novel: session.novel!,
+                                                        chapter:
+                                                            session.chapter,
+                                                        paragraph:
+                                                            session
+                                                                .current
+                                                                ?.paragraph ??
+                                                            0,
+                                                        reduceMotion: widget
+                                                            .state
+                                                            .reduceMotion,
+                                                        onOpenReader:
+                                                            (
+                                                              target,
+                                                            ) => pushNovelPage<void>(
+                                                              context,
+                                                              ReaderPage(
+                                                                novel: target
+                                                                    .novel,
+                                                                state: widget
+                                                                    .state,
+                                                                repository: widget
+                                                                    .repository,
+                                                                initialChapter:
+                                                                    target
+                                                                        .position
+                                                                        .chapter,
+                                                                initialPosition:
+                                                                    target
+                                                                        .position,
+                                                              ),
+                                                              reduceMotion: widget
+                                                                  .state
+                                                                  .reduceMotion,
+                                                            ),
+                                                      );
+                                                    },
+                                                  ),
+                                                ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                        ),
                       ),
-                    ),
-                  ),
-                ),
-                builder: (context, child) => IgnorePointer(
-                  ignoring: _searchMounted,
-                  child: ExcludeSemantics(
-                    excluding: _searchMounted,
-                    child: Opacity(
-                      opacity: 1 - _searchExpansion.value,
-                      child: child,
-                    ),
+                      const Positioned(
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        child: DockUnderlay(),
+                      ),
+                      AnimatedBuilder(
+                        animation: _searchExpansion,
+                        child: Align(
+                          alignment: Alignment.bottomCenter,
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              22 + MediaQuery.paddingOf(context).left,
+                              0,
+                              22 + MediaQuery.paddingOf(context).right,
+                              DockLayout.bottomPaddingOf(context),
+                            ),
+                            child: LibraryReflowPart(
+                              child: Builder(
+                                builder: (context) {
+                                  final highContrast = MediaQuery.highContrastOf(
+                                    context,
+                                  );
+                                  final useGlass =
+                                      PerformanceScope.of(context).glass &&
+                                      !highContrast;
+                                  final adaptiveQuality =
+                                      lgw.GlassAdaptiveScopeData.maybeOf(
+                                        context,
+                                      )?.effectiveQuality ??
+                                      lgw.GlassQuality.premium;
+                                  Widget buildTabBar(double darkAmount) {
+                                    final iconColor = Color.lerp(
+                                      Colors.black,
+                                      Colors.white,
+                                      darkAmount,
+                                    )!;
+                                    final glassColor = Color.lerp(
+                                      const Color(0x18FFFFFF),
+                                      const Color(0x14FFFFFF),
+                                      darkAmount,
+                                    )!;
+                                    final rimLight = 0.94 - 0.14 * darkAmount;
+                                    return lgw.GlassTabBar.bottom(
+                                      key: const ValueKey('liquid-dock'),
+                                      selectedIndex: _tab,
+                                      onTabSelected: (index) {
+                                        if (index == _tab) {
+                                          _scrollTabToTop(index);
+                                        } else {
+                                          _selectTab(index);
+                                        }
+                                      },
+                                      barHeight: 48,
+                                      tabWidth: 88,
+                                      horizontalPadding: 0,
+                                      verticalPadding: 0,
+                                      iconSize: 18,
+                                      labelFontSize: 10.5,
+                                      iconLabelSpacing: 2,
+                                      selectedIconColor: iconColor,
+                                      selectedLabelColor: iconColor,
+                                      unselectedIconColor: iconColor,
+                                      unselectedLabelColor: iconColor,
+                                      indicatorLens:
+                                          lgw.IndicatorLensOptics.native,
+                                      indicatorJelly:
+                                          lgw.IndicatorJellyPhysics.native,
+                                      quality: useGlass
+                                          ? adaptiveQuality
+                                          : lgw.GlassQuality.minimal,
+                                      interactionBehavior:
+                                          widget.state.reduceMotion ||
+                                              MediaQuery.disableAnimationsOf(
+                                                context,
+                                              )
+                                          ? lgw.GlassInteractionBehavior.none
+                                          : lgw.GlassInteractionBehavior.full,
+                                      settings: lgw.LiquidGlassSettings.clear(
+                                        context,
+                                      ).copyWith(
+                                        blur: 2.0,
+                                        glassColor: glassColor,
+                                        rimLight: rimLight,
+                                        saturation: 1.22,
+                                      ),
+                                      tabs: [
+                                        for (final item in _dockItems)
+                                          lgw.GlassTab(
+                                            icon:
+                                                item.icon == CupertinoIcons.book
+                                                ? ArchiveIcon(item.icon)
+                                                : Icon(item.icon),
+                                            label: appText(context, item.label),
+                                            semanticLabel: item.semanticLabel,
+                                          ),
+                                      ],
+                                    );
+                                  }
+
+                                  if (!useGlass) {
+                                    return buildTabBar(themeDark ? 1.0 : 0.0);
+                                  }
+                                  return MediaQuery(
+                                    data: MediaQuery.of(context).copyWith(
+                                      platformBrightness: themeBrightness,
+                                    ),
+                                    child: lgw.GlassContentAwareBrightness(
+                                      brightnessOverride: _themeSettling
+                                          ? _themeDefaultBrightness
+                                          : null,
+                                      gridColumns: 8,
+                                      gridRows: 2,
+                                      builder: (context, _, darkAmount) =>
+                                          buildTabBar(darkAmount),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                        builder: (context, child) {
+                          final opacity = 1 - _searchExpansion.value;
+                          final bar = opacity >= 1.0
+                              ? child!
+                              : Opacity(opacity: opacity, child: child);
+                          return IgnorePointer(
+                            ignoring: _searchMounted,
+                            child: ExcludeSemantics(
+                              excluding: _searchMounted,
+                              child: bar,
+                            ),
+                          );
+                        },
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _expandedSearchHeader(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) => AnimatedBuilder(
@@ -5477,7 +5645,7 @@ class _ReaderPageState extends State<ReaderPage>
     } catch (_) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
-          showNovelFeedback(context, '本书字体未能加载，请在阅读字体中重新选择');
+          _showFeedback('本书字体未能加载，请在阅读字体中重新选择');
         }
       });
     }
@@ -5670,7 +5838,7 @@ class _ReaderPageState extends State<ReaderPage>
       }
       await _presentReadingMoment();
     } catch (_) {
-      if (mounted) showNovelFeedback(context, '阅读纪念暂未保存，请稍后重试');
+      if (mounted) _showFeedback('阅读纪念暂未保存，请稍后重试');
     } finally {
       _completionPending = false;
     }
@@ -5700,7 +5868,7 @@ class _ReaderPageState extends State<ReaderPage>
         return;
       }
       await showReadingMoment(
-        context,
+        _themedContext,
         moment: moment,
         reduceMotion: widget.state.reduceMotion,
         confetti: widget.state.readingMoments.preferences.confetti,
@@ -5709,7 +5877,7 @@ class _ReaderPageState extends State<ReaderPage>
         ),
       );
     } catch (_) {
-      if (mounted) showNovelFeedback(context, '阅读纪念暂未保存，请稍后重试');
+      if (mounted) _showFeedback('阅读纪念暂未保存，请稍后重试');
     } finally {
       _showingMoment = false;
       if (mounted) _activityOverlay('reading-moment', false);
@@ -5849,6 +6017,31 @@ class _ReaderPageState extends State<ReaderPage>
   late ReaderPaper _paper;
   late bool _hideSystemStatus;
   late bool _showStatusInfo;
+  BuildContext? _readerContext;
+  BuildContext get _themedContext =>
+      _readerContext?.mounted == true ? _readerContext! : context;
+
+  VoidCallback? _showFeedback(
+    String message, {
+    String? actionLabel,
+    FutureOr<void> Function()? action,
+    String actionFailure = '操作保存失败，请重试',
+    ValueListenable<double>? headerVisibility,
+    Duration? duration,
+    HapticCue? haptic,
+    bool reduceMotion = false,
+  }) => showNovelFeedback(
+    _themedContext,
+    message,
+    actionLabel: actionLabel,
+    action: action,
+    actionFailure: actionFailure,
+    headerVisibility: headerVisibility,
+    duration: duration,
+    haptic: haptic,
+    reduceMotion: reduceMotion,
+  );
+
   Widget _readerSurface(Widget child) => ReaderAppearance(
     state: widget.state,
     bookId: widget.novel.id,
@@ -6288,7 +6481,7 @@ class _ReaderPageState extends State<ReaderPage>
         target.position,
       );
       if (chapter == null) {
-        showNovelFeedback(context, '正在听的章节暂未就绪，请稍后重试');
+        _showFeedback('正在听的章节暂未就绪，请稍后重试');
         return;
       }
       _stopAutoScroll();
@@ -6381,8 +6574,7 @@ class _ReaderPageState extends State<ReaderPage>
         if (mounted &&
             ModalRoute.of(context)?.isCurrent != false &&
             _listening?.snapshot.value.error == error) {
-          showNovelFeedback(
-            context,
+          _showFeedback(
             error!,
             actionLabel: '听书',
             action: _listen,
@@ -6473,7 +6665,7 @@ class _ReaderPageState extends State<ReaderPage>
       _listeningTarget = null;
       _listeningChanged();
     } catch (_) {
-      if (mounted) showNovelFeedback(context, '跟随设置保存失败，请重试');
+      if (mounted) _showFeedback('跟随设置保存失败，请重试');
     } finally {
       _enablingFollow = false;
     }
@@ -6667,7 +6859,7 @@ class _ReaderPageState extends State<ReaderPage>
     _pendingChapter = index;
     final hint = Timer(const Duration(milliseconds: 500), () {
       if (mounted && ticket == _chapterSwitchTicket) {
-        showNovelFeedback(context, '正在准备章节，当前正文仍可阅读');
+        _showFeedback('正在准备章节，当前正文仍可阅读');
       }
     });
     try {
@@ -6689,7 +6881,7 @@ class _ReaderPageState extends State<ReaderPage>
     } catch (error) {
       if (!mounted || ticket != _chapterSwitchTicket) return;
       _showChrome(true);
-      showNovelFeedback(context, '章节未能载入，当前正文已保留，请重试');
+      _showFeedback('章节未能载入，当前正文已保留，请重试');
     } finally {
       hint.cancel();
       if (ticket == _chapterSwitchTicket) _pendingChapter = null;
@@ -7148,7 +7340,7 @@ class _ReaderPageState extends State<ReaderPage>
     if (changed) {
       unawaited(
         widget.state.setReaderChromeVisible(visible).catchError((Object _) {
-          if (mounted) showNovelFeedback(context, '控件显示偏好未保存，请重试');
+          if (mounted) _showFeedback('控件显示偏好未保存，请重试');
         }),
       );
     }
@@ -7182,7 +7374,7 @@ class _ReaderPageState extends State<ReaderPage>
         if (!mounted || !_ready || _chromeTarget || route?.isCurrent == false) {
           return;
         }
-        _dismissChromeHint = showNovelFeedback(context, '点击屏幕显示控件');
+        _dismissChromeHint = _showFeedback('点击屏幕显示控件');
         unawaited(
           widget.state.markReaderChromeHintSeen().catchError((Object _) {}),
         );
@@ -7361,7 +7553,7 @@ class _ReaderPageState extends State<ReaderPage>
       });
     } catch (_) {
       if (!automatic && mounted && chapter == _chapter) {
-        showNovelFeedback(context, '插图暂未更新成功，正文已保留，可稍后重试');
+        _showFeedback('插图暂未更新成功，正文已保留，可稍后重试');
       }
     } finally {
       if (mounted && generation == _contentGeneration) {
@@ -7534,7 +7726,7 @@ class _ReaderPageState extends State<ReaderPage>
         AppHaptics.play(context, HapticCue.action);
         _openBookTarget(target);
       } else {
-        showNovelFeedback(context, '原书链接的目标暂时无法定位', haptic: HapticCue.error);
+        _showFeedback('原书链接的目标暂时无法定位', haptic: HapticCue.error);
       }
       return;
     }
@@ -8397,7 +8589,7 @@ class _ReaderPageState extends State<ReaderPage>
                 bookId: widget.novel.id,
               )
               .catchError((Object _) {
-                if (mounted) showNovelFeedback(context, '排版设置保存失败，请重试');
+                if (mounted) _showFeedback('排版设置保存失败，请重试');
               }),
         );
       }
@@ -8414,7 +8606,7 @@ class _ReaderPageState extends State<ReaderPage>
             bookId: widget.novel.id,
           )
           .catchError((Object _) {
-            if (mounted) showNovelFeedback(context, '排版设置保存失败，请重试');
+            if (mounted) _showFeedback('排版设置保存失败，请重试');
           }),
     );
   }
@@ -8435,7 +8627,7 @@ class _ReaderPageState extends State<ReaderPage>
           .catchError((Object _) {
             if (mounted) {
               _restoring = false;
-              showNovelFeedback(context, '阅读偏好保存失败，请重试');
+              _showFeedback('阅读偏好保存失败，请重试');
             }
           }),
     );
@@ -8626,7 +8818,7 @@ class _ReaderPageState extends State<ReaderPage>
     if (_savingQuote) return;
     final position = _quotePosition(selected);
     if (position == null || selected.ranges.isEmpty) {
-      showNovelFeedback(context, '暂时无法定位完整选区，请重新选择');
+      _showFeedback('暂时无法定位完整选区，请重新选择');
       return;
     }
     final ranges = <ReaderUnderlineRange>[];
@@ -8639,7 +8831,7 @@ class _ReaderPageState extends State<ReaderPage>
                 _cachedDisplay(chapter)?.content ??
                 _preparedContent[chapter];
       if (content == null) {
-        showNovelFeedback(context, '暂时无法定位完整选区，请重新选择');
+        _showFeedback('暂时无法定位完整选区，请重新选择');
         return;
       }
       ranges.add(
@@ -8687,11 +8879,10 @@ class _ReaderPageState extends State<ReaderPage>
         color: ReaderMarkColor.rose,
         note: existing?.note ?? '',
       );
-      if (mounted) showNovelFeedback(context, '已划线并保存到书签');
+      if (mounted) _showFeedback('已划线并保存到书签');
     } catch (error) {
       if (mounted) {
-        showNovelFeedback(
-          context,
+        _showFeedback(
           error is FormatException ? error.message : '书签保存失败，请重试',
         );
       }
@@ -8711,7 +8902,7 @@ class _ReaderPageState extends State<ReaderPage>
       final launcher = widget.dictionaryLauncher;
       if (launcher != null) {
         if (!await launcher(text) && mounted) {
-          showNovelFeedback(context, '词典暂时无法打开，请重试');
+          _showFeedback('词典暂时无法打开，请重试');
         }
       } else {
         await showReaderDictionarySheet(
@@ -8722,7 +8913,7 @@ class _ReaderPageState extends State<ReaderPage>
         );
       }
     } catch (_) {
-      if (mounted) showNovelFeedback(context, '词典暂时无法打开，请重试');
+      if (mounted) _showFeedback('词典暂时无法打开，请重试');
     }
   }
 
@@ -8804,24 +8995,25 @@ class _ReaderPageState extends State<ReaderPage>
       reduceMotion: widget.state.reduceMotion,
     );
     if (mounted && inserted == true) {
-      showNovelFeedback(context, '已嵌入段落之后，长按插图可移除');
+      _showFeedback('已嵌入段落之后，长按插图可移除');
     }
   }
 
   Future<void> _removePlacedIllustration(String id) async {
     if (!await confirmNovelAction(
-      context,
+      _themedContext,
       title: '移除此处插图？',
       message: '仅移除正文中的排版位置，卷末原图和正文保留。',
       confirmLabel: '移除插图位置',
       reduceMotion: widget.state.reduceMotion,
+      surfaceWrapper: _readerSurface,
     )) {
       return;
     }
     try {
       await widget.state.removeIllustration(widget.novel.id, id);
     } catch (_) {
-      if (mounted) showNovelFeedback(context, '插图位置移除失败，请重试');
+      if (mounted) _showFeedback('插图位置移除失败，请重试');
     }
   }
 
@@ -9049,7 +9241,7 @@ class _ReaderPageState extends State<ReaderPage>
     if (_exitRequestedAt == null ||
         now.difference(_exitRequestedAt!) > const Duration(seconds: 2)) {
       _exitRequestedAt = now;
-      showNovelFeedback(context, '再滑动一次退出阅读', headerVisibility: _chrome);
+      _showFeedback('再滑动一次退出阅读', headerVisibility: _chrome);
       return;
     }
     dismissNovelFeedback(context);
@@ -9158,7 +9350,10 @@ class _ReaderPageState extends State<ReaderPage>
         bookId: widget.novel.id,
         appTheme: appTheme,
         child: Builder(
-          builder: (context) => _readerScaffold(context, chapter, appDark),
+          builder: (context) {
+            _readerContext = context;
+            return _readerScaffold(context, chapter, appDark);
+          },
         ),
       ),
     );
@@ -9492,7 +9687,8 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
-  Widget _readerAction({
+  Widget _readerAction(
+    BuildContext context, {
     required Key key,
     required IconData icon,
     required String label,
@@ -9694,6 +9890,7 @@ class _ReaderPageState extends State<ReaderPage>
                           child: Row(
                             children: [
                               _readerAction(
+                                context,
                                 key: const ValueKey('reader-catalogue-entry'),
                                 icon: CupertinoIcons.list_bullet,
                                 label: '目录',
@@ -9702,6 +9899,7 @@ class _ReaderPageState extends State<ReaderPage>
                                     : _catalogue,
                               ),
                               _readerAction(
+                                context,
                                 key: const ValueKey('reader-bookmarks-entry'),
                                 icon: CupertinoIcons.bookmark,
                                 label: '书签',
@@ -9711,6 +9909,7 @@ class _ReaderPageState extends State<ReaderPage>
                                 ),
                               ),
                               _readerAction(
+                                context,
                                 key: const ValueKey('reader-settings-entry'),
                                 icon: CupertinoIcons.textformat,
                                 label: '外观',
@@ -9719,6 +9918,7 @@ class _ReaderPageState extends State<ReaderPage>
                                 ),
                               ),
                               _readerAction(
+                                context,
                                 key: const ValueKey('reader-operations-entry'),
                                 icon: CupertinoIcons.slider_horizontal_3,
                                 label: '操作',
@@ -9727,12 +9927,14 @@ class _ReaderPageState extends State<ReaderPage>
                                 ),
                               ),
                               _readerAction(
+                                context,
                                 key: const ValueKey('reader-find-entry'),
                                 icon: CupertinoIcons.search,
                                 label: '查找',
                                 onPressed: _ready ? _findInChapter : null,
                               ),
                               _readerAction(
+                                context,
                                 key: const ValueKey('reader-night-entry'),
                                 icon: dark
                                     ? CupertinoIcons.sun_max

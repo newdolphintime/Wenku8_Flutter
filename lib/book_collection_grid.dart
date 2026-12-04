@@ -4,8 +4,8 @@ import 'app_ui.dart';
 import 'book_collection_layout.dart';
 import 'book_source_badge.dart';
 import 'catalog.dart';
-import 'local_library_preferences.dart';
 import 'book_grid_density.dart';
+import 'performance_preferences.dart';
 
 /// The cover is an uninterrupted reading target; actions live below the title.
 /// Height follows readable text instead of clipping larger accessibility text.
@@ -26,36 +26,57 @@ class BookGridTile extends StatelessWidget {
   final Object? coverHeroTag;
   final String? sourceLabel, progress;
 
-  Widget _cover(double width, double height) => SizedBox(
-    height: height,
-    child: Center(
-      child: SizedBox(
-        width: width,
-        height: height,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Semantics(
-              label: book.title,
-              image: true,
-              child: NovelCover(
-                book,
-                width: width,
-                height: height,
-                heroTag: coverHeroTag,
+  Widget _cover(BuildContext context, double width, double height) {
+    final showGlow =
+        book.coverUrl != null &&
+        PerformanceScope.of(context).glass &&
+        !MediaQuery.highContrastOf(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: height,
+          child: Center(
+            child: SizedBox(
+              width: width,
+              height: height,
+              child: Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.none,
+                children: [
+                  if (showGlow)
+                    Positioned(
+                      left: width * 0.08,
+                      right: width * 0.08,
+                      bottom: -4,
+                      height: 16,
+                      child: CoverBottomGlow(novel: book, width: width),
+                    ),
+                  Semantics(
+                    label: book.title,
+                    image: true,
+                    child: NovelCover(
+                      book,
+                      width: width,
+                      height: height,
+                      heroTag: coverHeroTag,
+                    ),
+                  ),
+                  if (sourceLabel != null)
+                    Positioned(
+                      top: 4,
+                      right: 4,
+                      child: BookSourceBadge(sourceLabel!),
+                    ),
+                ],
               ),
             ),
-            if (sourceLabel != null)
-              Positioned(
-                top: 4,
-                right: 4,
-                child: BookSourceBadge(sourceLabel!),
-              ),
-          ],
+          ),
         ),
-      ),
-    ),
-  );
+        const SizedBox(height: 10),
+      ],
+    );
+  }
 
   Widget _metadata(BuildContext context, {double? height}) => SizedBox(
     key: ValueKey('grid-metadata-${book.id}'),
@@ -67,35 +88,21 @@ class BookGridTile extends StatelessWidget {
             onTap: onTap,
             child: SizedBox(
               height: height,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AppText(
-                    LocalLibraryPreferences.authorName(book.author),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      height: 1.4,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  if (progress != null) ...[
-                    const SizedBox(height: 4),
-                    AppText(
-                      progress!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.4,
-                        color: Theme.of(context).colorScheme.primary,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: progress == null
+                    ? const SizedBox.shrink()
+                    : AppText(
+                        progress!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.4,
+                          fontWeight: FontWeight.w400,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
                       ),
-                    ),
-                  ],
-                ],
               ),
             ),
           ),
@@ -124,8 +131,7 @@ class BookGridTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              _cover(coverWidth, coverHeight),
-              const SizedBox(height: 10),
+              _cover(context, coverWidth, coverHeight),
               SizedBox(
                 height: geometry?.viewport.titleHeight,
                 child: AppText(
@@ -133,16 +139,16 @@ class BookGridTile extends StatelessWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    height: 1.4,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w400,
+                    height: 1.38,
                   ),
                 ),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 2),
         _metadata(context, height: geometry?.viewport.footerHeight),
       ],
     ),

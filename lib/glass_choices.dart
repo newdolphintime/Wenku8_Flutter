@@ -32,7 +32,7 @@ class GlassChoiceGroup<T> extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Padding(
-        padding: const EdgeInsets.only(top: 14, bottom: 4),
+        padding: const EdgeInsets.only(top: 16, bottom: 8),
         child: AppText(
           label,
           style: TextStyle(fontSize: labelSize, fontWeight: FontWeight.w600),
@@ -50,7 +50,7 @@ class GlassChoiceGroup<T> extends StatelessWidget {
                 ? 1
                 : columns!;
             return _choices(
-              width: (constraints.maxWidth - 8 * (count - 1)) / count,
+              width: (constraints.maxWidth - 10 * (count - 1)) / count,
             );
           },
         ),
@@ -58,7 +58,8 @@ class GlassChoiceGroup<T> extends StatelessWidget {
   );
 
   Widget _choices({double? width}) => Wrap(
-    spacing: 8,
+    spacing: 10,
+    runSpacing: 6,
     children: [
       for (final entry in options.entries)
         SizedBox(
@@ -78,7 +79,7 @@ class GlassChoiceGroup<T> extends StatelessWidget {
                 children: [
                   if (leading != null) ...[
                     leading!(entry.key),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 7),
                   ],
                   Flexible(
                     child: AppText(

@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/material.dart' show Theme;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'easy_glass.dart';
 import 'glass_sampling_budget.dart';
@@ -275,13 +276,18 @@ class _NativeGlassGroupState extends State<NativeGlassGroup> {
       group: enabled ? _group : null,
       child: widget.child,
     );
-    return NativeEffects.easyGlass
+    final batched = NativeEffects.easyGlass
         ? LiquidGlassBatch(
             enabled: enabled,
             preserveMemberClip: widget.preserveMemberClip,
             child: scope,
           )
         : scope;
+    return lgw.GlassBackdropGroup(
+      enabled: enabled,
+      joinEnclosing: widget.inherit,
+      child: batched,
+    );
   }
 
   @override

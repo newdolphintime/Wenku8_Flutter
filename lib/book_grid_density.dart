@@ -77,9 +77,9 @@ class BookGridViewport {
   final double width, height;
   final double titleHeight, authorHeight, progressHeight, minimumCellWidth;
   final double retryHeight, statusHeight;
-  double get footerHeight => math.max(48.0, authorHeight + 4 + progressHeight);
+  double get footerHeight => math.max(48.0, progressHeight);
   double get metadataHeight => math.max(
-    10 + titleHeight + 4 + footerHeight,
+    10 + titleHeight + 2 + footerHeight,
     10 + titleHeight + 4 + retryHeight,
   );
   double get minimumRowHeight =>
