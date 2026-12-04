@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'app_ui.dart';
 import 'library_toolbar.dart';
@@ -45,11 +46,14 @@ class BookCollectionRegionToolbar extends StatelessWidget {
           ),
           if (onLayout != null) ...[
             const SizedBox(width: 12),
-            GlassTextButton(
-              key: layoutKey,
-              compact: true,
-              onPressed: onLayout,
-              child: const AppText('整体布局'),
+            lgw.InheritedGlassSurfaceStyle(
+              surfaceStyle: lgw.GlassSurfaceStyle.solid,
+              child: GlassTextButton(
+                key: layoutKey,
+                compact: true,
+                onPressed: onLayout,
+                child: const AppText('整体布局'),
+              ),
             ),
           ],
         ],

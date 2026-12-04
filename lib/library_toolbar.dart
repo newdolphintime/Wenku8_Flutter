@@ -1,10 +1,10 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 import 'app_ui.dart';
 import 'glass_choices.dart';
 import 'book_grid_density.dart';
 import 'book_grid_density_controls.dart';
-import 'native_effects.dart';
 
 /// A single quiet line shared by the separate and merged libraries.
 class LibraryToolbar extends StatelessWidget {
@@ -33,14 +33,6 @@ class LibraryToolbar extends StatelessWidget {
   final Key? categoryKey, optionsKey, viewKey, manageKey;
   @override
   Widget build(BuildContext context) {
-    var shareInput = const bool.fromEnvironment(
-      'GLASS_TOOLBAR_BATCH',
-      defaultValue: true,
-    );
-    assert(() {
-      shareInput = shareInput && !debugDisableBatch;
-      return true;
-    }());
     final textScaler = MediaQuery.textScalerOf(context);
     final compact = CompactMainPageControls.of(context);
     final countLabel = loading
@@ -52,13 +44,11 @@ class LibraryToolbar extends StatelessWidget {
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           );
-    // These clear controls occupy separate lanes over the same completed row
-    // background. Share its input while keeping each original outline clip.
-    // The group is local: pushed sheets keep their own backdrop and sizing.
-    return NativeGlassGroup(
-      inherit: false,
-      preserveMemberClip: true,
-      enabled: shareInput,
+    // Scrolling toolbars sit over the static page canvas rather than live
+    // passing book covers; using static frosted glass avoids per-frame offscreen
+    // blur and shader backdrop copies during fast vertical flings.
+    return lgw.InheritedGlassSurfaceStyle(
+      surfaceStyle: lgw.GlassSurfaceStyle.solid,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final separateCount =

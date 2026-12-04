@@ -125,11 +125,9 @@ Future<void> main() async {
       : null;
   runApp(
     lgw.LiquidGlassWidgets.wrap(
-      adaptiveQuality: true,
-      adaptiveConfig: const lgw.GlassAdaptiveScopeConfig(
-        initialQuality: lgw.GlassQuality.premium,
-        frostStep: true,
-      ),
+      // Keep pinned header/dock glass locked at a consistent tier instead of
+      // swapping InheritedAdaptiveQuality mid-scroll and rebuilding all glass.
+      adaptiveQuality: false,
       respectSystemAccessibility: true,
       brightnessResolver: Theme.maybeBrightnessOf,
       theme: const lgw.GlassThemeData.ios27(),

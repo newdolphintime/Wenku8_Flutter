@@ -28,6 +28,21 @@ class LocalBookMedia {
     _revisions.clear();
     _covers.clear();
     _coverPending.clear();
+    _coverFilePaths.clear();
+    final droppedCovers = List<_QueuedCoverRead>.of(_coverQueue);
+    _coverQueue.clear();
+    for (final job in droppedCovers) {
+      if (!job.completer.isCompleted) {
+        job.completer.completeError(const FormatException('书库已重载'));
+      }
+    }
+    final droppedSlots = List<_QueuedCoverSlot>.of(_coverSlotQueue);
+    _coverSlotQueue.clear();
+    for (final slot in droppedSlots) {
+      if (!slot.granted.isCompleted) {
+        slot.granted.completeError(const FormatException('书库已重载'));
+      }
+    }
     final dropped = Map<String, Completer<Uint8List>>.of(_coalesceQueue);
     _coalesceQueue.clear();
     _coalesceScheduled = false;
@@ -89,9 +104,15 @@ class LocalBookMedia {
   static final _coalesceQueue = <String, Completer<Uint8List>>{};
   static bool _coalesceScheduled = false;
   static const _maxCoverBytes = 32 * 1024 * 1024;
-  static const _maxCoverEntries = 256;
+  static const _maxCoverEntries = 320;
+  static const _maxCoverPathEntries = 512;
+  static const _maxConcurrentCoverReads = 4;
   static final _covers = <String, _LocalCoverEntry>{};
+  static final _coverFilePaths = <String, String?>{};
   static final _coverPending = <String, Future<Uint8List>>{};
+  static final _coverQueue = <_QueuedCoverRead>[];
+  static final _coverSlotQueue = <_QueuedCoverSlot>[];
+  static int _activeCoverReads = 0;
   static int _coverBytes = 0;
 
   @visibleForTesting
@@ -123,6 +144,23 @@ class LocalBookMedia {
       _coverBytes -= _covers.remove(url)!.bytes.length;
     }
     _coverPending.removeWhere((url, _) => belongs(url));
+    _coverFilePaths.removeWhere((url, _) => belongs(url));
+    for (var i = _coverQueue.length - 1; i >= 0; i--) {
+      if (belongs(_coverQueue[i].source)) {
+        final dropped = _coverQueue.removeAt(i);
+        if (!dropped.completer.isCompleted) {
+          dropped.completer.completeError(const LocalMediaCancelledException());
+        }
+      }
+    }
+    for (var i = _coverSlotQueue.length - 1; i >= 0; i--) {
+      if (belongs(_coverSlotQueue[i].source)) {
+        final dropped = _coverSlotQueue.removeAt(i);
+        if (!dropped.granted.isCompleted) {
+          dropped.granted.completeError(const LocalMediaCancelledException());
+        }
+      }
+    }
     _pending.removeWhere((url, _) => belongs(url));
     _promotedPending.removeWhere(belongs);
     _sizePending.removeWhere((url, _) => belongs(url));
@@ -566,11 +604,27 @@ class LocalBookMedia {
 
   /// Older EPUBs can use img-N.jpg as their cover. Cache by role, not filename;
   /// otherwise every reader return rereads/redecodes it and restarts arrival.
+  /// Uncached misses flow through a concurrency-capped LIFO queue so fast
+  /// scrolling does not flood disk/EPUB ZIP handles or spike GC pauses.
   static Future<Uint8List> loadCover(String source) {
     if (_touch(source) case final entry?) return entry.future;
-    if (_coverPending[source] case final future?) return future;
+    if (_coverPending[source] case final future?) {
+      for (var i = _coverQueue.length - 1; i >= 0; i--) {
+        if (_coverQueue[i].source == source) {
+          final job = _coverQueue.removeAt(i);
+          _coverQueue.add(job);
+          break;
+        }
+      }
+      return future;
+    }
+    final uri = Uri.tryParse(source);
+    if (root == null || uri == null || !valid(uri)) {
+      return Future.error(const FormatException('本地插图地址无效'));
+    }
+    final completer = Completer<Uint8List>();
     late final Future<Uint8List> future;
-    future = _loadSource(source)
+    future = completer.future
         .then((bytes) {
           // An import/relink may evict the source while its old read completes.
           if (identical(_coverPending[source], future)) {
@@ -584,7 +638,104 @@ class LocalBookMedia {
           }
         });
     _coverPending[source] = future;
+    _coverQueue.add(_QueuedCoverRead(source, completer));
+    _pumpCoverQueue();
     return future;
+  }
+
+  static void forgetCoverFilePath(String source) {
+    _coverFilePaths.remove(source);
+  }
+
+  /// Resolves an on-disk loose cover file path so Flutter's image decoder can
+  /// open it directly via `ImmutableBuffer.fromFilePath` without allocating or
+  /// copying multi-MB `Uint8List` buffers on the Dart UI heap.
+  static Future<String?> resolveCoverFilePath(String source) async {
+    final directory = root;
+    final uri = Uri.tryParse(source);
+    if (directory == null || uri == null || !valid(uri)) return null;
+    if (_coverFilePaths.containsKey(source)) {
+      final hit = _coverFilePaths.remove(source);
+      _coverFilePaths[source] = hit;
+      return hit;
+    }
+    final generation = revisionOf(source);
+    final path = '${directory.path}/${uri.host}${uri.path}';
+    final file = File(path);
+    String? resolved;
+    try {
+      if (await file.exists()) {
+        final length = await file.length();
+        if (length > 0 && length <= maxLocalEpubImageBytes) {
+          resolved = path;
+        }
+      }
+    } on FileSystemException {
+      return null;
+    }
+    if (identical(root, directory) && revisionOf(source) == generation) {
+      _coverFilePaths.remove(source);
+      while (_coverFilePaths.length >= _maxCoverPathEntries) {
+        _coverFilePaths.remove(_coverFilePaths.keys.first);
+      }
+      _coverFilePaths[source] = resolved;
+    }
+    return resolved;
+  }
+
+  /// Runs a direct file-backed cover decode under the shared LIFO concurrency
+  /// cap so scrolling fast through loose cover files never floods decoder threads.
+  static Future<T> withCoverReadSlot<T>(
+    String source,
+    Future<T> Function() task,
+  ) async {
+    if (_activeCoverReads < _maxConcurrentCoverReads) {
+      _activeCoverReads++;
+    } else {
+      final slot = _QueuedCoverSlot(source, Completer<void>());
+      _coverSlotQueue.add(slot);
+      await slot.granted.future;
+    }
+    try {
+      return await task();
+    } finally {
+      _activeCoverReads--;
+      _pumpCoverQueue();
+    }
+  }
+
+  static void _pumpCoverQueue() {
+    while (_activeCoverReads < _maxConcurrentCoverReads) {
+      if (_coverSlotQueue.isNotEmpty) {
+        final slot = _coverSlotQueue.removeLast();
+        if (slot.granted.isCompleted) continue;
+        _activeCoverReads++;
+        slot.granted.complete();
+        continue;
+      }
+      if (_coverQueue.isEmpty) break;
+      final job = _coverQueue.removeLast();
+      if (job.completer.isCompleted) continue;
+      if (_touch(job.source) case final cached?) {
+        job.completer.complete(cached.bytes);
+        continue;
+      }
+      _activeCoverReads++;
+      unawaited(
+        _loadSource(job.source)
+            .then((bytes) {
+              if (!job.completer.isCompleted) job.completer.complete(bytes);
+            }, onError: (Object error, StackTrace stack) {
+              if (!job.completer.isCompleted) {
+                job.completer.completeError(error, stack);
+              }
+            })
+            .whenComplete(() {
+              _activeCoverReads--;
+              _pumpCoverQueue();
+            }),
+      );
+    }
   }
 
   static void _rememberCover(
@@ -641,4 +792,16 @@ class _LocalCoverEntry {
   const _LocalCoverEntry(this.bytes, this.future);
   final Uint8List bytes;
   final Future<Uint8List> future;
+}
+
+class _QueuedCoverRead {
+  const _QueuedCoverRead(this.source, this.completer);
+  final String source;
+  final Completer<Uint8List> completer;
+}
+
+class _QueuedCoverSlot {
+  const _QueuedCoverSlot(this.source, this.granted);
+  final String source;
+  final Completer<void> granted;
 }

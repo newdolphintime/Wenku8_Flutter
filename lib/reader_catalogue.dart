@@ -188,13 +188,16 @@ class _ReaderCatalogueState extends State<ReaderCatalogue>
               label: _searchOpen ? '收起搜索' : '搜索目录',
               onPressed: _toggleSearch,
             ),
+            const SizedBox(width: 8),
             GlassTextButton(
               key: const ValueKey('reader-catalogue-order'),
               compact: true,
+              circle: true,
               selected: _reversed,
               onPressed: _toggleOrder,
               child: AppText(_reversed ? '倒序' : '正序'),
             ),
+            const SizedBox(width: 8),
             GlassIconButton(
               icon: CupertinoIcons.xmark,
               label: '关闭目录',

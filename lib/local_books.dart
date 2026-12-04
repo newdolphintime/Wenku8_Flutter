@@ -2256,8 +2256,30 @@ class LocalBookStore extends ChangeNotifier
   @override
   Listenable get importWarningChanges => this;
 
+  bool _rawSourceHasImportIssues(int original) {
+    final stored = _sources[original]?['epubImportIssues'];
+    if (stored is! List || stored.isEmpty) return false;
+    for (final raw in stored) {
+      if (raw is Map && raw['path'] is String && raw['reason'] is String) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  bool hasImportIssues(int id) {
+    final series = _series[id];
+    if (series == null) return _rawSourceHasImportIssues(id);
+    for (final volume in series.volumes) {
+      if (_rawSourceHasImportIssues(volume.bookId)) return true;
+    }
+    return false;
+  }
+
   @override
   List<LocalBookImportIssue> importIssues(int id) {
+    if (!hasImportIssues(id)) return const <LocalBookImportIssue>[];
     final originals = _series[id]?.volumes.map((v) => v.bookId) ?? [id];
     final issues = <LocalBookImportIssue>[];
     for (final original in originals) {
@@ -2291,12 +2313,24 @@ class LocalBookStore extends ChangeNotifier
     return List.unmodifiable(issues);
   }
 
-  bool isIncompleteBook(int id) => importIssues(id).isNotEmpty;
+  bool isIncompleteBook(int id) => hasImportIssues(id);
 
   @override
-  bool shouldShowImportWarning(int id) => importIssues(
-    id,
-  ).any((issue) => _sources[issue.bookId]?['hideImportWarning'] != true);
+  bool shouldShowImportWarning(int id) {
+    final series = _series[id];
+    if (series == null) {
+      return _sources[id]?['hideImportWarning'] != true &&
+          _rawSourceHasImportIssues(id);
+    }
+    for (final volume in series.volumes) {
+      final original = volume.bookId;
+      if (_sources[original]?['hideImportWarning'] != true &&
+          _rawSourceHasImportIssues(original)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   @override
   Future<void> setImportWarningHidden(int id, bool hidden) async {

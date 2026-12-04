@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show Listenable;
 
 abstract interface class LocalBookImportWarningAccess {
+  bool hasImportIssues(int id);
   List<LocalBookImportIssue> importIssues(int id);
   bool shouldShowImportWarning(int id);
   Future<void> setImportWarningHidden(int id, bool hidden);

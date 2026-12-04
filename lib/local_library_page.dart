@@ -976,32 +976,34 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                     ),
                   if (shelf)
                     SliverToBoxAdapter(
-                      child: ArchiveFileCarousel(
-                        key: ValueKey((
-                          'local-shelf',
-                          independent
-                              ? organization!.shelfContent.record
-                              : (
-                                  organization!.selected,
-                                  organization.readingFilter,
-                                  organization.sort,
-                                  _search.text,
+                      child: RepaintBoundary(
+                        child: ArchiveFileCarousel(
+                          key: ValueKey((
+                            'local-shelf',
+                            independent
+                                ? organization!.shelfContent.record
+                                : (
+                                    organization!.selected,
+                                    organization.readingFilter,
+                                    organization.sort,
+                                    _search.text,
+                                  ),
+                            independent ? _shelfCategory(organization) : null,
+                          )),
+                          books: featured
+                              .take(
+                                organization.shelfPreferences.featuredCount(
+                                  featured.length,
                                 ),
-                          independent ? _shelfCategory(organization) : null,
-                        )),
-                        books: featured
-                            .take(
-                              organization.shelfPreferences.featuredCount(
-                                featured.length,
-                              ),
-                            )
-                            .toList(),
-                        repeatFill: organization.shelfPreferences.repeatFill,
-                        library: widget.state,
-                        reduceMotion: widget.state.reduceMotion,
-                        animateEntrance: true,
-                        chromeHorizontalPadding: 24,
-                        onOpen: _open,
+                              )
+                              .toList(),
+                          repeatFill: organization.shelfPreferences.repeatFill,
+                          library: widget.state,
+                          reduceMotion: widget.state.reduceMotion,
+                          animateEntrance: true,
+                          chromeHorizontalPadding: 24,
+                          onOpen: _open,
+                        ),
                       ),
                     ),
                   if (mixed)

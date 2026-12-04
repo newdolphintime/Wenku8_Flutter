@@ -100,7 +100,8 @@ class _CoverArrivalState extends State<CoverArrival>
       return;
     }
     if (CoverArrival.wasPresented(widget.identity) ||
-        MediaQuery.disableAnimationsOf(context)) {
+        MediaQuery.disableAnimationsOf(context) ||
+        Scrollable.recommendDeferredLoadingForContext(context)) {
       _finish();
       return;
     }

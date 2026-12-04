@@ -370,150 +370,202 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                     padding: EdgeInsets.symmetric(horizontal: inset),
                     child: ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: metricWidth),
-                      child: ValueListenableBuilder<int>(
-                    valueListenable: _active,
-                    builder: (context, index, _) {
-                      final book = widget.books[index % widget.books.length];
-                      return LiquidGlass(
+                      // Keep the outer LiquidGlass plate hoisted outside
+                      // ValueListenableBuilder and reserve a fixed 2-line title
+                      // height so switching books never resizes the card,
+                      // regenerates its SDF glass geometry, or shifts the
+                      // precedingScrollExtent of the book grid below.
+                      child: LiquidGlass(
                         radius: 22,
                         padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
                         child: lgw.InheritedGlassSurfaceStyle(
                           surfaceStyle: lgw.GlassSurfaceStyle.solid,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (widget.books.length > 1)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 6),
-                                  child: Row(
+                          child: Builder(
+                            builder: (context) {
+                              final titleBoxHeight = math.max(
+                                34.0,
+                                (MediaQuery.textScalerOf(context).scale(17) *
+                                        1.32 *
+                                        2)
+                                    .ceilToDouble(),
+                              );
+                              return ValueListenableBuilder<int>(
+                                valueListenable: _active,
+                                builder: (context, index, _) {
+                                  final book =
+                                      widget.books[index % widget.books.length];
+                                  return Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      ArchiveCode(
-                                        book.isComplete ? '已完结' : '连载中',
-                                      ),
-                                      const Spacer(),
-                                      ArchiveIconButton(
-                                        tooltip: '上一份档案',
-                                        haptic: null,
-                                        onPressed: widget.repeatFill || index > 0
-                                            ? () => _step(-1)
-                                            : null,
-                                        icon: const ArchiveIcon(
-                                          CupertinoIcons.chevron_left,
-                                          size: 13,
-                                        ),
-                                        visualDensity: VisualDensity.compact,
-                                      ),
-                                      Semantics(
-                                        label:
-                                            '第 ${index % widget.books.length + 1} 本，共 ${widget.books.length} 本${widget.repeatFill ? '，循环浏览' : ''}',
-                                        child: ArchiveCode(
-                                          '${(index % widget.books.length + 1).toString().padLeft(2, '0')} / ${widget.books.length.toString().padLeft(2, '0')}',
-                                        ),
-                                      ),
-                                      ArchiveIconButton(
-                                        tooltip: '下一份档案',
-                                        haptic: null,
-                                        onPressed:
-                                            widget.repeatFill ||
-                                                index < widget.books.length - 1
-                                            ? () => _step(1)
-                                            : null,
-                                        icon: const ArchiveIcon(
-                                          CupertinoIcons.chevron_right,
-                                          size: 13,
-                                        ),
-                                        visualDensity: VisualDensity.compact,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              LoadingHandoff(
-                                animation: _entrance,
-                                crossfade: true,
-                                start: .2,
-                                end: .75,
-                                placeholder: const LoadingSkeleton(
-                                  layout: SkeletonLayout.actions,
-                                ),
-                                child: JellyTapSurface(
-                                  key: const ValueKey('archive-shelf-open'),
-                                  // Opening from the cover, caption, or semantics
-                                  // uses the same committed-action feedback in _open.
-                                  haptic: null,
-                                  onTap: () => _open(_pose.focus.round()),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 2,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
+                                      if (widget.books.length > 1)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            bottom: 6,
+                                          ),
+                                          child: Row(
                                             children: [
-                                              AppText(
-                                                book.title,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  fontSize: 17,
-                                                  height: 1.32,
-                                                  fontWeight: FontWeight.w500,
+                                              ArchiveCode(
+                                                book.isComplete ? '已完结' : '连载中',
+                                              ),
+                                              const Spacer(),
+                                              ArchiveIconButton(
+                                                tooltip: '上一份档案',
+                                                haptic: null,
+                                                onPressed:
+                                                    widget.repeatFill ||
+                                                        index > 0
+                                                    ? () => _step(-1)
+                                                    : null,
+                                                icon: const ArchiveIcon(
+                                                  CupertinoIcons.chevron_left,
+                                                  size: 13,
+                                                ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                              ),
+                                              Semantics(
+                                                label:
+                                                    '第 ${index % widget.books.length + 1} 本，共 ${widget.books.length} 本${widget.repeatFill ? '，循环浏览' : ''}',
+                                                child: ArchiveCode(
+                                                  '${(index % widget.books.length + 1).toString().padLeft(2, '0')} / ${widget.books.length.toString().padLeft(2, '0')}',
                                                 ),
                                               ),
-                                              if (widget.books.length <= 1)
-                                                AppText(
-                                                  book.isComplete
-                                                      ? '已完结'
-                                                      : '连载中',
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    height: 1.4,
-                                                    color: Theme.of(context)
-                                                        .colorScheme
-                                                        .onSurfaceVariant,
-                                                  ),
+                                              ArchiveIconButton(
+                                                tooltip: '下一份档案',
+                                                haptic: null,
+                                                onPressed:
+                                                    widget.repeatFill ||
+                                                        index <
+                                                            widget.books.length -
+                                                                1
+                                                    ? () => _step(1)
+                                                    : null,
+                                                icon: const ArchiveIcon(
+                                                  CupertinoIcons.chevron_right,
+                                                  size: 13,
                                                 ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                              ),
                                             ],
                                           ),
                                         ),
-                                        const SizedBox(width: 10),
-                                        Container(
-                                          width: 34,
-                                          height: 34,
-                                          decoration: BoxDecoration(
-                                            shape: BoxShape.circle,
-                                            color: dark
-                                                ? const Color(0x2EFFFFFF)
-                                                : const Color(0xDCFFFFFF),
+                                      LoadingHandoff(
+                                        animation: _entrance,
+                                        crossfade: true,
+                                        start: .2,
+                                        end: .75,
+                                        placeholder: const LoadingSkeleton(
+                                          layout: SkeletonLayout.actions,
+                                        ),
+                                        child: JellyTapSurface(
+                                          key: const ValueKey(
+                                            'archive-shelf-open',
                                           ),
-                                          alignment: Alignment.center,
-                                          child: ArchiveIcon(
-                                            CupertinoIcons.arrow_up_right,
-                                            size: 16,
-                                            color: dark
-                                                ? Colors.white
-                                                : Colors.black,
+                                          // Opening from the cover, caption, or semantics
+                                          // uses the same committed-action feedback in _open.
+                                          haptic: null,
+                                          onTap: () =>
+                                              _open(_pose.focus.round()),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 2,
+                                            ),
+                                            child: Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.center,
+                                              children: [
+                                                Expanded(
+                                                  child: Column(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      SizedBox(
+                                                        height: titleBoxHeight,
+                                                        child: Align(
+                                                          alignment: Alignment
+                                                              .centerLeft,
+                                                          child: AppText(
+                                                            book.title,
+                                                            maxLines: 2,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style:
+                                                                const TextStyle(
+                                                                  fontSize: 17,
+                                                                  height: 1.32,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w500,
+                                                                ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      if (widget.books.length <=
+                                                          1)
+                                                        AppText(
+                                                          book.isComplete
+                                                              ? '已完结'
+                                                              : '连载中',
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: TextStyle(
+                                                            fontSize: 12,
+                                                            height: 1.4,
+                                                            color: Theme.of(
+                                                              context,
+                                                            ).colorScheme.onSurfaceVariant,
+                                                          ),
+                                                        ),
+                                                    ],
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 10),
+                                                Container(
+                                                  width: 34,
+                                                  height: 34,
+                                                  decoration: BoxDecoration(
+                                                    shape: BoxShape.circle,
+                                                    color: dark
+                                                        ? const Color(
+                                                            0x2EFFFFFF,
+                                                          )
+                                                        : const Color(
+                                                            0xDCFFFFFF,
+                                                          ),
+                                                  ),
+                                                  alignment: Alignment.center,
+                                                  child: ArchiveIcon(
+                                                    CupertinoIcons
+                                                        .arrow_up_right,
+                                                    size: 16,
+                                                    color: dark
+                                                        ? Colors.white
+                                                        : Colors.black,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
                                           ),
                                         ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
+                                      ),
+                                    ],
+                                  );
+                                },
+                              );
+                            },
                           ),
                         ),
-                      );
-                    },
+                      ),
+                    ),
                   ),
-                ),
-              ),
                 if (widget.showChrome && wide)
                   ValueListenableBuilder<int>(
                     valueListenable: _active,
@@ -1650,8 +1702,12 @@ class ArchiveShelfSceneRender extends RenderBox
     if (_visibleRevision == _pose.revision) return _visibleSlots;
     _visibleRevision = _pose.revision;
     debugVisibilityCount++;
+    if (_boxes.isEmpty) return _visibleSlots = const [];
+    final halfSpan = _pose.edgeSlots + 2;
+    final minSlot = math.max(0, _pose.focus.floor() - halfSpan);
+    final maxSlot = math.min(_boxes.length - 1, _pose.focus.ceil() + halfSpan);
     return _visibleSlots = [
-      for (var i = 0; i < _boxes.length; i++)
+      for (var i = minSlot; i <= maxSlot; i++)
         if (_viewport.overlaps(_boxes[i].paintBounds.shift(_offset(i)))) i,
     ];
   }

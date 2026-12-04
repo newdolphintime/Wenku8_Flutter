@@ -16,16 +16,40 @@ abstract final class BookCollectionLayout {
       ((width + gap) / (272 + gap)).floor().clamp(1, 3);
   static int gridColumnsFor(double width) =>
       ((width + gridGap) / (100 + gridGap)).floor().clamp(1, 6);
-  // Preserve visible books and network prefetch. A wider list must not also
-  // multiply its speculative offscreen widget/image work by its column count.
+  // Preserve visible books and prefetch roughly one row ahead/behind on dense
+  // phone grids without multiplying speculative work on wide multi-column panes.
   static double cacheExtentFor(
     double width, {
     double base = 500,
     bool grid = false,
-  }) => (base / (grid ? gridColumnsFor(width) : columnsFor(width))).clamp(
-    grid ? 64.0 : 128.0,
-    base,
-  );
+  }) {
+    final effectiveBase = grid && base < 480 ? 480.0 : base;
+    return (effectiveBase / (grid ? gridColumnsFor(width) : columnsFor(width)))
+        .clamp(grid ? 220.0 : 180.0, effectiveBase);
+  }
+
+  static BookGridAutoMetrics? autoMetricsOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_BookGridAutoMetricsScope>()
+      ?.metrics;
+}
+
+typedef BookGridAutoMetrics = ({
+  double cellWidth,
+  double rowHeight,
+  double titleHeight,
+  double footerHeight,
+});
+
+class _BookGridAutoMetricsScope extends InheritedWidget {
+  const _BookGridAutoMetricsScope({
+    required this.metrics,
+    required super.child,
+  });
+  final BookGridAutoMetrics metrics;
+
+  @override
+  bool updateShouldNotify(_BookGridAutoMetricsScope oldWidget) =>
+      oldWidget.metrics != metrics;
 }
 
 class BookCollectionSliver extends StatefulWidget {
@@ -58,12 +82,16 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
   Widget? _rows;
   int? _columns;
   Object? _gridLayoutKey, _viewportKey;
+  double? _lastCrossAxis, _lastViewportMainAxis, _lastPrecedingExtent;
+  TextScaler? _lastTextScaler;
+  bool? _lastHasReflow;
   BookGridGeometry? _geometry;
 
   @override
   void didUpdateWidget(BookCollectionSliver oldWidget) {
     super.didUpdateWidget(oldWidget);
     _rows = null;
+    _lastCrossAxis = null;
   }
 
   Widget _item(BuildContext context, int index) {
@@ -99,6 +127,24 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
 
   Widget _buildRows() => SliverLayoutBuilder(
     builder: (context, constraints) {
+      final hasReflow = LibraryReflowScope.of(context) != null;
+      final textScaler = widget.grid ? MediaQuery.textScalerOf(context) : null;
+      // Fast-path every fling frame where only scrollOffset changed, avoiding
+      // repeated BookGridViewport/BookGridGeometry allocations.
+      if (_rows != null &&
+          _lastHasReflow == hasReflow &&
+          _lastCrossAxis == constraints.crossAxisExtent &&
+          (!widget.grid ||
+              (_lastViewportMainAxis == constraints.viewportMainAxisExtent &&
+                  _lastPrecedingExtent == constraints.precedingScrollExtent &&
+                  _lastTextScaler == textScaler))) {
+        return _rows!;
+      }
+      _lastHasReflow = hasReflow;
+      _lastCrossAxis = constraints.crossAxisExtent;
+      _lastViewportMainAxis = constraints.viewportMainAxisExtent;
+      _lastPrecedingExtent = constraints.precedingScrollExtent;
+      _lastTextScaler = textScaler;
       if (widget.grid) {
         final viewport = BookGridViewport(
           width: constraints.crossAxisExtent,
@@ -107,7 +153,7 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
                       constraints.precedingScrollExtent -
                       widget.gridBottomInset)
                   .clamp(0.0, double.infinity),
-          textScaler: MediaQuery.textScalerOf(context),
+          textScaler: textScaler!,
         );
         _geometry = viewport.resolve(widget.gridDensity);
         if (_viewportKey != viewport.layoutKey) {
@@ -130,7 +176,24 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
       // every fling frame. Replacing the delegate here rebuilds all mounted
       // book rows, including covers and glass. Only a new data builder or a
       // column-count or density-geometry change needs a new delegate.
-      final gridLayoutKey = _geometry?.layoutKey;
+      final BookGridAutoMetrics? autoMetrics;
+      if (widget.grid && widget.gridDensity.automatic && _geometry != null) {
+        final cellWidth =
+            ((constraints.crossAxisExtent - (columns - 1) * gap) / columns)
+                .clamp(0.0, double.infinity);
+        final vp = _geometry!.viewport;
+        autoMetrics = (
+          cellWidth: cellWidth,
+          rowHeight:
+              vp.metadataHeight +
+              cellWidth / BookCollectionLayout.gridCoverAspectRatio,
+          titleHeight: vp.titleHeight,
+          footerHeight: vp.footerHeight,
+        );
+      } else {
+        autoMetrics = null;
+      }
+      final gridLayoutKey = (_geometry?.layoutKey, autoMetrics, hasReflow);
       if (_rows != null &&
           _columns == columns &&
           _gridLayoutKey == gridLayoutKey) {
@@ -138,28 +201,75 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
       }
       _columns = columns;
       _gridLayoutKey = gridLayoutKey;
+      // LibraryReflowPart already isolates each individual tile inside a
+      // RepaintBoundary when reflow scope is present; avoid double-nesting
+      // another OffsetLayer around every row.
+      final addRowBoundaries = !hasReflow;
+      final double? fixedRowExtent;
+      if (widget.grid && widget.itemCount > 1) {
+        if (_geometry?.fixed == true &&
+            _geometry!.rowHeight.isFinite &&
+            _geometry!.rowHeight > 0) {
+          fixedRowExtent = _geometry!.rowHeight + BookCollectionLayout.gridGap;
+        } else if (autoMetrics != null &&
+            autoMetrics.rowHeight.isFinite &&
+            autoMetrics.rowHeight > 0) {
+          fixedRowExtent = autoMetrics.rowHeight + BookCollectionLayout.gap;
+        } else {
+          fixedRowExtent = null;
+        }
+      } else {
+        fixedRowExtent = null;
+      }
       final Widget rows;
       if (columns == 1) {
-        rows = SliverList.builder(
-          itemCount: widget.itemCount,
-          itemBuilder: _item,
-        );
+        rows = fixedRowExtent != null
+            ? SliverFixedExtentList.builder(
+                itemExtent: fixedRowExtent,
+                addRepaintBoundaries: addRowBoundaries,
+                itemCount: widget.itemCount,
+                itemBuilder: _item,
+              )
+            : SliverList.builder(
+                addRepaintBoundaries: addRowBoundaries,
+                itemCount: widget.itemCount,
+                itemBuilder: _item,
+              );
       } else {
-        rows = SliverList.builder(
-          itemCount: (widget.itemCount / columns).ceil(),
-          itemBuilder: (context, row) => Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var column = 0; column < columns; column++) ...[
-                if (column != 0) SizedBox(width: gap),
-                Expanded(
-                  child: row * columns + column < widget.itemCount
-                      ? _item(context, row * columns + column)
-                      : const SizedBox.shrink(),
-                ),
-              ],
+        final rowCount = (widget.itemCount / columns).ceil();
+        Widget buildRow(BuildContext context, int row) => Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var column = 0; column < columns; column++) ...[
+              if (column != 0) SizedBox(width: gap),
+              Expanded(
+                child: row * columns + column < widget.itemCount
+                    ? _item(context, row * columns + column)
+                    : const SizedBox.shrink(),
+              ),
             ],
-          ),
+          ],
+        );
+        // Both fixed and automatic grid densities have deterministic row heights
+        // derived from cover aspect ratio and scaled text metrics; itemCount > 1
+        // skips single-item empty-state placeholders whose height can differ.
+        rows = fixedRowExtent != null
+            ? SliverFixedExtentList.builder(
+                itemExtent: fixedRowExtent,
+                addRepaintBoundaries: addRowBoundaries,
+                itemCount: rowCount,
+                itemBuilder: buildRow,
+              )
+            : SliverList.builder(
+                addRepaintBoundaries: addRowBoundaries,
+                itemCount: rowCount,
+                itemBuilder: buildRow,
+              );
+      }
+      if (autoMetrics != null) {
+        return _rows = _BookGridAutoMetricsScope(
+          metrics: autoMetrics,
+          child: rows,
         );
       }
       if (widget.grid && !widget.gridDensity.automatic) {

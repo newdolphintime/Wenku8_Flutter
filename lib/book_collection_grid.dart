@@ -46,10 +46,10 @@ class BookGridTile extends StatelessWidget {
                 children: [
                   if (showGlow)
                     Positioned(
-                      left: width * 0.08,
-                      right: width * 0.08,
-                      bottom: -4,
-                      height: 16,
+                      left: -width * 0.10,
+                      right: -width * 0.10,
+                      bottom: -24,
+                      height: 44,
                       child: CoverBottomGlow(novel: book, width: width),
                     ),
                   Semantics(
@@ -117,9 +117,11 @@ class BookGridTile extends StatelessWidget {
     BuildContext context, {
     required double coverWidth,
     required double coverHeight,
-    BookGridGeometry? geometry,
+    double? rowHeight,
+    double? titleHeight,
+    double? footerHeight,
   }) => SizedBox(
-    height: geometry?.rowHeight,
+    height: rowHeight,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -133,7 +135,7 @@ class BookGridTile extends StatelessWidget {
             children: [
               _cover(context, coverWidth, coverHeight),
               SizedBox(
-                height: geometry?.viewport.titleHeight,
+                height: titleHeight,
                 child: AppText(
                   book.title,
                   maxLines: 2,
@@ -149,7 +151,7 @@ class BookGridTile extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 2),
-        _metadata(context, height: geometry?.viewport.footerHeight),
+        _metadata(context, height: footerHeight),
       ],
     ),
   );
@@ -162,7 +164,20 @@ class BookGridTile extends StatelessWidget {
         context,
         coverWidth: geometry!.coverWidth,
         coverHeight: geometry.coverHeight,
-        geometry: geometry,
+        rowHeight: geometry.rowHeight,
+        titleHeight: geometry.viewport.titleHeight,
+        footerHeight: geometry.viewport.footerHeight,
+      );
+    }
+    final auto = BookCollectionLayout.autoMetricsOf(context);
+    if (auto != null) {
+      return _tile(
+        context,
+        coverWidth: auto.cellWidth,
+        coverHeight: auto.cellWidth / BookCollectionLayout.gridCoverAspectRatio,
+        rowHeight: auto.rowHeight,
+        titleHeight: auto.titleHeight,
+        footerHeight: auto.footerHeight,
       );
     }
     return LayoutBuilder(
@@ -222,9 +237,11 @@ class BookGridFailure extends StatelessWidget {
     BuildContext context, {
     required double coverWidth,
     required double coverHeight,
-    BookGridGeometry? geometry,
+    double? rowHeight,
+    double? titleHeight,
+    double? footerHeight,
   }) => SizedBox(
-    height: geometry?.rowHeight,
+    height: rowHeight,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -232,7 +249,7 @@ class BookGridFailure extends StatelessWidget {
         _cover(context, coverWidth, coverHeight),
         const SizedBox(height: 10),
         SizedBox(
-          height: geometry?.viewport.titleHeight,
+          height: titleHeight,
           child: AppText(
             '书籍 $id 暂未载入',
             maxLines: 2,
@@ -242,7 +259,7 @@ class BookGridFailure extends StatelessWidget {
         ),
         const SizedBox(height: 4),
         SizedBox(
-          height: geometry?.viewport.footerHeight,
+          height: footerHeight,
           child: Align(alignment: Alignment.centerRight, child: trailing),
         ),
       ],
@@ -257,7 +274,20 @@ class BookGridFailure extends StatelessWidget {
         context,
         coverWidth: geometry!.coverWidth,
         coverHeight: geometry.coverHeight,
-        geometry: geometry,
+        rowHeight: geometry.rowHeight,
+        titleHeight: geometry.viewport.titleHeight,
+        footerHeight: geometry.viewport.footerHeight,
+      );
+    }
+    final auto = BookCollectionLayout.autoMetricsOf(context);
+    if (auto != null) {
+      return _tile(
+        context,
+        coverWidth: auto.cellWidth,
+        coverHeight: auto.cellWidth / BookCollectionLayout.gridCoverAspectRatio,
+        rowHeight: auto.rowHeight,
+        titleHeight: auto.titleHeight,
+        footerHeight: auto.footerHeight,
       );
     }
     return LayoutBuilder(

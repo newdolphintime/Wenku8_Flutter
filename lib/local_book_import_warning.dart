@@ -39,7 +39,7 @@ class LocalBookImportWarningCover extends StatelessWidget {
   Widget build(BuildContext context) {
     if (!isLocalBook(book.id)) return child;
     final books = LocalBookMedia.importWarnings;
-    if (books == null || books.importIssues(book.id).isEmpty) return child;
+    if (books == null || !books.hasImportIssues(book.id)) return child;
     return AnimatedBuilder(
       animation: books.importWarningChanges,
       child: child,

@@ -177,6 +177,8 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   final _themeDefaultBrightness = ValueNotifier<Brightness>(Brightness.light);
   Brightness? _lastThemeBrightness;
   bool _themeSettling = false;
+  bool _suppressedContentSample = false;
+  bool _verticalScrolling = false;
   Timer? _themeSampleTimer;
   List<Widget> _pageWidgets = const [];
   List<WidgetBuilder> _headers = const [];
@@ -415,6 +417,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   void _selectTab(int index) {
     if (index == _tab) return;
+    _verticalScrolling = false;
     if (index == 0) _localLibrary.refresh?.call();
     FocusManager.instance.primaryFocus?.unfocus();
     final reduceMotion =
@@ -482,6 +485,59 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     );
   }
 
+  bool _filterContentAwareMetrics(ScrollMetricsNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    final positionScrolling =
+        Scrollable.maybeOf(notification.context)?.position.isScrollingNotifier.value ==
+        true;
+    if (_verticalScrolling || positionScrolling) {
+      // Variable-extent slivers emit ScrollMetricsNotification when rows mount
+      // or unmount mid-fling; swallow them while scrolling so GlassContentAwareScope
+      // never falls back to per-row toImage()/toByteData() GPU readbacks.
+      _suppressedContentSample = true;
+      return true;
+    }
+    return false;
+  }
+
+  bool _filterContentAwareScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification is ScrollEndNotification) {
+      _verticalScrolling = false;
+      if (_suppressedContentSample) {
+        _suppressedContentSample = false;
+        _contentAwareKey.currentState?.requestSample();
+      }
+      return false;
+    }
+    if (notification is ScrollStartNotification) {
+      // Avoid a redundant frame-0 GPU->CPU readback on touch-down before any
+      // pixel has moved; slow updates and scroll-end still trigger sampling.
+      _verticalScrolling = true;
+      _suppressedContentSample = true;
+      return true;
+    }
+    if (notification is ScrollUpdateNotification) {
+      _verticalScrolling = true;
+      final delta = (notification.scrollDelta ?? 0).abs();
+      final fast = notification.dragDetails == null ? delta > 8.0 : delta > 22.0;
+      if (fast) {
+        _suppressedContentSample = true;
+        return true;
+      }
+      _suppressedContentSample = false;
+    } else if (notification is OverscrollNotification) {
+      _verticalScrolling = true;
+      final delta = notification.overscroll.abs();
+      if (notification.dragDetails == null || delta > 22.0) {
+        _suppressedContentSample = true;
+        return true;
+      }
+      _suppressedContentSample = false;
+    }
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) => _HomeRouteBinding(
     onChanged: _routeChanged,
@@ -506,7 +562,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         },
         child: lgw.GlassContentAwareScope(
           key: _contentAwareKey,
-          sampleInterval: const Duration(milliseconds: 240),
+          sampleInterval: const Duration(milliseconds: 420),
           flipDuration: const Duration(milliseconds: 180),
           lightToDarkThreshold: 0.52,
           darkToLightThreshold: 0.55,
@@ -524,16 +580,22 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                   children: [
                     Positioned.fill(
                       child: lgw.GlassContentAwareContent(
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            for (var i = 0; i < _pageWidgets.length; i++)
-                              if (i != _tab && i != _outgoingTab)
-                                _tabPlane(i),
-                            if (_outgoingTab case final outgoing?)
-                              _tabPlane(outgoing),
-                            _tabPlane(_tab),
-                          ],
+                        child: NotificationListener<ScrollMetricsNotification>(
+                          onNotification: _filterContentAwareMetrics,
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: _filterContentAwareScroll,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                for (var i = 0; i < _pageWidgets.length; i++)
+                                  if (i != _tab && i != _outgoingTab)
+                                    _tabPlane(i),
+                                if (_outgoingTab case final outgoing?)
+                                  _tabPlane(outgoing),
+                                _tabPlane(_tab),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -4383,6 +4445,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       GlassTextButton(
         key: const ValueKey('detail-catalogue-order'),
         compact: true,
+        circle: true,
         selected: _catalogueReversed,
         onPressed:
             isLoading ||

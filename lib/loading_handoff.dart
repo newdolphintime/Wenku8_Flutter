@@ -60,6 +60,10 @@ class _LoadingHandoffState extends State<LoadingHandoff> {
   @override
   Widget build(BuildContext context) {
     if (MediaQuery.disableAnimationsOf(context)) return widget.child;
+    final showPlaceholder = widget.animation.value < widget.end;
+    if (!showPlaceholder && !widget.crossfade) {
+      return Stack(fit: StackFit.passthrough, children: [widget.child]);
+    }
     final opacity = widget.animation.drive(
       CurveTween(
         curve: Interval(widget.start, widget.end, curve: Curves.easeOutCubic),
@@ -68,8 +72,7 @@ class _LoadingHandoffState extends State<LoadingHandoff> {
     return Stack(
       fit: StackFit.passthrough,
       children: [
-        if (widget.animation.value < widget.end &&
-            !MediaQuery.disableAnimationsOf(context))
+        if (showPlaceholder)
           Positioned.fill(
             child: IgnorePointer(
               child: ExcludeSemantics(

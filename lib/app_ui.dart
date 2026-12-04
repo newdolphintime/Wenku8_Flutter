@@ -10,7 +10,8 @@ import 'dart:ui'
         ImageFilter,
         ImmutableBuffer,
         TileMode,
-        instantiateImageCodec;
+        instantiateImageCodec,
+        instantiateImageCodecFromBuffer;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -642,6 +643,19 @@ class NovelAndroidScrollPhysics extends ScrollPhysics {
   double? get dragStartDistanceMotionThreshold => null;
   @override
   double carriedMomentum(double existingVelocity) => 0;
+
+  // Flutter's default compares logical dp/s velocity against physical screen
+  // pixels (2400-3200+ on modern Android phones), so fast flings rarely trigger
+  // ScrollAwareImageProvider deferral. Compare against logical viewport height.
+  @override
+  bool recommendDeferredLoading(
+    double velocity,
+    ScrollMetrics metrics,
+    BuildContext context,
+  ) {
+    final threshold = (metrics.viewportDimension * 2.0).clamp(1200.0, 2200.0);
+    return velocity.abs() > threshold;
+  }
 }
 
 /// Foreground stays crisp; the glass material itself carries the emission.
@@ -825,19 +839,34 @@ class _LiquidGlassState extends State<LiquidGlass> {
     } else if (insideSolid && !widget.transparent) {
       final isSelected = widget.selected;
       final solidRadius = widget.capsule ? 999.0 : widget.radius;
+      final borderRadius = BorderRadius.circular(solidRadius);
       final fillColor = isSelected
           ? (dark ? const Color(0xF2FFFFFF) : const Color(0xEB18181B))
-          : (dark ? const Color(0xD9232428) : const Color(0xE0FFFFFF));
+          : null;
+      final fillGradient = isSelected
+          ? null
+          : (dark
+                ? const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xDE272930), Color(0xD41B1D22)],
+                  )
+                : const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xEDFFFFFF), Color(0xDCF1F5FB)],
+                  ));
       final hairlineColor = isSelected
           ? Colors.transparent
-          : (dark ? const Color(0x14FFFFFF) : const Color(0x0E000000));
+          : (dark ? const Color(0x22FFFFFF) : const Color(0x160F172A));
       plated = DecoratedBox(
         decoration: BoxDecoration(
           color: fillColor,
-          borderRadius: BorderRadius.circular(solidRadius),
+          gradient: fillGradient,
+          borderRadius: borderRadius,
           border: hairlineColor == Colors.transparent
               ? null
-              : Border.all(color: hairlineColor, width: 0.5),
+              : Border.all(color: hairlineColor, width: 0.6),
           boxShadow: dark
               ? const [
                   BoxShadow(
@@ -848,14 +877,14 @@ class _LiquidGlassState extends State<LiquidGlass> {
                 ]
               : const [
                   BoxShadow(
-                    color: Color(0x0C000000),
+                    color: Color(0x0F18263E),
                     blurRadius: 10,
                     offset: Offset(0, 2),
                   ),
                 ],
         ),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(solidRadius),
+          borderRadius: borderRadius,
           child: interactiveContent,
         ),
       );
@@ -1358,6 +1387,8 @@ class GlassTextButton extends StatelessWidget {
     required this.onPressed,
     this.compact = false,
     this.selected,
+    this.capsule,
+    this.circle = false,
     this.haptic = HapticCue.action,
     this.pageHeight,
     this.compactMainPage = false,
@@ -1366,6 +1397,8 @@ class GlassTextButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final bool compact;
   final bool? selected;
+  final bool? capsule;
+  final bool circle;
   final HapticCue? haptic;
   final double? pageHeight;
   final bool compactMainPage;
@@ -1386,14 +1419,33 @@ class GlassTextButton extends StatelessWidget {
                   : null) ??
               theme.colorScheme.onSurface);
     final isOptionChoice = selected != null;
-    final useCapsule = !isOptionChoice;
+    final useCapsule = circle || (capsule ?? !isOptionChoice);
     final foreground = baseColor.withValues(
       alpha: onPressed == null ? .45 : 1,
     );
-    final verticalGutter = smallFace
-        ? (useCapsule ? (geometry.hit - geometry.face) / 2 : 0.0)
-        : 3.0;
-    final scaleSmall = smallFace && !useCapsule;
+    final verticalGutter = circle
+        ? 0.0
+        : (smallFace
+              ? (useCapsule ? (geometry.hit - geometry.face) / 2 : 0.0)
+              : 3.0);
+    final scaleSmall = !circle && smallFace && !useCapsule;
+    final styledLabel = IconTheme.merge(
+      data: IconThemeData(color: foreground),
+      child: DefaultTextStyle.merge(
+        style: TextStyle(
+          fontSize: circle ? 13 : 14,
+          height: circle ? 1.2 : 1.4,
+          fontWeight: selected == true ? FontWeight.w600 : FontWeight.w500,
+          color: foreground,
+        ),
+        child: ArchivePart(
+          start: .24,
+          end: .88,
+          travel: const Offset(0, 6),
+          child: child,
+        ),
+      ),
+    );
     return Padding(
       // A shared vertical gutter also separates wrapped rows and consecutive
       // actions on secondary settings pages. The optical plates never touch.
@@ -1431,47 +1483,44 @@ class GlassTextButton extends StatelessWidget {
             haptic: selected != null && haptic == HapticCue.action
                 ? HapticCue.selection
                 : haptic,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minWidth: compact ? 52 : 64,
-                minHeight: smallFace
-                    ? (useCapsule ? geometry.face : geometry.hit)
-                    : (compact ? 42 : 46),
-              ),
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: compact ? 14 : 16,
-                  vertical: smallFace && useCapsule ? 8 : (compact ? 9 : 11),
-                ),
-                child: Align(
-                  widthFactor: 1,
-                  heightFactor: 1,
-                  child: _unscaleCompactContent(
-                    compact: scaleSmall,
-                    scaleY: geometry.scale,
-                    child: IconTheme.merge(
-                      data: IconThemeData(color: foreground),
-                      child: DefaultTextStyle.merge(
-                        style: TextStyle(
-                          fontSize: 14,
-                          height: 1.4,
-                          fontWeight: selected == true
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          color: foreground,
+            child: circle
+                ? SizedBox.square(
+                    dimension: 46,
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: styledLabel,
                         ),
-                        child: ArchivePart(
-                          start: .24,
-                          end: .88,
-                          travel: const Offset(0, 6),
-                          child: child,
+                      ),
+                    ),
+                  )
+                : ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minWidth: compact ? 52 : 64,
+                      minHeight: smallFace
+                          ? (useCapsule ? geometry.face : geometry.hit)
+                          : (compact ? 42 : 46),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: compact ? 14 : 16,
+                        vertical: smallFace && useCapsule
+                            ? 8
+                            : (compact ? 9 : 11),
+                      ),
+                      child: Align(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: _unscaleCompactContent(
+                          compact: scaleSmall,
+                          scaleY: geometry.scale,
+                          child: styledLabel,
                         ),
                       ),
                     ),
                   ),
-                ),
-              ),
-            ),
           ),
         ),
       ),
@@ -1586,24 +1635,56 @@ class JellyTapSurface extends StatefulWidget {
   State<JellyTapSurface> createState() => _JellyTapSurfaceState();
 }
 
-class _JellyTapSurfaceState extends State<JellyTapSurface> {
+class _JellyTapSurfaceState extends State<JellyTapSurface>
+    with SingleTickerProviderStateMixin {
+  static const _identityScale = AlwaysStoppedAnimation<double>(1.0);
+  AnimationController? _scale;
   bool _pressed = false;
   bool _cancelledPress = false;
   int _iconActivation = 0;
 
+  void _updatePress(bool pressed) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (pressed) _cancelledPress = false;
+    final needsSetState = _pressed != pressed;
+    _pressed = pressed;
+    if (reduceMotion || (_cancelledPress && !pressed)) {
+      _scale?.value = 1.0;
+    } else if (pressed) {
+      final controller = _scale ??= AnimationController(
+        vsync: this,
+        value: 1.0,
+        lowerBound: 0.985,
+        upperBound: 1.0,
+      );
+      controller.animateTo(
+        0.985,
+        duration: NovelMotion.contact,
+        curve: NovelMotion.settle,
+      );
+    } else {
+      _scale?.animateTo(
+        1.0,
+        duration: NovelMotion.enter,
+        curve: NovelMotion.settle,
+      );
+    }
+    if (needsSetState) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _scale?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return AnimatedScale(
-      scale: _pressed && !reduceMotion ? .985 : 1,
-      // A scroll winning the gesture is not a released tap. Do not leave a
-      // settling scale on the card while its list is already flinging.
-      duration: reduceMotion || _cancelledPress
-          ? Duration.zero
-          : _pressed
-          ? NovelMotion.contact
-          : NovelMotion.enter,
-      curve: NovelMotion.settle,
+    // Keep ScaleTransition permanently in the tree with a no-op constant
+    // animation until first press so scrolling mounts zero AnimationControllers
+    // while pressing never remounts InkWell.
+    return ScaleTransition(
+      scale: _scale ?? _identityScale,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -1613,13 +1694,11 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
           highlightColor: Colors.transparent,
           onTapCancel: widget.onTap == null
               ? null
-              : () => _cancelledPress = true,
-          onHighlightChanged: widget.onTap == null
-              ? null
-              : (pressed) => setState(() {
-                  _pressed = pressed;
-                  if (pressed) _cancelledPress = false;
-                }),
+              : () {
+                  _cancelledPress = true;
+                  _scale?.value = 1.0;
+                },
+          onHighlightChanged: widget.onTap == null ? null : _updatePress,
           onTap: widget.onTap == null
               ? null
               : () {
@@ -1700,11 +1779,37 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
     NovelCoverImage key,
     ImageDecoderCallback decode,
   ) async {
-    final bytes = key.isLocal
-        ? (LocalBookMedia.peek(key.coverUrl) ??
-              await LocalBookMedia.loadCover(key.coverUrl))
-        : (LegacyCover.peek(key.bookId) ??
-              await LegacyCover.bytes(key.bookId, url: key.coverUrl));
+    if (key.isLocal) {
+      final cached = LocalBookMedia.peek(key.coverUrl);
+      if (cached != null) {
+        if (cached.isEmpty) {
+          throw StateError('封面图片为空: ${key.coverUrl}');
+        }
+        final buffer = await ImmutableBuffer.fromUint8List(cached);
+        return decode(buffer);
+      }
+      final filePath = await LocalBookMedia.resolveCoverFilePath(key.coverUrl);
+      if (filePath != null) {
+        try {
+          return await LocalBookMedia.withCoverReadSlot(key.coverUrl, () async {
+            final buffer = await ImmutableBuffer.fromFilePath(filePath);
+            return decode(buffer);
+          });
+        } catch (_) {
+          LocalBookMedia.forgetCoverFilePath(key.coverUrl);
+          rethrow;
+        }
+      }
+      final bytes = await LocalBookMedia.loadCover(key.coverUrl);
+      if (bytes.isEmpty) {
+        throw StateError('封面图片为空: ${key.coverUrl}');
+      }
+      final buffer = await ImmutableBuffer.fromUint8List(bytes);
+      return decode(buffer);
+    }
+    final bytes =
+        LegacyCover.peek(key.bookId) ??
+        await LegacyCover.bytes(key.bookId, url: key.coverUrl);
     if (bytes.isEmpty) {
       throw StateError('封面图片为空: ${key.coverUrl}');
     }
@@ -1905,16 +2010,44 @@ abstract final class CoverGlowColor {
 
   static Future<Color?> _extract(int bookId, String url) async {
     final isLocal = url.startsWith('wenku-local:');
-    final bytes = isLocal
-        ? (LocalBookMedia.peek(url) ?? await LocalBookMedia.loadCover(url))
-        : (LegacyCover.peek(bookId) ??
-              await LegacyCover.bytes(bookId, url: url));
-    if (bytes.isEmpty) return null;
-    final codec = await instantiateImageCodec(
-      bytes,
-      targetWidth: 16,
-      targetHeight: 22,
-    );
+    ImmutableBuffer? fileBuffer;
+    final Codec codec;
+    if (isLocal && LocalBookMedia.peek(url) == null) {
+      final filePath = await LocalBookMedia.resolveCoverFilePath(url);
+      if (filePath != null) {
+        try {
+          fileBuffer = await ImmutableBuffer.fromFilePath(filePath);
+          codec = await instantiateImageCodecFromBuffer(
+            fileBuffer,
+            targetWidth: 16,
+            targetHeight: 22,
+          );
+        } catch (_) {
+          fileBuffer?.dispose();
+          LocalBookMedia.forgetCoverFilePath(url);
+          rethrow;
+        }
+      } else {
+        final bytes = await LocalBookMedia.loadCover(url);
+        if (bytes.isEmpty) return null;
+        codec = await instantiateImageCodec(
+          bytes,
+          targetWidth: 16,
+          targetHeight: 22,
+        );
+      }
+    } else {
+      final bytes = isLocal
+          ? (LocalBookMedia.peek(url) ?? await LocalBookMedia.loadCover(url))
+          : (LegacyCover.peek(bookId) ??
+                await LegacyCover.bytes(bookId, url: url));
+      if (bytes.isEmpty) return null;
+      codec = await instantiateImageCodec(
+        bytes,
+        targetWidth: 16,
+        targetHeight: 22,
+      );
+    }
     try {
       final frame = await codec.getNextFrame();
       final image = frame.image;
@@ -1976,6 +2109,7 @@ abstract final class CoverGlowColor {
       }
     } finally {
       codec.dispose();
+      fileBuffer?.dispose();
     }
   }
 }
@@ -2042,9 +2176,9 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
   void _scheduleResolve() {
     if (_key == null || !mounted) return;
     final scrolling = Scrollable.maybeOf(context)?.position.isScrollingNotifier;
-    if (scrolling != null &&
-        scrolling.value &&
-        Scrollable.recommendDeferredLoadingForContext(context)) {
+    // Defer uncached 16x22 toByteData GPU->CPU readbacks during active drag or
+    // fling so scrolling stays jank-free; cached colors still render on frame 0.
+    if (scrolling != null && scrolling.value) {
       _scrollNotifier = scrolling;
       scrolling.addListener(_onScrollActivityChanged);
       return;
@@ -2057,7 +2191,7 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
       _detachScrollListener();
       return;
     }
-    if (!Scrollable.recommendDeferredLoadingForContext(context)) {
+    if (_scrollNotifier?.value != true) {
       _detachScrollListener();
       _startSubscription();
     }
@@ -2098,23 +2232,10 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final glow = color == null
         ? const SizedBox.shrink()
-        : DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(18),
-              boxShadow: [
-                BoxShadow(
-                  color: color.withValues(alpha: dark ? 0.36 : 0.22),
-                  blurRadius: 16,
-                  spreadRadius: -2,
-                  offset: const Offset(0, 4),
-                ),
-                BoxShadow(
-                  color: color.withValues(alpha: dark ? 0.16 : 0.09),
-                  blurRadius: 26,
-                  spreadRadius: 0,
-                  offset: const Offset(0, 6),
-                ),
-              ],
+        : CustomPaint(
+            painter: _CoverBottomGlowPainter(
+              color: color,
+              peakAlpha: dark ? 0.26 : 0.15,
             ),
           );
     return IgnorePointer(
@@ -2124,12 +2245,56 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
                 opacity: color == null ? 0 : 1,
                 duration: const Duration(milliseconds: 220),
                 curve: Curves.easeOut,
+                onEnd: () {
+                  if (mounted && _color != null && _fadeIn) {
+                    setState(() => _fadeIn = false);
+                  }
+                },
                 child: glow,
               )
             : glow,
       ),
     );
   }
+}
+
+class _CoverBottomGlowPainter extends CustomPainter {
+  const _CoverBottomGlowPainter({
+    required this.color,
+    required this.peakAlpha,
+  });
+
+  final Color color;
+  final double peakAlpha;
+
+  static const _stops = <double>[0.0, 0.36, 0.70, 1.0];
+  static const _unitRect = Rect.fromLTWH(-1, -1, 2, 2);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty || peakAlpha <= 0) return;
+    final rx = size.width * 0.5;
+    final ry = size.height * 0.5;
+    final paint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          color.withValues(alpha: peakAlpha),
+          color.withValues(alpha: peakAlpha * 0.50),
+          color.withValues(alpha: peakAlpha * 0.13),
+          color.withValues(alpha: 0.0),
+        ],
+        stops: _stops,
+      ).createShader(_unitRect);
+    canvas.save();
+    canvas.translate(rx, size.height * 0.44);
+    canvas.scale(rx, ry);
+    canvas.drawCircle(Offset.zero, 1.0, paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_CoverBottomGlowPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.peakAlpha != peakAlpha;
 }
 
 class NovelCover extends StatelessWidget {
@@ -2234,7 +2399,11 @@ class NovelCover extends StatelessWidget {
     );
   }
 
-  Widget _spineCrease({required bool dark, required bool whiteClay}) {
+  Widget _spineCrease({
+    required bool dark,
+    required bool whiteClay,
+    BorderRadius? borderRadius,
+  }) {
     final List<Color> colors;
     final List<double> stops;
     if (whiteClay) {
@@ -2291,7 +2460,7 @@ class NovelCover extends StatelessWidget {
     return IgnorePointer(
       child: DecoratedBox(
         decoration: BoxDecoration(
-          borderRadius: _hardcoverRadius,
+          borderRadius: borderRadius,
           gradient: LinearGradient(
             begin: Alignment.centerLeft,
             end: Alignment.centerRight,
@@ -2303,115 +2472,123 @@ class NovelCover extends StatelessWidget {
     );
   }
 
+  static const _compactDarkShadows = <BoxShadow>[
+    BoxShadow(color: Color(0x6E000000), blurRadius: 13, offset: Offset(0, 5)),
+  ];
+  static const _compactLightShadows = <BoxShadow>[
+    BoxShadow(color: Color(0x2218263E), blurRadius: 12, offset: Offset(0, 5)),
+  ];
+  static const _detailDarkShadows = <BoxShadow>[
+    BoxShadow(color: Color(0x66000000), blurRadius: 16, offset: Offset(0, 7)),
+    BoxShadow(color: Color(0x40000000), blurRadius: 4, offset: Offset(0, 2)),
+  ];
+  static const _detailLightShadows = <BoxShadow>[
+    BoxShadow(color: Color(0x1E18263E), blurRadius: 14, offset: Offset(0, 6)),
+    BoxShadow(color: Color(0x1018263E), blurRadius: 4, offset: Offset(0, 2)),
+  ];
+
   Widget _visual({required bool dark, bool recordArrival = true}) {
     const noCoverBg = Color(0xFF23252A);
-    final fallback = _HardcoverTypographicFace(
-      title: novel.title,
-      author: novel.author,
-      width: width,
-      height: height,
-      dark: dark,
-    );
-    final url = novel.coverUrl;
-    final face = url == null
-        ? fallback
-        : Builder(
-            builder: (context) {
-              final revision = url.startsWith('wenku-local:')
-                  ? LocalBookMedia.revisionOf(url)
-                  : 0;
-              final coverIdentity = (novel.id, url, revision);
-              final placeholder = ColoredBox(
-                color: Theme.of(context).colorScheme.surface,
-                child: const LoadingSkeleton(
-                  layout: SkeletonLayout.cover,
-                  label: '正在载入封面',
-                ),
-              );
-              return Image(
-                key: ValueKey(('book-cover', novel.id, url)),
-                image: novelCoverImageProvider(
-                  novel,
-                  width: width,
-                  pixelRatio: MediaQuery.devicePixelRatioOf(context),
-                )!,
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (context, error, stack) => fallback,
-                frameBuilder: (context, child, frame, synchronous) =>
-                    CoverArrival(
-                      identity: coverIdentity,
-                      ready: frame != null,
-                      placeholder: placeholder,
-                      recordArrival: recordArrival,
-                      fade: fadeIn,
-                      // Transparent PNGs keep the same substrate when the
-                      // skeleton leaves; only the decorative bones vanish.
-                      child: ColoredBox(
-                        color: Theme.of(context).colorScheme.surface,
-                        child: child,
-                      ),
-                    ),
-              );
-            },
-          );
     final radius = hardcover ? _hardcoverRadius : BorderRadius.zero;
+    final url = novel.coverUrl;
+    final compactShadow = !isDetailCover && width <= 160;
+    Widget buildFallback({BorderRadius? borderRadius}) =>
+        _HardcoverTypographicFace(
+          title: novel.title,
+          author: novel.author,
+          width: width,
+          height: height,
+          dark: dark,
+          borderRadius: borderRadius,
+        );
+    final Widget content;
+    if (url == null) {
+      // Coverless typography sits well inside padded margins, so applying
+      // borderRadius directly avoids a per-tile ClipRRect stencil pass.
+      content = Stack(
+        fit: StackFit.expand,
+        children: [
+          buildFallback(borderRadius: hardcover ? radius : null),
+          if (hardcover)
+            _spineCrease(dark: dark, whiteClay: false, borderRadius: radius),
+          if (hardcover)
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: radius,
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: dark ? .15 : .09),
+                    width: .65,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    } else {
+      final face = Builder(
+        builder: (context) {
+          final revision = url.startsWith('wenku-local:')
+              ? LocalBookMedia.revisionOf(url)
+              : 0;
+          final coverIdentity = (novel.id, url, revision);
+          final placeholder = ColoredBox(
+            color: Theme.of(context).colorScheme.surface,
+            child: const LoadingSkeleton(
+              layout: SkeletonLayout.cover,
+              label: '正在载入封面',
+            ),
+          );
+          return Image(
+            key: ValueKey(('book-cover', novel.id, url)),
+            image: novelCoverImageProvider(
+              novel,
+              width: width,
+              pixelRatio: MediaQuery.devicePixelRatioOf(context),
+            )!,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (context, error, stack) => buildFallback(),
+            frameBuilder: (context, child, frame, synchronous) => CoverArrival(
+              identity: coverIdentity,
+              ready: frame != null,
+              placeholder: placeholder,
+              recordArrival: recordArrival,
+              fade: fadeIn,
+              // Transparent PNGs keep the same substrate when the
+              // skeleton leaves; only the decorative bones vanish.
+              child: ColoredBox(
+                color: Theme.of(context).colorScheme.surface,
+                child: child,
+              ),
+            ),
+          );
+        },
+      );
+      final stack = Stack(
+        fit: StackFit.expand,
+        children: [
+          face,
+          if (hardcover) _spineCrease(dark: dark, whiteClay: false),
+        ],
+      );
+      content = hardcover ? ClipRRect(borderRadius: radius, child: stack) : stack;
+    }
     return Container(
       width: width,
       height: height,
       decoration: BoxDecoration(
-        color: url == null ? noCoverBg : (dark ? const Color(0xFF1A1B1E) : Colors.white),
+        color: url == null
+            ? noCoverBg
+            : (dark ? const Color(0xFF1A1B1E) : Colors.white),
         borderRadius: radius,
         boxShadow: showShadow
-            ? (dark
-                  ? const [
-                      BoxShadow(
-                        color: Color(0x66000000),
-                        blurRadius: 16,
-                        offset: Offset(0, 7),
-                      ),
-                      BoxShadow(
-                        color: Color(0x40000000),
-                        blurRadius: 4,
-                        offset: Offset(0, 2),
-                      ),
-                    ]
-                  : const [
-                      BoxShadow(
-                        color: Color(0x1E18263E),
-                        blurRadius: 14,
-                        offset: Offset(0, 6),
-                      ),
-                      BoxShadow(
-                        color: Color(0x1018263E),
-                        blurRadius: 4,
-                        offset: Offset(0, 2),
-                      ),
-                    ])
+            ? (compactShadow
+                  ? (dark ? _compactDarkShadows : _compactLightShadows)
+                  : (dark ? _detailDarkShadows : _detailLightShadows))
             : const [],
       ),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            face,
-            if (hardcover) _spineCrease(dark: dark, whiteClay: false),
-            if (hardcover && url == null)
-              IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: radius,
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: dark ? .15 : .09),
-                      width: .65,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
+      child: content,
     );
   }
 }
@@ -2424,6 +2601,7 @@ class _HardcoverTypographicFace extends StatelessWidget {
     required this.width,
     required this.height,
     required this.dark,
+    this.borderRadius,
   });
 
   final String title;
@@ -2431,6 +2609,7 @@ class _HardcoverTypographicFace extends StatelessWidget {
   final double width;
   final double height;
   final bool dark;
+  final BorderRadius? borderRadius;
 
   static const _serifFallback = <String>[
     'Noto Serif CJK SC',
@@ -2439,6 +2618,35 @@ class _HardcoverTypographicFace extends StatelessWidget {
     'STSong',
     'serif',
   ];
+
+  static const _orphanClose = <String>{
+    '︶',
+    '︼',
+    '︾',
+    '﹀',
+    '﹂',
+    '﹄',
+    '。',
+    '！',
+    '？',
+  };
+
+  static const _darkGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF303238), Color(0xFF23252A), Color(0xFF1B1D22)],
+    stops: [0.0, 0.52, 1.0],
+  );
+
+  static const _lightGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF2C2E34), Color(0xFF222429), Color(0xFF1A1B20)],
+    stops: [0.0, 0.52, 1.0],
+  );
+
+  static const _maxRunsCache = 512;
+  static final _runsCache = <String, List<String>>{};
 
   static String _verticalGlyph(String glyph) => switch (glyph) {
     '（' || '(' => '︵',
@@ -2457,22 +2665,60 @@ class _HardcoverTypographicFace extends StatelessWidget {
     _ => glyph,
   };
 
+  static bool _isAsciiLatinCode(int code) =>
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5A) ||
+      (code >= 0x61 && code <= 0x7A) ||
+      code == 0x2E ||
+      code == 0x2D ||
+      code == 0x5F ||
+      code == 0x2B ||
+      code == 0x2F ||
+      code == 0x23 ||
+      code == 0x26 ||
+      code == 0x3A;
+
+  static bool _isLatinGlyph(String glyph) {
+    if (glyph.isEmpty) return false;
+    for (var i = 0; i < glyph.length; i++) {
+      if (!_isAsciiLatinCode(glyph.codeUnitAt(i))) return false;
+    }
+    return true;
+  }
+
+  static bool _isLatinRun(String run) {
+    if (run.isEmpty) return false;
+    for (var i = 0; i < run.length; i++) {
+      final code = run.codeUnitAt(i);
+      if (code < 0x20 || code > 0x7E) return false;
+    }
+    return true;
+  }
+
   static List<String> _verticalRuns(String text) {
+    final trimmedInput = text.trim();
+    if (trimmedInput.isEmpty) return const <String>[];
+    final cached = _runsCache.remove(trimmedInput);
+    if (cached != null) {
+      _runsCache[trimmedInput] = cached;
+      return cached;
+    }
     final runs = <String>[];
-    var latin = '';
+    final latin = StringBuffer();
     void flush() {
-      final trimmed = latin.trim();
+      if (latin.isEmpty) return;
+      final trimmed = latin.toString().trim();
       if (trimmed.isNotEmpty) runs.add(trimmed);
-      latin = '';
+      latin.clear();
     }
 
-    for (final glyph in text.trim().characters) {
+    for (final glyph in trimmedInput.characters) {
       if (glyph == '\n' || glyph == '\r') {
         flush();
         continue;
       }
-      if (RegExp(r'^[A-Za-z0-9.\-_+/#&:]+$').hasMatch(glyph)) {
-        latin += glyph;
+      if (_isLatinGlyph(glyph)) {
+        latin.write(glyph);
       } else if (glyph.trim().isEmpty) {
         flush();
       } else {
@@ -2481,39 +2727,68 @@ class _HardcoverTypographicFace extends StatelessWidget {
       }
     }
     flush();
-    return runs;
+    final frozen = List<String>.unmodifiable(runs);
+    if (trimmedInput.length <= 160) {
+      while (_runsCache.length >= _maxRunsCache) {
+        _runsCache.remove(_runsCache.keys.first);
+      }
+      _runsCache[trimmedInput] = frozen;
+    }
+    return frozen;
   }
 
-  static bool _isLatinRun(String run) =>
-      RegExp(r'^[\x20-\x7e]+$').hasMatch(run);
+  Widget _column(
+    List<String> runs,
+    int start,
+    int end,
+    TextStyle style, {
+    bool ellipsize = false,
+  }) {
+    final widgets = <Widget>[];
+    final upright = StringBuffer();
+    void flushUpright() {
+      if (upright.isEmpty) return;
+      widgets.add(
+        Text(
+          upright.toString(),
+          textScaler: TextScaler.noScaling,
+          textAlign: TextAlign.center,
+          style: style,
+        ),
+      );
+      upright.clear();
+    }
 
-  Widget _column(List<String> runs, TextStyle style, {bool ellipsize = false}) {
-    final widgets = <Widget>[
-      for (final run in runs)
-        _isLatinRun(run)
-            ? Padding(
-                padding: EdgeInsets.symmetric(
-                  vertical: (style.fontSize ?? 12) * .08,
-                ),
-                child: RotatedBox(
-                  quarterTurns: 1,
-                  child: Text(
-                    run.characters.length > 8
-                        ? '${run.characters.take(7)}…'
-                        : run,
-                    textScaler: TextScaler.noScaling,
-                    maxLines: 1,
-                    style: style.copyWith(height: 1.05),
-                  ),
-                ),
-              )
-            : Text(
-                run,
+    for (var i = start; i < end; i++) {
+      final run = runs[i];
+      if (_isLatinRun(run)) {
+        flushUpright();
+        widgets.add(
+          Padding(
+            padding: EdgeInsets.symmetric(
+              vertical: (style.fontSize ?? 12) * .08,
+            ),
+            child: RotatedBox(
+              quarterTurns: 1,
+              child: Text(
+                run.characters.length > 8
+                    ? '${run.characters.take(7)}…'
+                    : run,
                 textScaler: TextScaler.noScaling,
-                textAlign: TextAlign.center,
-                style: style,
+                maxLines: 1,
+                style: style.copyWith(height: 1.05),
               ),
-      if (ellipsize)
+            ),
+          ),
+        );
+      } else {
+        if (upright.isNotEmpty) upright.write('\n');
+        upright.write(run);
+      }
+    }
+    flushUpright();
+    if (ellipsize) {
+      widgets.add(
         Padding(
           padding: EdgeInsets.only(top: (style.fontSize ?? 12) * .12),
           child: RotatedBox(
@@ -2526,7 +2801,9 @@ class _HardcoverTypographicFace extends StatelessWidget {
             ),
           ),
         ),
-    ];
+      );
+    }
+    if (widgets.length == 1) return widgets.first;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -2544,18 +2821,17 @@ class _HardcoverTypographicFace extends StatelessWidget {
         : const <String>[];
 
     final maxPerColumn = width < 68 ? 6 : 7;
-    const orphanClose = {'︶', '︼', '︾', '﹀', '﹂', '﹄', '。', '！', '？'};
     final singleWithClosing =
         titleRuns.length == maxPerColumn + 1 &&
-        orphanClose.contains(titleRuns.last);
+        _orphanClose.contains(titleRuns.last);
     final effectiveFirstLimit = singleWithClosing
         ? maxPerColumn + 1
         : maxPerColumn;
     final allowTwoColumns = width >= 68 && titleRuns.length > effectiveFirstLimit;
-    final firstColumn = titleRuns.take(effectiveFirstLimit).toList();
-    final secondColumn = allowTwoColumns
-        ? titleRuns.skip(effectiveFirstLimit).take(maxPerColumn).toList()
-        : const <String>[];
+    final firstEnd = math.min(titleRuns.length, effectiveFirstLimit);
+    final secondEnd = allowTwoColumns
+        ? math.min(titleRuns.length, effectiveFirstLimit + maxPerColumn)
+        : firstEnd;
     final overflowed = allowTwoColumns
         ? titleRuns.length > effectiveFirstLimit + maxPerColumn
         : titleRuns.length > effectiveFirstLimit;
@@ -2578,7 +2854,7 @@ class _HardcoverTypographicFace extends StatelessWidget {
       fontWeight: FontWeight.w400,
       fontFamily: 'serif',
       fontFamilyFallback: _serifFallback,
-      color: Colors.white.withValues(alpha: .46),
+      color: const Color(0x75FFFFFF),
       decoration: TextDecoration.none,
     );
 
@@ -2587,14 +2863,8 @@ class _HardcoverTypographicFace extends StatelessWidget {
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: dark
-              ? const [Color(0xFF303238), Color(0xFF23252A), Color(0xFF1B1D22)]
-              : const [Color(0xFF2C2E34), Color(0xFF222429), Color(0xFF1A1B20)],
-          stops: const [0.0, 0.52, 1.0],
-        ),
+        borderRadius: borderRadius,
+        gradient: dark ? _darkGradient : _lightGradient,
       ),
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -2616,20 +2886,30 @@ class _HardcoverTypographicFace extends StatelessWidget {
                   Padding(
                     padding: EdgeInsets.only(top: titleSize * .14),
                     child: _column(
-                      subtitleRuns.take(8).toList(),
+                      subtitleRuns,
+                      0,
+                      math.min(subtitleRuns.length, 8),
                       subtitleStyle,
                       ellipsize: subtitleRuns.length > 8,
                     ),
                   ),
                   SizedBox(width: subGap),
                 ],
-                if (secondColumn.isNotEmpty) ...[
-                  _column(secondColumn, titleStyle, ellipsize: overflowed),
+                if (secondEnd > firstEnd) ...[
+                  _column(
+                    titleRuns,
+                    firstEnd,
+                    secondEnd,
+                    titleStyle,
+                    ellipsize: overflowed,
+                  ),
                   SizedBox(width: colGap),
                 ],
-                if (firstColumn.isNotEmpty)
+                if (firstEnd > 0)
                   _column(
-                    firstColumn,
+                    titleRuns,
+                    0,
+                    firstEnd,
                     titleStyle,
                     ellipsize: !allowTwoColumns && overflowed,
                   ),

@@ -1191,7 +1191,10 @@ class LoadedContentSequence extends StatefulWidget {
 
 class _LoadedContentSequenceState extends State<LoadedContentSequence>
     with SingleTickerProviderStateMixin {
-  late final _clock = AnimationController(
+  static const _completedAnimation = AlwaysStoppedAnimation<double>(1);
+  AnimationController? _clock;
+
+  AnimationController _ensureClock() => _clock ??= AnimationController(
     vsync: this,
     duration: NovelMotion.reveal,
     value: 1,
@@ -1210,27 +1213,29 @@ class _LoadedContentSequenceState extends State<LoadedContentSequence>
     super.didUpdateWidget(oldWidget);
     if (widget.generation == oldWidget.generation) return;
     if (widget.generation == null || _static) {
-      _clock.value = 1;
+      _clock?.value = 1;
     } else {
-      _clock.forward(from: 0);
+      _ensureClock().forward(from: 0);
     }
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_static) _clock.value = 1;
+    if (_static) _clock?.value = 1;
   }
 
   @override
   void dispose() {
-    _clock.dispose();
+    _clock?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => _LoadedSequenceScope(
-    animation: _clock.isCompleted ? const AlwaysStoppedAnimation(1) : _clock,
+    animation: _clock == null || _clock!.isCompleted
+        ? _completedAnimation
+        : _clock!,
     generation: widget.generation,
     firstIndex: widget.firstIndex,
     child: widget.child,
