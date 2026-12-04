@@ -703,6 +703,7 @@ class LiquidGlass extends StatefulWidget {
     this.morph,
     this.transparent = false,
     this.selected = false,
+    this.capsule = false,
   });
 
   final Widget child;
@@ -723,6 +724,7 @@ class LiquidGlass extends StatefulWidget {
   final NativeGlassMorph? morph;
   final bool transparent;
   final bool selected;
+  final bool capsule;
 
   @override
   State<LiquidGlass> createState() => _LiquidGlassState();
@@ -809,7 +811,11 @@ class _LiquidGlassState extends State<LiquidGlass> {
           lgw.GlassAdaptiveScopeData.maybeOf(context)?.effectiveQuality ??
           lgw.GlassQuality.premium;
       plated = lgw.AdaptiveGlass(
-        shape: lgw.LiquidRoundedSuperellipse(borderRadius: widget.radius),
+        shape: widget.capsule
+            ? const lgw.LiquidRoundedRectangle(
+                borderRadius: lgw.GlassDefaults.capsuleRadius,
+              )
+            : lgw.LiquidRoundedSuperellipse(borderRadius: widget.radius),
         quality: adaptiveQuality,
         useOwnLayer: true,
         isInteractive: widget.onTap != null,
@@ -818,6 +824,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
       );
     } else if (insideSolid && !widget.transparent) {
       final isSelected = widget.selected;
+      final solidRadius = widget.capsule ? 999.0 : widget.radius;
       final fillColor = isSelected
           ? (dark ? const Color(0xF2FFFFFF) : const Color(0xEB18181B))
           : (dark ? const Color(0xD9232428) : const Color(0xE0FFFFFF));
@@ -827,7 +834,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
       plated = DecoratedBox(
         decoration: BoxDecoration(
           color: fillColor,
-          borderRadius: BorderRadius.circular(widget.radius),
+          borderRadius: BorderRadius.circular(solidRadius),
           border: hairlineColor == Colors.transparent
               ? null
               : Border.all(color: hairlineColor, width: 0.5),
@@ -848,7 +855,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
                 ],
         ),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(widget.radius),
+          borderRadius: BorderRadius.circular(solidRadius),
           child: interactiveContent,
         ),
       );
@@ -856,7 +863,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
       plated = NativeBackdrop(
         bypass: widget.transparent,
         effect: NativeEffect.glass,
-        radius: widget.radius,
+        radius: widget.capsule ? 999 : widget.radius,
         preserveOptics: widget.preserveOptics,
         morph: widget.morph,
         thickness: opaque || widget.transparent ? 0 : widget.thickness,
@@ -1275,6 +1282,7 @@ class GlassPillButton extends StatelessWidget {
         scaleY: geometry.scale,
         child: LiquidGlass(
           radius: height / 2,
+          capsule: true,
           thickness: 16,
           elevated: false,
           onTap: action,
@@ -1377,22 +1385,29 @@ class GlassTextButton extends StatelessWidget {
                   ? theme.extension<AppTonalColors>()?.action
                   : null) ??
               theme.colorScheme.onSurface);
+    final isOptionChoice = selected != null;
+    final useCapsule = !isOptionChoice;
     final foreground = baseColor.withValues(
       alpha: onPressed == null ? .45 : 1,
     );
+    final verticalGutter = smallFace
+        ? (useCapsule ? (geometry.hit - geometry.face) / 2 : 0.0)
+        : 3.0;
+    final scaleSmall = smallFace && !useCapsule;
     return Padding(
       // A shared vertical gutter also separates wrapped rows and consecutive
       // actions on secondary settings pages. The optical plates never touch.
-      padding: EdgeInsets.symmetric(vertical: smallFace ? 0 : 3),
+      padding: EdgeInsets.symmetric(vertical: verticalGutter),
       child: Semantics(
         button: true,
         enabled: onPressed != null,
         selected: selected,
         child: _scaleCompactFace(
-          compact: smallFace,
+          compact: scaleSmall,
           scaleY: geometry.scale,
           child: LiquidGlass(
-            radius: insideSolid ? 13 : 14,
+            radius: useCapsule ? lgw.GlassDefaults.capsuleRadius : 13,
+            capsule: useCapsule,
             elevated: false,
             selected: selected == true,
             tintColor: () {
@@ -1419,18 +1434,20 @@ class GlassTextButton extends StatelessWidget {
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 minWidth: compact ? 52 : 64,
-                minHeight: smallFace ? geometry.hit : (compact ? 42 : 46),
+                minHeight: smallFace
+                    ? (useCapsule ? geometry.face : geometry.hit)
+                    : (compact ? 42 : 46),
               ),
               child: Padding(
                 padding: EdgeInsets.symmetric(
                   horizontal: compact ? 14 : 16,
-                  vertical: compact ? 9 : 11,
+                  vertical: smallFace && useCapsule ? 8 : (compact ? 9 : 11),
                 ),
                 child: Align(
                   widthFactor: 1,
                   heightFactor: 1,
                   child: _unscaleCompactContent(
-                    compact: smallFace,
+                    compact: scaleSmall,
                     scaleY: geometry.scale,
                     child: IconTheme.merge(
                       data: IconThemeData(color: foreground),
@@ -2527,14 +2544,21 @@ class _HardcoverTypographicFace extends StatelessWidget {
         : const <String>[];
 
     final maxPerColumn = width < 68 ? 6 : 7;
-    final allowTwoColumns = width >= 68 && titleRuns.length > maxPerColumn;
-    final firstColumn = titleRuns.take(maxPerColumn).toList();
+    const orphanClose = {'︶', '︼', '︾', '﹀', '﹂', '﹄', '。', '！', '？'};
+    final singleWithClosing =
+        titleRuns.length == maxPerColumn + 1 &&
+        orphanClose.contains(titleRuns.last);
+    final effectiveFirstLimit = singleWithClosing
+        ? maxPerColumn + 1
+        : maxPerColumn;
+    final allowTwoColumns = width >= 68 && titleRuns.length > effectiveFirstLimit;
+    final firstColumn = titleRuns.take(effectiveFirstLimit).toList();
     final secondColumn = allowTwoColumns
-        ? titleRuns.skip(maxPerColumn).take(maxPerColumn).toList()
+        ? titleRuns.skip(effectiveFirstLimit).take(maxPerColumn).toList()
         : const <String>[];
     final overflowed = allowTwoColumns
-        ? titleRuns.length > maxPerColumn * 2
-        : titleRuns.length > maxPerColumn;
+        ? titleRuns.length > effectiveFirstLimit + maxPerColumn
+        : titleRuns.length > effectiveFirstLimit;
 
     final titleSize = (width * .110).clamp(7.5, 21.0);
     final subtitleSize = (width * .050).clamp(5.0, 9.5);
