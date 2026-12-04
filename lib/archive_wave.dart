@@ -714,10 +714,10 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       start: _pose.inkStart(index),
       end: _pose.inkStart(index) + .35,
       base: spine
-          ? (dark ? const Color(0xFF24262A) : const Color(0xFFECEEF1))
+          ? (dark ? const Color(0xFF222B3D) : const Color(0xFFEDF0F6))
           : dark
-          ? const Color(0xFF1B1D20)
-          : const Color(0xFFF3F4F6),
+          ? const Color(0xFF1E2738)
+          : const Color(0xFFF6F8FC),
       ink: Theme.of(context).colorScheme.onSurface,
       spine: spine,
       child: child,
@@ -737,16 +737,11 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
         ExcludeSemantics(
           child: RepaintBoundary(
             child: ink(
-              ContentPanel(
+              _SculptedBookFace(
                 key: ValueKey('archive-spine-$index'),
-                haptic: null,
-                radius: 0,
+                spine: true,
+                dark: dark,
                 padding: const EdgeInsets.symmetric(horizontal: 1, vertical: 9),
-                // Solid physical faces occlude other files; milk comes from shading,
-                // not alpha that lets readable rear text bleed through the surface.
-                backgroundColor: dark
-                    ? const Color(0xFF24262A)
-                    : const Color(0xFFECEEF1),
                 onTap: tap,
                 child: MediaQuery.withNoTextScaling(
                   child: Column(
@@ -776,14 +771,11 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
         ExcludeSemantics(
           child: RepaintBoundary(
             child: ink(
-              ContentPanel(
+              _SculptedBookFace(
                 key: ValueKey('archive-cover-$index'),
-                haptic: null,
-                radius: 0,
+                spine: false,
+                dark: dark,
                 padding: const EdgeInsets.fromLTRB(10, 9, 10, 8),
-                backgroundColor: dark
-                    ? const Color(0xFF1B1D20)
-                    : const Color(0xFFF3F4F6),
                 onTap: tap,
                 child: Column(
                   children: [
@@ -1707,8 +1699,8 @@ class ArchiveBoxDepthRender extends RenderBox
   /// Translation does not change a book's cap geometry or gradient.
   @visibleForTesting
   int debugTopShaderBuildCount = 0;
-  Path? _capPath;
-  Paint? _capFill, _capStroke;
+  Path? _capPath, _pagesPath, _pageLinesPath, _capHighlightPath;
+  Paint? _capFill, _capStroke, _pagesFill, _pageLinesPaint, _capHighlightPaint;
 
   /// Culling, paint and accessibility reuse one exact pose per wave revision.
   @visibleForTesting
@@ -1805,8 +1797,14 @@ class ArchiveBoxDepthRender extends RenderBox
     _geometryRevision = -1;
     if (_spine != spine || _cover != cover || _dark != dark) {
       _capPath = null;
+      _pagesPath = null;
+      _pageLinesPath = null;
+      _capHighlightPath = null;
       _capFill = null;
       _capStroke = null;
+      _pagesFill = null;
+      _pageLinesPaint = null;
+      _capHighlightPaint = null;
     }
     if (_pose != pose) {
       if (attached) _pose.removeListener(_changed);
@@ -1869,19 +1867,92 @@ class ArchiveBoxDepthRender extends RenderBox
         _cover * _WavePose.depthX,
         _cover * _WavePose.depthY,
       );
+      Offset pt(double u, double v) => front * u + depth * v;
+      // Crisp sculpted white hardcover boards & spine wrap cap.
       _capPath = Path()
-        ..addPolygon([Offset.zero, front, front + depth, depth], true);
+        ..moveTo(0, 0)
+        ..lineTo(front.dx, front.dy)
+        ..lineTo(pt(1.0, .986).dx, pt(1.0, .986).dy)
+        ..quadraticBezierTo(
+          (front + depth).dx,
+          (front + depth).dy,
+          pt(.92, 1.0).dx,
+          pt(.92, 1.0).dy,
+        )
+        ..lineTo(pt(.08, 1.0).dx, pt(.08, 1.0).dy)
+        ..quadraticBezierTo(
+          depth.dx,
+          depth.dy,
+          pt(0.0, .986).dx,
+          pt(0.0, .986).dy,
+        )
+        ..close();
+
+      // Recessed inner page-block trough framed by crisp front/back boards.
+      final p00 = pt(.16, .035);
+      final p10 = pt(.84, .035);
+      final p11 = pt(.84, .968);
+      final p01 = pt(.16, .968);
+      final spinePocket = pt(.50, .016);
+      final foreTip = pt(.50, .986);
+      _pagesPath = Path()
+        ..moveTo(p00.dx, p00.dy)
+        ..quadraticBezierTo(spinePocket.dx, spinePocket.dy, p10.dx, p10.dy)
+        ..lineTo(p11.dx, p11.dy)
+        ..quadraticBezierTo(foreTip.dx, foreTip.dy, p01.dx, p01.dy)
+        ..close();
+
+      // Fine stacked paper striations inside the recessed page block.
+      final lines = Path();
+      for (final u in const [.29, .43, .57, .71]) {
+        final a = pt(u, .04);
+        final b = pt(u, .966);
+        lines
+          ..moveTo(a.dx, a.dy)
+          ..lineTo(b.dx, b.dy);
+      }
+      _pageLinesPath = lines;
+
+      // Crisp specular lip highlight catching top studio light along board rim.
+      _capHighlightPath = Path()
+        ..moveTo(0, 0)
+        ..lineTo(front.dx, front.dy)
+        ..lineTo(pt(1.0, .986).dx, pt(1.0, .986).dy);
+
+      final bounds = _capPath!.getBounds();
       _capFill = Paint()
         ..shader = LinearGradient(
+          begin: Alignment.bottomLeft,
+          end: Alignment.topRight,
           colors: _dark
-              ? const [Color(0xFF2F3238), Color(0xFF1F2126)]
-              : const [Color(0xFFE2E5E9), Color(0xFFF3F4F6)],
-        ).createShader(_capPath!.getBounds());
+              ? const [Color(0xFF334058), Color(0xFF242E42), Color(0xFF1D2638)]
+              : const [Color(0xFFFAFBFD), Color(0xFFECF0F7), Color(0xFFE1E7F2)],
+        ).createShader(bounds);
+      _pagesFill = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: _dark
+              ? const [Color(0xFF131A26), Color(0xFF253045), Color(0xFF192132)]
+              : const [Color(0xFFD2D9E7), Color(0xFFF6F8FC), Color(0xFFE0E6F1)],
+          stops: const [0, .55, 1],
+        ).createShader(_pagesPath!.getBounds());
+      _pageLinesPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = .45
+        ..color = (_dark ? const Color(0xFFD2E2FF) : const Color(0xFFAAB6CB))
+            .withValues(alpha: _dark ? .15 : .52);
+      _capHighlightPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = .95
+        ..strokeCap = StrokeCap.square
+        ..strokeJoin = StrokeJoin.miter
+        ..color = Colors.white.withValues(alpha: _dark ? .28 : .96);
       _capStroke = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = .55
-        ..color = (_dark ? Colors.white : const Color(0xFF8C929B))
-            .withValues(alpha: _dark ? .22 : .26);
+        ..strokeWidth = .6
+        ..color = (_dark ? const Color(0xFFB0C7F0) : const Color(0xFFB0BCD2))
+            .withValues(alpha: _dark ? .24 : .66);
       debugTopShaderBuildCount++;
     }
     final canvas = context.canvas;
@@ -1889,7 +1960,10 @@ class ArchiveBoxDepthRender extends RenderBox
     canvas.save();
     canvas.translate(origin.dx, origin.dy);
     canvas.drawPath(_capPath!, _capFill!);
+    canvas.drawPath(_pagesPath!, _pagesFill!);
+    canvas.drawPath(_pageLinesPath!, _pageLinesPaint!);
     canvas.drawPath(_capPath!, _capStroke!);
+    canvas.drawPath(_capHighlightPath!, _capHighlightPaint!);
     canvas.restore();
     _spineLayer.layer = context.pushTransform(
       needsCompositing,
@@ -1971,5 +2045,192 @@ class ArchiveBoxDepthRender extends RenderBox
     _spineLayer.layer = null;
     _coverLayer.layer = null;
     super.dispose();
+  }
+}
+
+/// Pure-code sculpted matte porcelain hardcover face for the 3D shelf.
+/// Replaces flat hairline boxes with soft rounded fore-edges, vertical spine
+/// specular ridge highlights, a subtle hinge crease, and a gentle satin sheen.
+class _SculptedBookFace extends StatelessWidget {
+  const _SculptedBookFace({
+    super.key,
+    required this.spine,
+    required this.dark,
+    required this.padding,
+    required this.onTap,
+    required this.child,
+  });
+
+  final bool spine;
+  final bool dark;
+  final EdgeInsetsGeometry padding;
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = spine
+        ? const BorderRadius.only(
+            topLeft: Radius.circular(1.0),
+            bottomLeft: Radius.circular(1.0),
+          )
+        : const BorderRadius.only(
+            topRight: Radius.circular(3.5),
+            bottomRight: Radius.circular(3.5),
+          );
+
+    final baseGradient = spine
+        ? LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: dark
+                ? const [
+                    Color(0xFF192131),
+                    Color(0xFF232D41),
+                    Color(0xFF2B374E),
+                    Color(0xFF3C4C6A),
+                    Color(0xFF1F283B),
+                  ]
+                : const [
+                    Color(0xFFD9DFEB),
+                    Color(0xFFE9EDF5),
+                    Color(0xFFF4F6FB),
+                    Color(0xFFFFFFFF),
+                    Color(0xFFE7ECF5),
+                  ],
+            stops: const [0.0, 0.24, 0.72, 0.90, 1.0],
+          )
+        : LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: dark
+                ? const [
+                    Color(0xFF2A354C),
+                    Color(0xFF1F283B),
+                    Color(0xFF161E2E),
+                  ]
+                : const [
+                    Color(0xFFFEFFFF),
+                    Color(0xFFF3F6FB),
+                    Color(0xFFE5EBF5),
+                  ],
+            stops: const [0.0, 0.54, 1.0],
+          );
+
+    final borderColor = dark
+        ? const Color(0xFFB0C7F0).withValues(alpha: spine ? .25 : .23)
+        : const Color(0xFFB0BCD2).withValues(alpha: spine ? .68 : .64);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: ClipRRect(
+        borderRadius: radius,
+        child: DecoratedBox(
+          decoration: BoxDecoration(gradient: baseGradient),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Subtle vertical studio depth (spine) or diagonal satin reflection (cover).
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: spine
+                        ? LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: dark
+                                ? [
+                                    Colors.white.withValues(alpha: .11),
+                                    Colors.transparent,
+                                    Colors.black.withValues(alpha: .24),
+                                  ]
+                                : [
+                                    Colors.white.withValues(alpha: .54),
+                                    Colors.transparent,
+                                    const Color(
+                                      0xFFAAB6CE,
+                                    ).withValues(alpha: .24),
+                                  ],
+                            stops: const [0.0, 0.45, 1.0],
+                          )
+                        : LinearGradient(
+                            begin: const Alignment(-1.0, -0.9),
+                            end: const Alignment(0.85, 0.75),
+                            colors: dark
+                                ? [
+                                    const Color(
+                                      0xFFD8E8FF,
+                                    ).withValues(alpha: .09),
+                                    Colors.transparent,
+                                    Colors.black.withValues(alpha: .17),
+                                  ]
+                                : [
+                                    Colors.white.withValues(alpha: .60),
+                                    Colors.white.withValues(alpha: .04),
+                                    const Color(
+                                      0xFFA2B0CA,
+                                    ).withValues(alpha: .18),
+                                  ],
+                            stops: const [0.0, 0.48, 1.0],
+                          ),
+                  ),
+                ),
+              ),
+              Padding(padding: padding, child: child),
+              // Crisp hinge-crease lighting, fore-edge bevel shadow & sharp rim.
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    gradient: spine
+                        ? null
+                        : LinearGradient(
+                            begin: Alignment.centerLeft,
+                            end: Alignment.centerRight,
+                            colors: dark
+                                ? [
+                                    Colors.white.withValues(alpha: .26),
+                                    Colors.black.withValues(alpha: .36),
+                                    Colors.white.withValues(alpha: .10),
+                                    Colors.transparent,
+                                    Colors.transparent,
+                                    Colors.black.withValues(alpha: .28),
+                                  ]
+                                : [
+                                    Colors.white.withValues(alpha: .96),
+                                    const Color(
+                                      0xFF93A2C0,
+                                    ).withValues(alpha: .32),
+                                    Colors.white.withValues(alpha: .62),
+                                    Colors.transparent,
+                                    Colors.transparent,
+                                    const Color(
+                                      0xFF9AA8C2,
+                                    ).withValues(alpha: .24),
+                                  ],
+                            stops: const [0.0, 0.018, 0.046, 0.105, 0.95, 1.0],
+                          ),
+                    border: Border.all(color: borderColor, width: .7),
+                  ),
+                ),
+              ),
+              // Crisp top inner specular rim highlight.
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 1.1,
+                child: IgnorePointer(
+                  child: ColoredBox(
+                    color: Colors.white.withValues(alpha: dark ? .24 : .90),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
