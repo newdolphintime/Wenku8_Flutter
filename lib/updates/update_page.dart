@@ -468,7 +468,10 @@ class AppUpdatePage extends StatelessWidget {
               padding.bottom + 32,
             ),
             children: [
-              const ArchiveSection(title: '文库', code: 'WENKU8 / FLUTTER'),
+              const ArchiveSection(
+                title: '文库 · 液态玻璃版',
+                code: 'WENKU8 / LIQUID GLASS',
+              ),
               const SizedBox(height: 12),
               AppText(
                 '当前版本 $version · 构建 $build',

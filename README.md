@@ -1,31 +1,31 @@
-# 文库体验 · Wenku8 Flutter（Liquid Glass UI 探索版）
+# 文库 · Wenku8 Flutter（液态玻璃版）
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-cover-dark.svg" />
-    <img src="docs/images/readme-cover-light.svg" width="100%" alt="文库体验 · Wenku8 Flutter 液态玻璃 UI 探索版" />
+    <img src="docs/images/readme-cover-light.svg" width="100%" alt="文库 · Wenku8 Flutter 液态玻璃版" />
   </picture>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Branch-feat%2Fui--exploration-2F6CE0?style=flat-square&logo=git&logoColor=white" alt="Branch feat/ui-exploration" />
-  <img src="https://img.shields.io/badge/Version-v2.1.8%2B20131-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Version v2.1.8+20131" />
+  <img src="https://img.shields.io/badge/Edition-%E6%B6%B2%E6%80%81%E7%8E%BB%E7%92%83%E7%89%88%20%C2%B7%20Liquid%20Glass-2F6CE0?style=flat-square" alt="液态玻璃版 · Liquid Glass Edition" />
+  <img src="https://img.shields.io/badge/Version-v2.1.8%2B20135-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Version v2.1.8+20135" />
   <img src="https://img.shields.io/badge/Flutter-3.41.9-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.41.9" />
   <img src="https://img.shields.io/badge/Liquid%20Glass-liquid__glass__widgets%20%5E1.25.0-6E8EF5?style=flat-square" alt="Liquid Glass" />
   <a href="assets/licenses/GPL-3.0.txt"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square&logo=gnu&logoColor=white" alt="GPL 3.0" /></a>
 </p>
 
-基于 [Wenku8 Flutter](README_ZH.md) 本地阅读分支打造的 **液态玻璃（Liquid Glass）UI 探索版**。在完整保留超大 EPUB 极速导入、离线排版阅读、书签批注、听书与统计报告等核心能力的基础上，围绕 **iOS 27 通透液态玻璃材质、3D 精装立体书架（CoverFlow）、全链路深浅色自适应与渲染性能功耗优化** 进行了深度重构与打磨。
+本仓库主版本（`master`）为 **「文库 · 液态玻璃版（Liquid Glass Edition）」**，基于 [Wenku8 Flutter](README_ZH.md) 本地阅读客户端打造。在完整保留超大 EPUB 极速导入、离线排版阅读、书签批注、听书与统计报告等核心能力的基础上，围绕 **iOS 27 通透液态玻璃材质、3D 精装立体书架（CoverFlow）、右起竖排宋体精装封面、全链路深浅色自适应与渲染性能功耗优化** 进行了全面升级。
 
 > [!IMPORTANT]
-> - **独立安装、不覆盖原应用**：本分支 Android 包名为 `org.mewx.wenku8_flutter.wenku_local.ui_preview`，桌面应用名称为 **文库体验**，可与 `master` 分支的「文库」（`org.mewx.wenku8_flutter.wenku_local`）及上游版本并存，书库与阅读记录完全隔离。
+> - **主版本包名与平滑升级**：主分支 Android 包名为 `org.mewx.wenku8_flutter.wenku_local`，应用名称为 **文库**，可直接覆盖升级本仓库既有旧版（如 `v2.1.6+20106`），完整保留书库与阅读进度；同时与上游「轻小说文库」包名独立，互不干扰。
 > - **本地阅读与免费声明**：本项目为第三方开源阅读客户端，仅提供阅读界面与本地书籍管理，不运营在线书库、不内置任何小说资源，完全免费且遵循 [GPL-3.0](LICENSE) 开源许可。
 
 ---
 
 ## 目录
 
-- [一、本分支核心亮点（`feat/ui-exploration`）](#一本分支核心亮点featui-exploration)
+- [一、液态玻璃版核心亮点](#一液态玻璃版核心亮点)
 - [二、界面与交互预览](#二界面与交互预览)
 - [三、核心阅读与本地书库能力](#三核心阅读与本地书库能力)
 - [四、关键模块与代码结构](#四关键模块与代码结构)
@@ -35,7 +35,7 @@
 
 ---
 
-## 一、本分支核心亮点（`feat/ui-exploration`）
+## 一、液态玻璃版核心亮点
 
 ### 1. 液态玻璃（Liquid Glass）视觉与交互体系
 - **引入 `liquid_glass_widgets`（`^1.25.0`）**：启动阶段通过 `LiquidGlassWidgets.initialize()` 预热 GLSL Shader，根部使用 `LiquidGlassWidgets.wrap(...)` 配合 `brightnessResolver: Theme.maybeBrightnessOf` 实时响应应用内明亮 / 暗夜切换。
@@ -48,8 +48,10 @@
   - 弹窗与玻璃卡片内部通过 `InheritedGlassSurfaceStyle(surfaceStyle: GlassSurfaceStyle.solid)` 严格隔离，杜绝玻璃套玻璃带来的二次折射与过绘。
 - **全新统一线稿图标**：更新首页底栏「书架」为翻开书本图标，全局「搜索」统一为极简圆环放大镜，「导入」更新为右下角开口折角文档与向下箭头图标；优化首页顶部与书签卡片操作按钮间距。
 
-### 2. 3D 精装立体书架（CoverFlow）
+### 2. 3D 精装立体书架（CoverFlow）与竖排宋体无封面设计
 - **原尺寸满幅硬壳呈现**：封面采用 `30:41` 原比例边缘到边缘全出血直出展示（`NovelCover(hardcover: true)`），移除外层白框与编号水印，视觉聚焦封面本身。
+- **右起竖排宋体精装封面**：无图片封面统一升级为柔和炭灰布纹渐变 + `0.65px` 极细白边 + 左侧装订压痕，主标题采用细衬线/宋体右起竖排（支持自动双列、竖排括号与数字旋转），左侧配精致竖排作者副列，兼顾白天与纯黑夜读的实体书典藏质感。
+- **3D 书架极克制封面取色微光晕**：在 3D 书架背后叠加零模糊开销的径向渐变微光（直接复用 `CoverGlowColor` 缓存），仅在焦点书整数切换时 `420ms` 平滑过渡，滚动零重绘。
 - **实体精装细节建模**：
   - 哑光炭黑书脊（`#202020`），克制柔和的棚拍高光过渡，保留经典宋体/衬线书脊排布、字号比例与底部空心圆标；
   - 顶部内凹白页块沿斜向 `4.5px` 圆角切线自然收口，消除顶部接缝与右侧黑边，并移除多余地面投影；
@@ -67,6 +69,8 @@
 - **共享背景采样（Backdrop Batching）**：在 `NativeGlassGroup`、首页 `HomeShell`、统计页 `ReadingStatisticsPage` 与书签页操作按钮行接入 `lgw.GlassBackdropGroup` / `lgw.GlassBackdropGroup.hoisted`，大幅减少单帧全屏帧缓冲拷贝次数（约降低 60%–80%）。
 - **热管理与降级协同**：在 `GlassAdaptiveScopeConfig` 中开启 `frostStep: true`，并让 `LiquidGlass` 遵守 `GlassAdaptiveScopeData.effectiveQuality` 动态质量上限，同时兼容低性能模式与高对比度无障碍降级。
 - **消除无效重绘与高频采样**：移除底部导航栏静置态常驻 `Opacity(opacity: 1.0)` 合成层；阻断 3D 书架横向滚动事件向 `GlassContentAwareScope` 冒泡，并将亮度采样间隔调整为 `240ms`。
+- **封面取色并发队列与离屏撤单（`CoverGlowColor`）**：将封面底部取色限制为最多 2 路并发、LIFO 优先当前可见书与内存已缓存字节，卡片滚出屏幕即撤掉未开始的解码任务，并配合高速惯性滑动避让与真 LRU 缓存，消除快滑冗余解码。
+- **弹层选中态与按钮细节打磨**：统一修复 `GlassTextButton` 在深/浅选中态下图标未随文字反色的问题，并将按钮圆角收敛为精致圆角矩形（`13 / 14dp`），优化选项组间距与触控比例。
 
 ---
 
@@ -153,7 +157,14 @@ flutter build apk --release --no-pub --target-platform android-arm,android-arm64
 
 ## 六、版本演进记录
 
-- **`v2.1.8+20131`（当前）**
+- **`v2.1.8+20135`（当前主版本 · 液态玻璃版）**
+  - 正式将 `feat/ui-exploration` 合并至 `master` 主分支，明确标明主版本为 **「文库 · 液态玻璃版（Liquid Glass Edition）」**，恢复主包名 `org.mewx.wenku8_flutter.wenku_local` 以支持既有版本平滑覆盖升级；
+  - 无图片封面升级为右起竖排宋体精装排版（含炭灰布纹渐层、微亮书边、竖排括号与自动双列，并微调精炼字号）；
+  - 3D 书架背后新增极克制的封面取色径向微光晕；
+  - 修复弹层内深色选中按钮图标未反色为白色的问题，并收敛 `GlassTextButton` 过大圆角与选项组排版间距；
+  - 修复阅读页滑动退出提示在 `Overlay` 触发 `ParentDataWidget` 灰屏的问题；
+  - 封面取色升级为 2 路并发上限 LIFO 队列 + 离屏撤单 + 高速惯性滑动避让 + 真 LRU 缓存，并将 `pubspec.lock` 严格对齐至 Flutter `3.41.9`。
+- **`v2.1.8+20131`**
   - 统一排查并修复阅读页滑动退出提醒（「再滑动一次退出阅读」）、全部 24 处阅读页提示、划词复制提示、插图移除弹窗、阅读纪念弹窗及底栏禁用态在纯黑/深色背景下的文字颜色与玻璃适配；`NovelFeedbackNotice` 深色模式统一纯白字色并支持 `ReaderAppearance` 实时继承。
 - **`v2.1.8+20130`**
   - 首页底部「本地」更名为「书架」并更新书架、搜索、导入自定义线稿图标；

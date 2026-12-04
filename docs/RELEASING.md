@@ -1,6 +1,6 @@
-# 文库 Android 构建
+# 文库（液态玻璃版）Android 构建
 
-此分支提供「文库」本地 Android 阅读器。目前版本为 v1.0.0，构建号为 8，包名为 `org.mewx.wenku8_flutter.wenku_local`。独立包名允许和上游「轻小说文库」同时安装，书库与阅读记录分别保存。
+此分支为主版本「文库 · 液态玻璃版（Liquid Glass Edition）」本地 Android 阅读器。当前版本为 `v2.1.8`，构建号为 `20135`，包名为 `org.mewx.wenku8_flutter.wenku_local`。独立包名允许和上游「轻小说文库」同时安装，并可直接覆盖升级本仓库旧版「文库」（如 `v2.1.6+20106`），书库与阅读记录完整保留。
 
 ## 代码与功能改动
 

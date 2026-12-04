@@ -105,7 +105,7 @@ class MyPage extends StatelessWidget {
                 key: const ValueKey('my-about'),
                 title: '关于',
                 subtitle:
-                    '版本 ${updates?.installed?.version ?? currentAppVersion}${updates?.available == true ? ' · 有新版本' : ''}',
+                    '版本 ${updates?.installed?.version ?? currentAppVersion} · 液态玻璃版${updates?.available == true ? ' · 有新版本' : ''}',
                 icon: CupertinoIcons.info_circle,
                 onTap: () => pushNovelPage<void>(
                   context,
