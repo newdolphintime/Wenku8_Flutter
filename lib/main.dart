@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:developer' as developer;
+import 'dart:convert';
+import 'book_collection_layout.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -54,6 +57,14 @@ import 'reading_moments_ui.dart';
 
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  if (kProfileMode) {
+    developer.registerExtension('ext.wenku.gridLayout', (method, params) async {
+      BookCollectionLayout.optimizedGrid.value = params['enabled'] != 'false';
+      return developer.ServiceExtensionResponse.result(
+        jsonEncode({'enabled': BookCollectionLayout.optimizedGrid.value}),
+      );
+    });
+  }
   await lgw.LiquidGlassWidgets.initialize();
   registerAppLicenses();
   TouchSamplingPolicy(binding);

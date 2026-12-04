@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:math' as math;
+
 import 'library_reflow.dart';
+
 import 'package:flutter/foundation.dart'
     show DiagnosticsProperty, SynchronousFuture, ValueListenable;
+
 import 'dart:ui'
     show
         Codec,
@@ -27,6 +30,7 @@ import 'catalog.dart';
 import 'local_book_media.dart';
 import 'local_book_import_warning.dart';
 import 'cover_arrival.dart';
+import 'cover_thumbnail_cache.dart';
 import 'glass_optics.dart';
 import 'glass_palette.dart';
 import 'app_palette.dart';
@@ -883,10 +887,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
                   ),
                 ],
         ),
-        child: ClipRRect(
-          borderRadius: borderRadius,
-          child: interactiveContent,
-        ),
+        child: ClipRRect(borderRadius: borderRadius, child: interactiveContent),
       );
     } else {
       plated = NativeBackdrop(
@@ -1420,9 +1421,7 @@ class GlassTextButton extends StatelessWidget {
               theme.colorScheme.onSurface);
     final isOptionChoice = selected != null;
     final useCapsule = circle || (capsule ?? !isOptionChoice);
-    final foreground = baseColor.withValues(
-      alpha: onPressed == null ? .45 : 1,
-    );
+    final foreground = baseColor.withValues(alpha: onPressed == null ? .45 : 1);
     final verticalGutter = circle
         ? 0.0
         : (smallFace
@@ -1748,8 +1747,10 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
     required this.coverUrl,
     required this.revision,
     this.scale = 1.0,
+    this.decodeWidth = 0,
   });
 
+  final int decodeWidth;
   final int bookId;
   final String coverUrl;
   final int revision;
@@ -1779,42 +1780,57 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
     NovelCoverImage key,
     ImageDecoderCallback decode,
   ) async {
-    if (key.isLocal) {
-      final cached = LocalBookMedia.peek(key.coverUrl);
-      if (cached != null) {
-        if (cached.isEmpty) {
-          throw StateError('封面图片为空: ${key.coverUrl}');
+    CoverThumbnailCache.activity();
+    return LocalBookMedia.withCoverReadSlot(key.coverUrl, () async {
+      String? thumbnailKey;
+      String? path;
+      if (key.isLocal) {
+        path = await LocalBookMedia.resolveCoverFilePath(key.coverUrl);
+        if (path != null && key.decodeWidth > 0 && key.decodeWidth <= 900) {
+          thumbnailKey =
+              '${await CoverThumbnailCache.identity(key.coverUrl, path)}-${key.decodeWidth}';
+          final cached = await CoverThumbnailCache.lookup(thumbnailKey);
+          if (cached != null) {
+            Codec? cachedCodec;
+            try {
+              cachedCodec = await decode(
+                await ImmutableBuffer.fromFilePath(cached.path),
+              );
+              final first = await cachedCodec.getNextFrame();
+              await CoverThumbnailCache.presentFrame();
+              return FirstFrameCoverCodec(cachedCodec, first);
+            } catch (_) {
+              cachedCodec?.dispose();
+              try {
+                await cached.delete();
+              } catch (_) {}
+            }
+          }
         }
-        final buffer = await ImmutableBuffer.fromUint8List(cached);
-        return decode(buffer);
       }
-      final filePath = await LocalBookMedia.resolveCoverFilePath(key.coverUrl);
-      if (filePath != null) {
-        try {
-          return await LocalBookMedia.withCoverReadSlot(key.coverUrl, () async {
-            final buffer = await ImmutableBuffer.fromFilePath(filePath);
-            return decode(buffer);
-          });
-        } catch (_) {
-          LocalBookMedia.forgetCoverFilePath(key.coverUrl);
-          rethrow;
+      final ImmutableBuffer buffer;
+      if (path != null) {
+        buffer = await ImmutableBuffer.fromFilePath(path);
+      } else {
+        final bytes = key.isLocal
+            ? await LocalBookMedia.loadCover(key.coverUrl, scheduled: false)
+            : LegacyCover.peek(key.bookId) ??
+                  await LegacyCover.bytes(key.bookId, url: key.coverUrl);
+        buffer = await ImmutableBuffer.fromUint8List(bytes);
+      }
+      final codec = await decode(buffer);
+      try {
+        final first = await codec.getNextFrame();
+        if (thumbnailKey != null && codec.frameCount == 1) {
+          CoverThumbnailCache.store(thumbnailKey, first.image);
         }
+        await CoverThumbnailCache.presentFrame();
+        return FirstFrameCoverCodec(codec, first);
+      } catch (_) {
+        codec.dispose();
+        rethrow;
       }
-      final bytes = await LocalBookMedia.loadCover(key.coverUrl);
-      if (bytes.isEmpty) {
-        throw StateError('封面图片为空: ${key.coverUrl}');
-      }
-      final buffer = await ImmutableBuffer.fromUint8List(bytes);
-      return decode(buffer);
-    }
-    final bytes =
-        LegacyCover.peek(key.bookId) ??
-        await LegacyCover.bytes(key.bookId, url: key.coverUrl);
-    if (bytes.isEmpty) {
-      throw StateError('封面图片为空: ${key.coverUrl}');
-    }
-    final buffer = await ImmutableBuffer.fromUint8List(bytes);
-    return decode(buffer);
+    });
   }
 
   @override
@@ -1824,10 +1840,12 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
           other.bookId == bookId &&
           other.coverUrl == coverUrl &&
           other.revision == revision &&
-          other.scale == scale;
+          other.scale == scale &&
+          other.decodeWidth == decodeWidth;
 
   @override
-  int get hashCode => Object.hash(bookId, coverUrl, revision, scale);
+  int get hashCode =>
+      Object.hash(bookId, coverUrl, revision, scale, decodeWidth);
 }
 
 ImageProvider<Object>? novelCoverImageProvider(
@@ -1843,7 +1861,12 @@ ImageProvider<Object>? novelCoverImageProvider(
   return ResizeImage.resizeIfNeeded(
     novelCoverDecodeWidth(width, pixelRatio),
     null,
-    NovelCoverImage(bookId: novel.id, coverUrl: url, revision: revision),
+    NovelCoverImage(
+      bookId: novel.id,
+      coverUrl: url,
+      revision: revision,
+      decodeWidth: novelCoverDecodeWidth(width, pixelRatio),
+    ),
   );
 }
 
@@ -1907,10 +1930,7 @@ abstract final class CoverGlowColor {
   ///
   /// Cancelling removes the job from the pending queue when no other live
   /// widget still needs the same cover and decoding has not started yet.
-  static VoidCallback subscribe(
-    Novel novel,
-    ValueChanged<Color?> onResolved,
-  ) {
+  static VoidCallback subscribe(Novel novel, ValueChanged<Color?> onResolved) {
     final key = _keyFor(novel);
     if (key == null) return () {};
     final cached = _cache.remove(key);
@@ -2009,6 +2029,23 @@ abstract final class CoverGlowColor {
   }
 
   static Future<Color?> _extract(int bookId, String url) async {
+    String? identity;
+    if (url.startsWith('wenku-local:')) {
+      final path = await LocalBookMedia.resolveCoverFilePath(url);
+      if (path != null) {
+        identity = await CoverThumbnailCache.identity(url, path);
+        final stored = await CoverThumbnailCache.readColor(identity);
+        if (stored != null) return Color(stored);
+      }
+    }
+    final color = await _extractSource(bookId, url);
+    if (identity != null && color != null) {
+      unawaited(CoverThumbnailCache.writeColor(identity, color.toARGB32()));
+    }
+    return color;
+  }
+
+  static Future<Color?> _extractSource(int bookId, String url) async {
     final isLocal = url.startsWith('wenku-local:');
     ImmutableBuffer? fileBuffer;
     final Codec codec;
@@ -2262,10 +2299,7 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
 }
 
 class _CoverBottomGlowPainter extends CustomPainter {
-  const _CoverBottomGlowPainter({
-    required this.color,
-    required this.peakAlpha,
-  });
+  const _CoverBottomGlowPainter({required this.color, required this.peakAlpha});
 
   final Color color;
   final double peakAlpha;
@@ -2575,7 +2609,9 @@ class NovelCover extends StatelessWidget {
           if (hardcover) _spineCrease(dark: dark, whiteClay: false),
         ],
       );
-      content = hardcover ? ClipRRect(borderRadius: radius, child: stack) : stack;
+      content = hardcover
+          ? ClipRRect(borderRadius: radius, child: stack)
+          : stack;
     }
     return Container(
       width: width,
@@ -2774,9 +2810,7 @@ class _HardcoverTypographicFace extends StatelessWidget {
             child: RotatedBox(
               quarterTurns: 1,
               child: Text(
-                run.characters.length > 8
-                    ? '${run.characters.take(7)}…'
-                    : run,
+                run.characters.length > 8 ? '${run.characters.take(7)}…' : run,
                 textScaler: TextScaler.noScaling,
                 maxLines: 1,
                 style: style.copyWith(height: 1.05),
@@ -2830,7 +2864,8 @@ class _HardcoverTypographicFace extends StatelessWidget {
     final effectiveFirstLimit = singleWithClosing
         ? maxPerColumn + 1
         : maxPerColumn;
-    final allowTwoColumns = width >= 68 && titleRuns.length > effectiveFirstLimit;
+    final allowTwoColumns =
+        width >= 68 && titleRuns.length > effectiveFirstLimit;
     final firstEnd = math.min(titleRuns.length, effectiveFirstLimit);
     final secondEnd = allowTwoColumns
         ? math.min(titleRuns.length, effectiveFirstLimit + maxPerColumn)
@@ -3401,9 +3436,7 @@ class _GlassOverlaySurfaceState extends State<GlassOverlaySurface> {
       frost: 12.0,
       frostOpacity: dark ? 0.88 : 0.84,
       bodyShade: dark ? 0.16 : 0.0,
-      glassColor: dark
-          ? const Color(0x66141416)
-          : const Color(0x8CF8FBFF),
+      glassColor: dark ? const Color(0x66141416) : const Color(0x8CF8FBFF),
       rimLight: dark ? 0.95 : 1.0,
       sizeAdaptive: true,
     );
@@ -3524,11 +3557,7 @@ class GlassMenuItem extends StatelessWidget {
               child: Row(
                 children: [
                   if (icon != null)
-                    ArchiveIcon(
-                      icon,
-                      size: 19,
-                      color: iconColor,
-                    )
+                    ArchiveIcon(icon, size: 19, color: iconColor)
                   else
                     ExcludeSemantics(
                       child: SizedBox(
@@ -3539,9 +3568,7 @@ class GlassMenuItem extends StatelessWidget {
                             shape: BoxShape.circle,
                             color: selected
                                 ? selectedInk
-                                : Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant
+                                : Theme.of(context).colorScheme.onSurfaceVariant
                                       .withValues(alpha: .55),
                           ),
                         ),

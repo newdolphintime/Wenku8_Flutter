@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'app_ui.dart';
+import 'cover_thumbnail_cache.dart';
 import 'app_window_insets.dart';
 import 'app_search_field.dart';
 import 'setting_menu.dart';
@@ -319,6 +320,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    CoverThumbnailCache.scrollActivity(this, false);
     _themeSampleTimer?.cancel();
     _scrollSampleTimer?.cancel();
     _scrollDockBrightness.dispose();
@@ -496,6 +498,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   bool _filterContentAwareScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
+    CoverThumbnailCache.scrollActivity(this, notification is! ScrollEndNotification);
     if (notification is ScrollEndNotification) {
       if (_holdDockBrightness) {
         _scrollSampleTimer?.cancel();

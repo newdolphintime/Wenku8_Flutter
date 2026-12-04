@@ -106,7 +106,7 @@ class LocalBookMedia {
   static const _maxCoverBytes = 32 * 1024 * 1024;
   static const _maxCoverEntries = 320;
   static const _maxCoverPathEntries = 512;
-  static const _maxConcurrentCoverReads = 4;
+  static const _maxConcurrentCoverReads = 2;
   static final _covers = <String, _LocalCoverEntry>{};
   static final _coverFilePaths = <String, String?>{};
   static final _coverPending = <String, Future<Uint8List>>{};
@@ -606,7 +606,8 @@ class LocalBookMedia {
   /// otherwise every reader return rereads/redecodes it and restarts arrival.
   /// Uncached misses flow through a concurrency-capped LIFO queue so fast
   /// scrolling does not flood disk/EPUB ZIP handles or spike GC pauses.
-  static Future<Uint8List> loadCover(String source) {
+  static Future<Uint8List> loadCover(String source, {bool scheduled = true}) {
+    if (!scheduled) return _loadSource(source);
     if (_touch(source) case final entry?) return entry.future;
     if (_coverPending[source] case final future?) {
       for (var i = _coverQueue.length - 1; i >= 0; i--) {

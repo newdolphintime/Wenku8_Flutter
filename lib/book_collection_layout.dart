@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 import 'library_reflow.dart';
+import 'grid_tile_retention.dart';
 import 'native_effects.dart';
 import 'book_grid_density.dart';
 
 /// Keep a book's cover, metadata and actions together. Wider panes add columns,
 /// not wider covers or fixed-height tiles that clip larger text.
 abstract final class BookCollectionLayout {
+  // Profile builds can compare the old row layout with identical data.
+  static final optimizedGrid = ValueNotifier<bool>(true);
+  static final retainGridTiles = ValueNotifier<bool>(true);
   static const gap = 24.0;
   static const gridGap = 16.0;
   static const gridCoverAspectRatio = 30 / 41;
@@ -22,7 +26,17 @@ abstract final class BookCollectionLayout {
     double width, {
     double base = 500,
     bool grid = false,
+    BookGridDensity density = const BookGridDensity.auto(),
+    TextScaler textScaler = TextScaler.noScaling,
   }) {
+    if (grid && density.size != null) {
+      final geometry = BookGridViewport(
+        width: width,
+        height: 1000,
+        textScaler: textScaler,
+      ).resolve(density);
+      return (geometry.rowHeight + gridGap).clamp(220.0, 800.0);
+    }
     final effectiveBase = grid && base < 480 ? 480.0 : base;
     return (effectiveBase / (grid ? gridColumnsFor(width) : columnsFor(width)))
         .clamp(grid ? 220.0 : 180.0, effectiveBase);
@@ -78,14 +92,42 @@ class BookCollectionSliver extends StatefulWidget {
   State<BookCollectionSliver> createState() => _BookCollectionSliverState();
 }
 
-class _BookCollectionSliverState extends State<BookCollectionSliver> {
+class _BookCollectionSliverState extends State<BookCollectionSliver>
+    with WidgetsBindingObserver {
   Widget? _rows;
+  final _retention = GridTileRetentionPool();
   int? _columns;
   Object? _gridLayoutKey, _viewportKey;
   double? _lastCrossAxis, _lastViewportMainAxis, _lastPrecedingExtent;
   TextScaler? _lastTextScaler;
   bool? _lastHasReflow;
   BookGridGeometry? _geometry;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    BookCollectionLayout.optimizedGrid.addListener(_invalidateGrid);
+    BookCollectionLayout.retainGridTiles.addListener(_invalidateGrid);
+  }
+
+  @override
+  void didHaveMemoryPressure() => _retention.clear();
+
+  void _invalidateGrid() {
+    setState(() {
+      _rows = null;
+      _lastCrossAxis = null;
+    });
+  }
+
+  @override
+  void dispose() {
+    BookCollectionLayout.optimizedGrid.removeListener(_invalidateGrid);
+    BookCollectionLayout.retainGridTiles.removeListener(_invalidateGrid);
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(BookCollectionSliver oldWidget) {
@@ -104,7 +146,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
                   ? BookCollectionLayout.gridGap
                   : BookCollectionLayout.gap,
             ),
-            child: part,
+            child: BookCollectionLayout.retainGridTiles.value
+                ? RetainedGridTile(pool: _retention, index: index, child: part)
+                : part,
           )
         : part;
   }
@@ -128,6 +172,11 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
   Widget _buildRows() => SliverLayoutBuilder(
     builder: (context, constraints) {
       final hasReflow = LibraryReflowScope.of(context) != null;
+      final rowExtent = _geometry?.fixed == true
+          ? _geometry!.rowHeight + BookCollectionLayout.gridGap
+          : 300.0;
+      _retention.focus =
+          (constraints.scrollOffset / rowExtent).floor() * (_columns ?? 2);
       final textScaler = widget.grid ? MediaQuery.textScalerOf(context) : null;
       // Fast-path every fling frame where only scrollOffset changed, avoiding
       // repeated BookGridViewport/BookGridGeometry allocations.
@@ -222,7 +271,24 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
         fixedRowExtent = null;
       }
       final Widget rows;
-      if (columns == 1) {
+      if (widget.grid &&
+          fixedRowExtent != null &&
+          BookCollectionLayout.optimizedGrid.value) {
+        // Individual cells avoid the Row/Expanded layout and lifecycle shared
+        // by an entire row. Keep the old trailing space, including the last row.
+        rows = SliverGrid(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            crossAxisSpacing: gap,
+            mainAxisExtent: fixedRowExtent,
+          ),
+          delegate: SliverChildBuilderDelegate(
+            _item,
+            childCount: widget.itemCount,
+            addRepaintBoundaries: addRowBoundaries,
+          ),
+        );
+      } else if (columns == 1) {
         rows = fixedRowExtent != null
             ? SliverFixedExtentList.builder(
                 itemExtent: fixedRowExtent,
@@ -341,6 +407,8 @@ class BookCollectionView extends StatelessWidget {
         constraints.maxWidth - padding.horizontal,
         base: 250,
         grid: grid,
+        density: gridDensity,
+        textScaler: MediaQuery.textScalerOf(context),
       ),
       slivers: [
         SliverPadding(

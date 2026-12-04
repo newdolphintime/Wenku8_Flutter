@@ -31,47 +31,48 @@ class BookGridTile extends StatelessWidget {
         book.coverUrl != null &&
         PerformanceScope.of(context).glass &&
         !MediaQuery.highContrastOf(context);
+    final face = SizedBox(
+      width: width,
+      height: height,
+      child: Stack(
+        fit: StackFit.expand,
+        clipBehavior: Clip.none,
+        children: [
+          if (showGlow)
+            Positioned(
+              left: -width * 0.10,
+              right: -width * 0.10,
+              bottom: -24,
+              height: 44,
+              child: CoverBottomGlow(novel: book, width: width),
+            ),
+          Semantics(
+            label: book.title,
+            image: true,
+            child: NovelCover(
+              book,
+              width: width,
+              height: height,
+              heroTag: coverHeroTag,
+            ),
+          ),
+          if (sourceLabel != null)
+            Positioned(top: 4, right: 4, child: BookSourceBadge(sourceLabel!)),
+        ],
+      ),
+    );
+    if (BookCollectionLayout.optimizedGrid.value) {
+      return SizedBox(
+        height: height + 10,
+        child: Align(alignment: Alignment.topCenter, child: face),
+      );
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox(
           height: height,
-          child: Center(
-            child: SizedBox(
-              width: width,
-              height: height,
-              child: Stack(
-                fit: StackFit.expand,
-                clipBehavior: Clip.none,
-                children: [
-                  if (showGlow)
-                    Positioned(
-                      left: -width * 0.10,
-                      right: -width * 0.10,
-                      bottom: -24,
-                      height: 44,
-                      child: CoverBottomGlow(novel: book, width: width),
-                    ),
-                  Semantics(
-                    label: book.title,
-                    image: true,
-                    child: NovelCover(
-                      book,
-                      width: width,
-                      height: height,
-                      heroTag: coverHeroTag,
-                    ),
-                  ),
-                  if (sourceLabel != null)
-                    Positioned(
-                      top: 4,
-                      right: 4,
-                      child: BookSourceBadge(sourceLabel!),
-                    ),
-                ],
-              ),
-            ),
-          ),
+          child: Center(child: face),
         ),
         const SizedBox(height: 10),
       ],
@@ -113,6 +114,72 @@ class BookGridTile extends StatelessWidget {
     ),
   );
 
+  Widget _title() => AppText(
+    book.title,
+    maxLines: 2,
+    overflow: TextOverflow.ellipsis,
+    style: const TextStyle(
+      fontSize: 13.5,
+      fontWeight: FontWeight.w400,
+      height: 1.38,
+    ),
+  );
+
+  Widget _fixedTile(
+    BuildContext context, {
+    required double width,
+    required double coverHeight,
+    required double rowHeight,
+    required double titleHeight,
+    required double footerHeight,
+  }) {
+    final openHeight = coverHeight + 10 + titleHeight;
+    return SizedBox(
+      height: rowHeight,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height: openHeight,
+            child: JellyTapSurface(
+              key: ValueKey('grid-open-${book.id}'),
+              onTap: onTap,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    height: coverHeight + 10,
+                    child: _cover(context, width, coverHeight),
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: coverHeight + 10,
+                    height: titleHeight,
+                    child: _title(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            top: openHeight + 2,
+            height: footerHeight,
+            child: _metadata(context, height: footerHeight),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _tile(
     BuildContext context, {
     required double coverWidth,
@@ -134,19 +201,7 @@ class BookGridTile extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               _cover(context, coverWidth, coverHeight),
-              SizedBox(
-                height: titleHeight,
-                child: AppText(
-                  book.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w400,
-                    height: 1.38,
-                  ),
-                ),
-              ),
+              SizedBox(height: titleHeight, child: _title()),
             ],
           ),
         ),
@@ -160,6 +215,16 @@ class BookGridTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final geometry = BookGridScope.of(context);
     if (geometry?.fixed == true) {
+      if (BookCollectionLayout.optimizedGrid.value) {
+        return _fixedTile(
+          context,
+          width: geometry!.coverWidth,
+          coverHeight: geometry.coverHeight,
+          rowHeight: geometry.rowHeight,
+          titleHeight: geometry.viewport.titleHeight,
+          footerHeight: geometry.viewport.footerHeight,
+        );
+      }
       return _tile(
         context,
         coverWidth: geometry!.coverWidth,
@@ -171,6 +236,17 @@ class BookGridTile extends StatelessWidget {
     }
     final auto = BookCollectionLayout.autoMetricsOf(context);
     if (auto != null) {
+      if (BookCollectionLayout.optimizedGrid.value) {
+        return _fixedTile(
+          context,
+          width: auto.cellWidth,
+          coverHeight:
+              auto.cellWidth / BookCollectionLayout.gridCoverAspectRatio,
+          rowHeight: auto.rowHeight,
+          titleHeight: auto.titleHeight,
+          footerHeight: auto.footerHeight,
+        );
+      }
       return _tile(
         context,
         coverWidth: auto.cellWidth,
