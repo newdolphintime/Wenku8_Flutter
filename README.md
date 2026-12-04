@@ -9,7 +9,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Edition-%E6%B6%B2%E6%80%81%E7%8E%BB%E7%92%83%E7%89%88%20%C2%B7%20Liquid%20Glass-2F6CE0?style=flat-square" alt="液态玻璃版 · Liquid Glass Edition" />
-  <img src="https://img.shields.io/badge/Version-v2.1.8%2B20135-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Version v2.1.8+20135" />
+  <img src="https://img.shields.io/badge/Version-v2.1.8%2B20137-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Version v2.1.8+20137" />
   <img src="https://img.shields.io/badge/Flutter-3.41.9-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.41.9" />
   <img src="https://img.shields.io/badge/Liquid%20Glass-liquid__glass__widgets%20%5E1.25.0-6E8EF5?style=flat-square" alt="Liquid Glass" />
   <a href="assets/licenses/GPL-3.0.txt"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square&logo=gnu&logoColor=white" alt="GPL 3.0" /></a>
@@ -70,7 +70,7 @@
 - **热管理与降级协同**：在 `GlassAdaptiveScopeConfig` 中开启 `frostStep: true`，并让 `LiquidGlass` 遵守 `GlassAdaptiveScopeData.effectiveQuality` 动态质量上限，同时兼容低性能模式与高对比度无障碍降级。
 - **消除无效重绘与高频采样**：移除底部导航栏静置态常驻 `Opacity(opacity: 1.0)` 合成层；阻断 3D 书架横向滚动事件向 `GlassContentAwareScope` 冒泡，并将亮度采样间隔调整为 `240ms`。
 - **封面取色并发队列与离屏撤单（`CoverGlowColor`）**：将封面底部取色限制为最多 2 路并发、LIFO 优先当前可见书与内存已缓存字节，卡片滚出屏幕即撤掉未开始的解码任务，并配合高速惯性滑动避让与真 LRU 缓存，消除快滑冗余解码。
-- **弹层选中态与按钮细节打磨**：统一修复 `GlassTextButton` 在深/浅选中态下图标未随文字反色的问题，并将按钮圆角收敛为精致圆角矩形（`13 / 14dp`），优化选项组间距与触控比例。
+- **弹层选中态与胶囊按钮细节打磨**：统一修复 `GlassTextButton` 在深/浅选中态下图标未随文字反色的问题；设置/面板选项按钮采用精致圆角矩形（`13dp`），其余操作按钮与上下「全部书籍」筛选按钮统一为与 `GlassTabBar.bottom` 同源的真半圆胶囊弧度并去除筛选按钮内部多余空隙。
 
 ---
 
@@ -157,9 +157,10 @@ flutter build apk --release --no-pub --target-platform android-arm,android-arm64
 
 ## 六、版本演进记录
 
-- **`v2.1.8+20135`（当前主版本 · 液态玻璃版）**
+- **`v2.1.8+20137`（当前主版本 · 液态玻璃版）**
   - 正式将 `feat/ui-exploration` 合并至 `master` 主分支，明确标明主版本为 **「文库 · 液态玻璃版（Liquid Glass Edition）」**，恢复主包名 `org.mewx.wenku8_flutter.wenku_local` 以支持既有版本平滑覆盖升级；
-  - 无图片封面升级为右起竖排宋体精装排版（含炭灰布纹渐层、微亮书边、竖排括号与自动双列，并微调精炼字号）；
+  - 除设置/选项按钮保持 `13dp` 圆角矩形外，其余全部操作按钮与上下两处「全部书籍」筛选按钮统一升级为与 `GlassTabBar.bottom` 同源的真半圆胶囊弧度，并去除筛选按钮内部冗余空隙；
+  - 无图片封面升级为右起竖排宋体精装排版（含炭灰布纹渐层、微亮书边、竖排括号防孤立与自动双列，并精炼字号比例）；
   - 3D 书架背后新增极克制的封面取色径向微光晕；
   - 修复弹层内深色选中按钮图标未反色为白色的问题，并收敛 `GlassTextButton` 过大圆角与选项组排版间距；
   - 修复阅读页滑动退出提示在 `Overlay` 触发 `ParentDataWidget` 灰屏的问题；
