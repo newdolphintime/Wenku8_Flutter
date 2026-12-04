@@ -41,6 +41,7 @@ class _CoverArrivalState extends State<CoverArrival>
     with SingleTickerProviderStateMixin {
   AnimationController? _clock;
   Animation<double>? _routeAnimation;
+  ValueNotifier<bool>? _scrollActivity;
   bool _started = false;
   bool _done = false;
   bool _queued = false;
@@ -70,6 +71,7 @@ class _CoverArrivalState extends State<CoverArrival>
     if (widget.identity != oldWidget.identity) {
       _clock?.stop();
       _clock?.value = 0;
+      _stopWatchingScroll();
       _started = false;
       _done = false;
       _hasFrame = false;
@@ -83,7 +85,22 @@ class _CoverArrivalState extends State<CoverArrival>
     }
   }
 
+  ValueNotifier<bool>? get _verticalScrollActivity =>
+      Scrollable.maybeOf(context, axis: Axis.vertical)
+          ?.position
+          .isScrollingNotifier;
+
+  void _scrollStarted() {
+    if (_scrollActivity?.value == true && mounted) setState(_finish);
+  }
+
+  void _stopWatchingScroll() {
+    _scrollActivity?.removeListener(_scrollStarted);
+    _scrollActivity = null;
+  }
+
   void _finish() {
+    _stopWatchingScroll();
     _clock?.stop();
     _done = true;
     if (widget.recordArrival) CoverArrival._markPresented(widget.identity);
@@ -101,6 +118,7 @@ class _CoverArrivalState extends State<CoverArrival>
     }
     if (CoverArrival.wasPresented(widget.identity) ||
         MediaQuery.disableAnimationsOf(context) ||
+        _verticalScrollActivity?.value == true ||
         Scrollable.recommendDeferredLoadingForContext(context)) {
       _finish();
       return;
@@ -124,6 +142,13 @@ class _CoverArrivalState extends State<CoverArrival>
           _routeAnimation!.status == AnimationStatus.completed);
 
   void _start() {
+    final scrolling = _verticalScrollActivity;
+    if (scrolling?.value == true) {
+      _finish();
+      return;
+    }
+    _scrollActivity = scrolling;
+    _scrollActivity?.addListener(_scrollStarted);
     _started = true;
     _clock ??=
         AnimationController(
@@ -163,6 +188,7 @@ class _CoverArrivalState extends State<CoverArrival>
 
   @override
   void dispose() {
+    _stopWatchingScroll();
     _routeAnimation?.removeStatusListener(_routeChanged);
     _clock?.dispose();
     super.dispose();

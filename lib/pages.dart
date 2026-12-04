@@ -175,10 +175,12 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   final _localLibrary = LocalLibraryController();
   final _contentAwareKey = GlobalKey<lgw.GlassContentAwareScopeState>();
   final _themeDefaultBrightness = ValueNotifier<Brightness>(Brightness.light);
+  final _scrollDockBrightness = ValueNotifier<Brightness>(Brightness.light);
   Brightness? _lastThemeBrightness;
   bool _themeSettling = false;
-  bool _suppressedContentSample = false;
-  bool _verticalScrolling = false;
+  Brightness? _lastDockBrightness;
+  bool _holdDockBrightness = false;
+  Timer? _scrollSampleTimer;
   Timer? _themeSampleTimer;
   List<Widget> _pageWidgets = const [];
   List<WidgetBuilder> _headers = const [];
@@ -318,6 +320,8 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   @override
   void dispose() {
     _themeSampleTimer?.cancel();
+    _scrollSampleTimer?.cancel();
+    _scrollDockBrightness.dispose();
     _themeDefaultBrightness.dispose();
     _pageTransition.dispose();
     _searchExpansion.dispose();
@@ -417,7 +421,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   void _selectTab(int index) {
     if (index == _tab) return;
-    _verticalScrolling = false;
+    _scrollSampleTimer?.cancel();
     if (index == 0) _localLibrary.refresh?.call();
     FocusManager.instance.primaryFocus?.unfocus();
     final reduceMotion =
@@ -433,6 +437,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         }
       }
       _tab = index;
+      _holdDockBrightness = false;
       _visitedTabs.add(index);
     });
     if (reduceMotion) {
@@ -486,56 +491,30 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   }
 
   bool _filterContentAwareMetrics(ScrollMetricsNotification notification) {
-    if (notification.metrics.axis != Axis.vertical) return false;
-    final positionScrolling =
-        Scrollable.maybeOf(notification.context)?.position.isScrollingNotifier.value ==
-        true;
-    if (_verticalScrolling || positionScrolling) {
-      // Variable-extent slivers emit ScrollMetricsNotification when rows mount
-      // or unmount mid-fling; swallow them while scrolling so GlassContentAwareScope
-      // never falls back to per-row toImage()/toByteData() GPU readbacks.
-      _suppressedContentSample = true;
-      return true;
-    }
-    return false;
+    return notification.metrics.axis == Axis.vertical && _holdDockBrightness;
   }
 
   bool _filterContentAwareScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
     if (notification is ScrollEndNotification) {
-      _verticalScrolling = false;
-      if (_suppressedContentSample) {
-        _suppressedContentSample = false;
-        _contentAwareKey.currentState?.requestSample();
+      if (_holdDockBrightness) {
+        _scrollSampleTimer?.cancel();
+        // Removing the override re-subscribes the dock and requests a sample.
+        _scrollSampleTimer = Timer(const Duration(milliseconds: 150), () {
+          if (mounted) setState(() => _holdDockBrightness = false);
+        });
       }
-      return false;
-    }
-    if (notification is ScrollStartNotification) {
-      // Avoid a redundant frame-0 GPU->CPU readback on touch-down before any
-      // pixel has moved; slow updates and scroll-end still trigger sampling.
-      _verticalScrolling = true;
-      _suppressedContentSample = true;
-      return true;
-    }
-    if (notification is ScrollUpdateNotification) {
-      _verticalScrolling = true;
-      final delta = (notification.scrollDelta ?? 0).abs();
-      final fast = notification.dragDetails == null ? delta > 8.0 : delta > 22.0;
-      if (fast) {
-        _suppressedContentSample = true;
-        return true;
+    } else if (notification is ScrollStartNotification ||
+        notification is ScrollUpdateNotification ||
+        notification is OverscrollNotification) {
+      _scrollSampleTimer?.cancel();
+      if (!_holdDockBrightness) {
+        _scrollDockBrightness.value =
+            _lastDockBrightness ?? _themeDefaultBrightness.value;
+        setState(() => _holdDockBrightness = true);
       }
-      _suppressedContentSample = false;
-    } else if (notification is OverscrollNotification) {
-      _verticalScrolling = true;
-      final delta = notification.overscroll.abs();
-      if (notification.dragDetails == null || delta > 22.0) {
-        _suppressedContentSample = true;
-        return true;
-      }
-      _suppressedContentSample = false;
     }
-    return false;
+    return true;
   }
 
   @override
@@ -852,7 +831,11 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                     child: lgw.GlassContentAwareBrightness(
                                       brightnessOverride: _themeSettling
                                           ? _themeDefaultBrightness
+                                          : _holdDockBrightness
+                                          ? _scrollDockBrightness
                                           : null,
+                                      onBrightnessChanged: (value) =>
+                                          _lastDockBrightness = value,
                                       gridColumns: 8,
                                       gridRows: 2,
                                       builder: (context, _, darkAmount) =>

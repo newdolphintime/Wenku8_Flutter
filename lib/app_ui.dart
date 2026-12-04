@@ -2133,6 +2133,7 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
   (int, String, int)? _key;
   VoidCallback? _cancel;
   ValueNotifier<bool>? _scrollNotifier;
+  Timer? _settleTimer;
 
   @override
   void initState() {
@@ -2143,7 +2144,7 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_color == null && _cancel == null) {
+    if (_color == null && _cancel == null && _settleTimer == null) {
       _detachScrollListener();
       _scheduleResolve();
     }
@@ -2176,25 +2177,24 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
   void _scheduleResolve() {
     if (_key == null || !mounted) return;
     final scrolling = Scrollable.maybeOf(context)?.position.isScrollingNotifier;
-    // Defer uncached 16x22 toByteData GPU->CPU readbacks during active drag or
-    // fling so scrolling stays jank-free; cached colors still render on frame 0.
-    if (scrolling != null && scrolling.value) {
-      _scrollNotifier = scrolling;
-      scrolling.addListener(_onScrollActivityChanged);
-      return;
-    }
-    _startSubscription();
+    _scrollNotifier = scrolling;
+    scrolling?.addListener(_onScrollActivityChanged);
+    if (scrolling?.value != true) _startSubscription();
   }
 
   void _onScrollActivityChanged() {
-    if (!mounted) {
-      _detachScrollListener();
+    _settleTimer?.cancel();
+    if (_scrollNotifier?.value == true) {
+      // Drop queued work when the user resumes scrolling. An active decode
+      // can finish populating the cache without repainting this tile.
+      _cancel?.call();
+      _cancel = null;
       return;
     }
-    if (_scrollNotifier?.value != true) {
-      _detachScrollListener();
+    _settleTimer = Timer(const Duration(milliseconds: 220), () {
+      _settleTimer = null;
       _startSubscription();
-    }
+    });
   }
 
   void _startSubscription() {
@@ -2204,11 +2204,14 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
     _cancel = CoverGlowColor.subscribe(widget.novel, (resolved) {
       _cancel = null;
       if (!mounted || token != _generation || resolved == null) return;
+      _detachScrollListener();
       setState(() => _color = resolved);
     });
   }
 
   void _detachScrollListener() {
+    _settleTimer?.cancel();
+    _settleTimer = null;
     _scrollNotifier?.removeListener(_onScrollActivityChanged);
     _scrollNotifier = null;
   }
