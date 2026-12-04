@@ -412,27 +412,31 @@ class Atmosphere extends StatelessWidget {
     final body = NativeScrollEdgeGroup(
       child: shareGlass ? NativeGlassGroup(child: background) : background,
     );
-    if (dark) {
-      return ColoredBox(color: ArchiveDesign.darkBackground, child: body);
-    }
     return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: tonal != null
-              ? [tonal.pageStart, tonal.pageEnd]
-              : [theme.scaffoldBackgroundColor, theme.scaffoldBackgroundColor],
-        ),
-      ),
+      decoration: dark
+          ? const BoxDecoration(color: ArchiveDesign.darkBackground)
+          : BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: tonal != null
+                    ? [tonal.pageStart, tonal.pageEnd]
+                    : [
+                        theme.scaffoldBackgroundColor,
+                        theme.scaffoldBackgroundColor,
+                      ],
+              ),
+            ),
       child: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(0.0, -1.05),
-            radius: 1.15,
-            colors: [Color(0x52B8D8FF), Color(0x00F5F8FE)],
-          ),
-        ),
+        decoration: dark
+            ? const BoxDecoration()
+            : const BoxDecoration(
+                gradient: RadialGradient(
+                  center: Alignment(0.0, -1.05),
+                  radius: 1.15,
+                  colors: [Color(0x52B8D8FF), Color(0x00F5F8FE)],
+                ),
+              ),
         child: body,
       ),
     );
@@ -801,9 +805,12 @@ class _LiquidGlassState extends State<LiquidGlass> {
         bodyShade: dark ? 0.08 : 0.0,
         rimLight: dark ? 0.90 : 1.0,
       );
+      final adaptiveQuality =
+          lgw.GlassAdaptiveScopeData.maybeOf(context)?.effectiveQuality ??
+          lgw.GlassQuality.premium;
       plated = lgw.AdaptiveGlass(
         shape: lgw.LiquidRoundedSuperellipse(borderRadius: widget.radius),
-        quality: lgw.GlassQuality.premium,
+        quality: adaptiveQuality,
         useOwnLayer: true,
         isInteractive: widget.onTap != null,
         settings: resolvedSettings,

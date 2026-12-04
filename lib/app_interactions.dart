@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 
 import 'app_ui.dart';
+import 'reader_appearance.dart';
 import 'route_identity.dart';
 
 final _routeSlots = Expando<Set<Object>>('novel-route-slots');
@@ -159,39 +160,40 @@ VoidCallback? showNovelFeedback(
     }
   }
 
-  entry = OverlayEntry(
-    builder: (_) => themes.wrap(
-      GlassAppearance(
-        blur: appearance.blur,
-        opacity: appearance.opacity,
-        child: NovelFeedbackNotice(
-          message: message,
-          reduceMotion: reduceMotion,
-          duration: duration,
-          headerVisibility: header,
-          actionLabel: actionLabel,
-          onAction: action == null || actionLabel == null
-              ? null
-              : () async {
-                  remove();
-                  try {
-                    await action();
-                  } catch (_) {
-                    if (context.mounted) {
-                      showNovelFeedback(
-                        context,
-                        actionFailure,
-                        haptic: HapticCue.error,
-                        reduceMotion: reduceMotion,
-                      );
-                    }
-                  }
-                },
-          onDismiss: remove,
-        ),
-      ),
+  final notice = NovelFeedbackNotice(
+    message: message,
+    reduceMotion: reduceMotion,
+    duration: duration,
+    headerVisibility: header,
+    actionLabel: actionLabel,
+    onAction: action == null || actionLabel == null
+        ? null
+        : () async {
+            remove();
+            try {
+              await action();
+            } catch (_) {
+              if (context.mounted) {
+                showNovelFeedback(
+                  context,
+                  actionFailure,
+                  haptic: HapticCue.error,
+                  reduceMotion: reduceMotion,
+                );
+              }
+            }
+          },
+    onDismiss: remove,
+  );
+  final content = ReaderAppearance.inherit(
+    context,
+    child: GlassAppearance(
+      blur: appearance.blur,
+      opacity: appearance.opacity,
+      child: notice,
     ),
   );
+  entry = OverlayEntry(builder: (_) => themes.wrap(content));
   _feedbackEntries[overlay] = _FeedbackEntry(remove, sourceRoute);
   overlay.insert(entry);
   return remove;
@@ -290,6 +292,9 @@ class _NovelFeedbackNoticeState extends State<NovelFeedbackNotice>
   }
 
   Widget _positioned(double visibility) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final foreground = dark ? Colors.white : theme.colorScheme.onSurface;
     final media = MediaQuery.of(context);
     final headerProgress = NovelMotion.ease.transform(visibility.clamp(0, 1));
     final top =
@@ -341,7 +346,7 @@ class _NovelFeedbackNoticeState extends State<NovelFeedbackNotice>
                           style: TextStyle(
                             fontSize: 13,
                             height: 1.5,
-                            color: Theme.of(context).colorScheme.onSurface,
+                            color: foreground,
                           ),
                         ),
                       ),
@@ -351,7 +356,12 @@ class _NovelFeedbackNoticeState extends State<NovelFeedbackNotice>
                         padding: const EdgeInsets.only(left: 8),
                         child: GlassTextButton(
                           onPressed: widget.onAction,
-                          child: AppText(widget.actionLabel!),
+                          child: AppText(
+                            widget.actionLabel!,
+                            style: dark
+                                ? const TextStyle(color: Colors.white)
+                                : null,
+                          ),
                         ),
                       ),
                   ],

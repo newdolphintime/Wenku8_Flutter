@@ -84,6 +84,7 @@ Widget _localLibraryHeader(
           ),
         ),
       ),
+      const SizedBox(width: 10),
       GlassIconButton(
         key: const ValueKey('local-search'),
         icon: CupertinoIcons.search,
@@ -132,6 +133,9 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     with WidgetsBindingObserver {
   late final _documents = widget.documents ?? BookDocuments();
   late final _controller = widget.controller ?? LocalLibraryController();
+  late final VoidCallback _reloadCallback = _reload;
+  late final void Function(BuildContext) _importMenuCallback = _importMenu;
+  late VoidCallback _searchCallback = widget.onSearch ?? _toggleSearch;
   late final _cloudSources = widget.cloudSettings ?? CloudSourceSettings();
   late final _importer = LocalBookImporter(
     books: widget.books,
@@ -297,14 +301,32 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _controller.refresh = _reload;
-    _controller.search = widget.onSearch ?? _toggleSearch;
-    _controller.importMenu = _importMenu;
+    _controller
+      ..refresh = _reloadCallback
+      ..search = _searchCallback
+      ..importMenu = _importMenuCallback;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _controller.changed();
+    });
     _importer.addListener(_importChanged);
     // Keep data invalidation cheap even while this retained tab is offstage.
     // Import progress, keyboard and viewport changes reuse the ordered books.
     _bookChanges.addListener(_invalidateBooks);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(LocalLibraryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.onSearch != widget.onSearch) {
+      final previous = _searchCallback;
+      _searchCallback = widget.onSearch ?? _toggleSearch;
+      if (_controller.search == previous || _controller.search == null) {
+        _controller
+          ..search = _searchCallback
+          ..changed();
+      }
+    }
   }
 
   @override
@@ -378,7 +400,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     });
     _controller
       ..importing = _importing
-      ..importMenu = _importing ? null : _importMenu
+      ..importMenu = _importing ? null : _importMenuCallback
       ..changed();
   }
 
@@ -786,10 +808,15 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _controller
-      ..importMenu = null
-      ..search = null
-      ..refresh = null;
+    if (_controller.importMenu == _importMenuCallback) {
+      _controller.importMenu = null;
+    }
+    if (_controller.search == _searchCallback) {
+      _controller.search = null;
+    }
+    if (_controller.refresh == _reloadCallback) {
+      _controller.refresh = null;
+    }
     if (widget.controller == null) _controller.dispose();
     _sync?.dispose();
     _importer.removeListener(_importChanged);
@@ -949,34 +976,32 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                     ),
                   if (shelf)
                     SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 24),
-                        child: ArchiveFileCarousel(
-                          key: ValueKey((
-                            'local-shelf',
-                            independent
-                                ? organization!.shelfContent.record
-                                : (
-                                    organization!.selected,
-                                    organization.readingFilter,
-                                    organization.sort,
-                                    _search.text,
-                                  ),
-                            independent ? _shelfCategory(organization) : null,
-                          )),
-                          books: featured
-                              .take(
-                                organization.shelfPreferences.featuredCount(
-                                  featured.length,
+                      child: ArchiveFileCarousel(
+                        key: ValueKey((
+                          'local-shelf',
+                          independent
+                              ? organization!.shelfContent.record
+                              : (
+                                  organization!.selected,
+                                  organization.readingFilter,
+                                  organization.sort,
+                                  _search.text,
                                 ),
-                              )
-                              .toList(),
-                          repeatFill: organization.shelfPreferences.repeatFill,
-                          library: widget.state,
-                          reduceMotion: widget.state.reduceMotion,
-                          animateEntrance: true,
-                          onOpen: _open,
-                        ),
+                          independent ? _shelfCategory(organization) : null,
+                        )),
+                        books: featured
+                            .take(
+                              organization.shelfPreferences.featuredCount(
+                                featured.length,
+                              ),
+                            )
+                            .toList(),
+                        repeatFill: organization.shelfPreferences.repeatFill,
+                        library: widget.state,
+                        reduceMotion: widget.state.reduceMotion,
+                        animateEntrance: true,
+                        chromeHorizontalPadding: 24,
+                        onOpen: _open,
                       ),
                     ),
                   if (mixed)

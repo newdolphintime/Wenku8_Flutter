@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'app_interactions.dart';
 import 'app_ui.dart';
@@ -564,82 +565,94 @@ class _BookmarkLibraryPageState extends State<BookmarkLibraryPage>
                                 ),
                               ],
                               const SizedBox(height: 12),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: GlassTextButton(
-                                      key: ValueKey('bookmark-read-${mark.id}'),
-                                      onPressed: _opening == null
-                                          ? () => _open(entry.novelId, mark)
-                                          : null,
-                                      child: AppText(
-                                        _opening == mark.id ? '正在打开…' : '回到原文',
+                              lgw.GlassBackdropGroup(
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: GlassTextButton(
+                                        key: ValueKey(
+                                          'bookmark-read-${mark.id}',
+                                        ),
+                                        onPressed: _opening == null
+                                            ? () => _open(entry.novelId, mark)
+                                            : null,
+                                        child: AppText(
+                                          _opening == mark.id
+                                              ? '正在打开…'
+                                              : '回到原文',
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  if (mark.quote.isNotEmpty)
-                                    GlassIconButton(
-                                      key: ValueKey(
-                                        'bookmark-share-${mark.id}',
-                                      ),
-                                      icon: CupertinoIcons.square_arrow_up,
-                                      label: '分享摘录图片 ${mark.id}',
-                                      onPressed: () async {
-                                        String? serifFamily;
-                                        try {
-                                          serifFamily =
-                                              await registeredReadingReportSerif(
-                                                widget.state.fonts,
-                                              );
-                                        } catch (_) {
-                                          // Optional installed typography never blocks sharing.
-                                        }
-                                        if (!context.mounted) return;
-                                        await pushNovelPage<void>(
-                                          context,
-                                          QuoteCardPage(
-                                            serifFamily: serifFamily,
-                                            data: QuoteCardData(
-                                              text: mark.quote,
-                                              book: novel?.title ?? '',
-                                              author: novel?.author ?? '',
-                                              chapter: mark.chapterTitle,
-                                              recordedAt:
-                                                  mark.createdAt == null ||
-                                                      mark.createdOffsetMinutes ==
-                                                          null
-                                                  ? null
-                                                  : mark.createdAt!.toUtc().add(
-                                                      Duration(
-                                                        minutes: mark
-                                                            .createdOffsetMinutes!,
-                                                      ),
-                                                    ),
+                                    const SizedBox(width: 8),
+                                    if (mark.quote.isNotEmpty) ...[
+                                      GlassIconButton(
+                                        key: ValueKey(
+                                          'bookmark-share-${mark.id}',
+                                        ),
+                                        icon: CupertinoIcons.square_arrow_up,
+                                        label: '分享摘录图片 ${mark.id}',
+                                        onPressed: () async {
+                                          String? serifFamily;
+                                          try {
+                                            serifFamily =
+                                                await registeredReadingReportSerif(
+                                                  widget.state.fonts,
+                                                );
+                                          } catch (_) {
+                                            // Optional installed typography never blocks sharing.
+                                          }
+                                          if (!context.mounted) return;
+                                          await pushNovelPage<void>(
+                                            context,
+                                            QuoteCardPage(
+                                              serifFamily: serifFamily,
+                                              data: QuoteCardData(
+                                                text: mark.quote,
+                                                book: novel?.title ?? '',
+                                                author: novel?.author ?? '',
+                                                chapter: mark.chapterTitle,
+                                                recordedAt:
+                                                    mark.createdAt == null ||
+                                                        mark.createdOffsetMinutes ==
+                                                            null
+                                                    ? null
+                                                    : mark.createdAt!
+                                                          .toUtc()
+                                                          .add(
+                                                            Duration(
+                                                              minutes: mark
+                                                                  .createdOffsetMinutes!,
+                                                            ),
+                                                          ),
+                                              ),
                                             ),
-                                          ),
-                                          reduceMotion:
-                                              widget.state.reduceMotion,
-                                        );
-                                      },
+                                            reduceMotion:
+                                                widget.state.reduceMotion,
+                                          );
+                                        },
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
+                                    GlassIconButton(
+                                      icon: CupertinoIcons.folder,
+                                      label:
+                                          '${mark.isUnderline ? '分类划线' : '分类书签'} ${mark.id}',
+                                      onPressed: () => organizeBookmark(
+                                        context,
+                                        widget.state,
+                                        entry.novelId,
+                                        mark,
+                                      ),
                                     ),
-                                  GlassIconButton(
-                                    icon: CupertinoIcons.folder,
-                                    label:
-                                        '${mark.isUnderline ? '分类划线' : '分类书签'} ${mark.id}',
-                                    onPressed: () => organizeBookmark(
-                                      context,
-                                      widget.state,
-                                      entry.novelId,
-                                      mark,
+                                    const SizedBox(width: 8),
+                                    GlassIconButton(
+                                      icon: CupertinoIcons.square_pencil,
+                                      label: '查看与编辑批注 ${mark.id}',
+                                      onPressed: () =>
+                                          _edit(entry.novelId, mark),
                                     ),
-                                  ),
-                                  GlassIconButton(
-                                    icon: CupertinoIcons.square_pencil,
-                                    label: '查看与编辑批注 ${mark.id}',
-                                    onPressed: () => _edit(entry.novelId, mark),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ],
                           ),

@@ -23,15 +23,32 @@ List<String> archiveSpineRuns(String title) {
 }
 
 class ArchiveSpineTitle extends StatelessWidget {
-  const ArchiveSpineTitle(this.title, {super.key});
+  const ArchiveSpineTitle(this.title, {super.key, this.fontSize = 10.5});
   final String title;
+  final double fontSize;
   @override
   Widget build(BuildContext context) {
     final runs = archiveSpineRuns(title);
-    const style = TextStyle(
-      fontSize: 9,
-      height: 1.08,
-      fontWeight: FontWeight.w400,
+    final inherited = DefaultTextStyle.of(context).style.fontFamily;
+    final useDefaultSerif =
+        inherited == null ||
+        inherited == 'Roboto' ||
+        inherited == '.SF UI Text' ||
+        inherited == 'CupertinoSystemText';
+    final style = TextStyle(
+      fontSize: fontSize,
+      height: 1.14,
+      fontWeight: FontWeight.w600,
+      fontFamily: useDefaultSerif ? 'serif' : null,
+      fontFamilyFallback: useDefaultSerif
+          ? const [
+              'Noto Serif CJK SC',
+              'Source Han Serif SC',
+              'Songti SC',
+              'STSong',
+              'serif',
+            ]
+          : null,
     );
     return FittedBox(
       fit: BoxFit.scaleDown,
@@ -51,7 +68,7 @@ class ArchiveSpineTitle extends StatelessWidget {
                     ),
                   )
                 : AppText(run, style: style, textAlign: TextAlign.center),
-          if (runs.length > 7) const AppText('…', style: style),
+          if (runs.length > 7) AppText('…', style: style),
         ],
       ),
     );

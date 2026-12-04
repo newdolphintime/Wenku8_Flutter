@@ -128,6 +128,7 @@ Future<void> main() async {
       adaptiveQuality: true,
       adaptiveConfig: const lgw.GlassAdaptiveScopeConfig(
         initialQuality: lgw.GlassQuality.premium,
+        frostStep: true,
       ),
       respectSystemAccessibility: true,
       brightnessResolver: Theme.maybeBrightnessOf,

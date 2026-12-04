@@ -414,6 +414,7 @@ class ReaderSelection extends StatelessWidget {
   final VoidCallback? onIllustrations;
   @override
   Widget build(BuildContext context) {
+    final feedbackContext = context;
     final readerTheme = Theme.of(context);
     final appearance = GlassAppearance.of(context);
     return SelectionArea(
@@ -490,12 +491,18 @@ class ReaderSelection extends StatelessWidget {
                                         ClipboardData(text: text),
                                       );
                                       controller.clear();
-                                      if (context.mounted) {
-                                        showNovelFeedback(context, '已复制');
+                                      if (feedbackContext.mounted) {
+                                        showNovelFeedback(
+                                          feedbackContext,
+                                          '已复制',
+                                        );
                                       }
                                     } catch (_) {
-                                      if (context.mounted) {
-                                        showNovelFeedback(context, '复制失败，请重试');
+                                      if (feedbackContext.mounted) {
+                                        showNovelFeedback(
+                                          feedbackContext,
+                                          '复制失败，请重试',
+                                        );
                                       }
                                     }
                                   },
