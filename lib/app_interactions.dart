@@ -148,6 +148,17 @@ VoidCallback? showNovelFeedback(
       (sourceRoute == null ? null : _feedbackHeaders[sourceRoute]);
   final themes = InheritedTheme.capture(from: context, to: overlay.context);
   final appearance = GlassAppearance.of(context);
+  final readerOwner = context.findAncestorWidgetOfExactType<ReaderAppearance>();
+  Widget Function(Widget)? themeWrapper;
+  if (readerOwner != null) {
+    themeWrapper = (child) => ReaderAppearance(
+      state: readerOwner.state,
+      appTheme: readerOwner.appTheme,
+      bookId: readerOwner.bookId,
+      annotateSystemUi: false,
+      child: child,
+    );
+  }
   late OverlayEntry entry;
   var removed = false;
   void remove() {
@@ -165,6 +176,7 @@ VoidCallback? showNovelFeedback(
     reduceMotion: reduceMotion,
     duration: duration,
     headerVisibility: header,
+    themeWrapper: themeWrapper,
     actionLabel: actionLabel,
     onAction: action == null || actionLabel == null
         ? null
@@ -185,15 +197,17 @@ VoidCallback? showNovelFeedback(
           },
     onDismiss: remove,
   );
-  final content = ReaderAppearance.inherit(
-    context,
-    child: GlassAppearance(
-      blur: appearance.blur,
-      opacity: appearance.opacity,
-      child: notice,
+  // Keep Positioned directly under the root Overlay's Stack (only InheritedWidgets
+  // may sit in between); live ReaderAppearance wraps the pill inside Positioned.
+  entry = OverlayEntry(
+    builder: (_) => themes.wrap(
+      GlassAppearance(
+        blur: appearance.blur,
+        opacity: appearance.opacity,
+        child: notice,
+      ),
     ),
   );
-  entry = OverlayEntry(builder: (_) => themes.wrap(content));
   _feedbackEntries[overlay] = _FeedbackEntry(remove, sourceRoute);
   overlay.insert(entry);
   return remove;
@@ -207,6 +221,7 @@ class NovelFeedbackNotice extends StatefulWidget {
     this.actionLabel,
     this.onAction,
     this.headerVisibility,
+    this.themeWrapper,
     this.duration,
     this.reduceMotion = false,
   });
@@ -215,6 +230,7 @@ class NovelFeedbackNotice extends StatefulWidget {
   final VoidCallback onDismiss;
   final Future<void> Function()? onAction;
   final ValueListenable<double>? headerVisibility;
+  final Widget Function(Widget child)? themeWrapper;
   final Duration? duration;
   final bool reduceMotion;
   @override
@@ -292,9 +308,6 @@ class _NovelFeedbackNoticeState extends State<NovelFeedbackNotice>
   }
 
   Widget _positioned(double visibility) {
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final foreground = dark ? Colors.white : theme.colorScheme.onSurface;
     final media = MediaQuery.of(context);
     final headerProgress = NovelMotion.ease.transform(visibility.clamp(0, 1));
     final top =
@@ -308,6 +321,55 @@ class _NovelFeedbackNoticeState extends State<NovelFeedbackNotice>
       media.viewInsets.bottom + 16,
       media.viewPadding.bottom + 88,
     );
+    Widget surface = Builder(
+      builder: (context) {
+        final theme = Theme.of(context);
+        final dark = theme.brightness == Brightness.dark;
+        final foreground = dark ? Colors.white : theme.colorScheme.onSurface;
+        return Semantics(
+          liveRegion: true,
+          container: true,
+          child: LiquidGlass(
+            key: const ValueKey('novel-feedback-surface'),
+            radius: 24,
+            elevated: false,
+            blur: GlassAppearance.of(context).blur,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: AppText(
+                      widget.message,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.5,
+                        color: foreground,
+                      ),
+                    ),
+                  ),
+                ),
+                if (widget.onAction != null && widget.actionLabel != null)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: GlassTextButton(
+                      onPressed: widget.onAction,
+                      child: AppText(
+                        widget.actionLabel!,
+                        style: dark ? const TextStyle(color: Colors.white) : null,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (widget.themeWrapper case final wrap?) {
+      surface = wrap(surface);
+    }
     return Positioned(
       top: top,
       left: media.viewPadding.left + 16,
@@ -324,50 +386,7 @@ class _NovelFeedbackNoticeState extends State<NovelFeedbackNotice>
           ),
           child: AnimatedBuilder(
             animation: _motion,
-            child: Semantics(
-              liveRegion: true,
-              container: true,
-              child: LiquidGlass(
-                key: const ValueKey('novel-feedback-surface'),
-                radius: 24,
-                elevated: false,
-                blur: GlassAppearance.of(context).blur,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 11,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: SingleChildScrollView(
-                        child: AppText(
-                          widget.message,
-                          style: TextStyle(
-                            fontSize: 13,
-                            height: 1.5,
-                            color: foreground,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (widget.onAction != null && widget.actionLabel != null)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8),
-                        child: GlassTextButton(
-                          onPressed: widget.onAction,
-                          child: AppText(
-                            widget.actionLabel!,
-                            style: dark
-                                ? const TextStyle(color: Colors.white)
-                                : null,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
+            child: surface,
             builder: (context, child) {
               final value = NovelMotion.ease.transform(_motion.value);
               // Reveal the actual glass rather than isolating its live backdrop

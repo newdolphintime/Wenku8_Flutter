@@ -1366,10 +1366,24 @@ class GlassTextButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final smallFace = compactMainPage || CompactMainPageControls.of(context);
     final geometry = _compactControlGeometry(context);
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final insideSolid =
+        lgw.InheritedGlassSurfaceStyle.maybeOf(context) ==
+        lgw.GlassSurfaceStyle.solid;
+    final baseColor = (selected == true && insideSolid)
+        ? (dark ? Colors.black : Colors.white)
+        : ((selected == true
+                  ? theme.extension<AppTonalColors>()?.action
+                  : null) ??
+              theme.colorScheme.onSurface);
+    final foreground = baseColor.withValues(
+      alpha: onPressed == null ? .45 : 1,
+    );
     return Padding(
       // A shared vertical gutter also separates wrapped rows and consecutive
       // actions on secondary settings pages. The optical plates never touch.
-      padding: EdgeInsets.symmetric(vertical: smallFace ? 0 : 4),
+      padding: EdgeInsets.symmetric(vertical: smallFace ? 0 : 3),
       child: Semantics(
         button: true,
         enabled: onPressed != null,
@@ -1378,12 +1392,10 @@ class GlassTextButton extends StatelessWidget {
           compact: smallFace,
           scaleY: geometry.scale,
           child: LiquidGlass(
-            radius: 22,
+            radius: insideSolid ? 13 : 14,
             elevated: false,
             selected: selected == true,
             tintColor: () {
-              final theme = Theme.of(context);
-              final dark = theme.brightness == Brightness.dark;
               final baseTint = GlassAppearance.tintOf(
                 context,
                 opacity: GlassAppearance.of(context).opacity,
@@ -1406,13 +1418,13 @@ class GlassTextButton extends StatelessWidget {
                 : haptic,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                minWidth: compact ? 48 : 64,
-                minHeight: smallFace ? geometry.hit : 48,
+                minWidth: compact ? 52 : 64,
+                minHeight: smallFace ? geometry.hit : (compact ? 42 : 46),
               ),
               child: Padding(
                 padding: EdgeInsets.symmetric(
-                  horizontal: compact ? 8 : 14,
-                  vertical: 10,
+                  horizontal: compact ? 14 : 16,
+                  vertical: compact ? 9 : 11,
                 ),
                 child: Align(
                   widthFactor: 1,
@@ -1420,37 +1432,23 @@ class GlassTextButton extends StatelessWidget {
                   child: _unscaleCompactContent(
                     compact: smallFace,
                     scaleY: geometry.scale,
-                    child: DefaultTextStyle.merge(
-                      style: TextStyle(
-                        fontSize: 14,
-                        height: 1.4,
-                        fontWeight: selected == true
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: () {
-                          final dark =
-                              Theme.of(context).brightness == Brightness.dark;
-                          final insideSolid =
-                              lgw.InheritedGlassSurfaceStyle.maybeOf(context) ==
-                              lgw.GlassSurfaceStyle.solid;
-                          final baseColor = (selected == true && insideSolid)
-                              ? (dark ? Colors.black : Colors.white)
-                              : ((selected == true
-                                        ? Theme.of(
-                                            context,
-                                          ).extension<AppTonalColors>()?.action
-                                        : null) ??
-                                    Theme.of(context).colorScheme.onSurface);
-                          return baseColor.withValues(
-                            alpha: onPressed == null ? .45 : 1,
-                          );
-                        }(),
-                      ),
-                      child: ArchivePart(
-                        start: .24,
-                        end: .88,
-                        travel: const Offset(0, 6),
-                        child: child,
+                    child: IconTheme.merge(
+                      data: IconThemeData(color: foreground),
+                      child: DefaultTextStyle.merge(
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.4,
+                          fontWeight: selected == true
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: foreground,
+                        ),
+                        child: ArchivePart(
+                          start: .24,
+                          end: .88,
+                          travel: const Offset(0, 6),
+                          child: child,
+                        ),
                       ),
                     ),
                   ),
@@ -1727,12 +1725,31 @@ ImageProvider<Object>? novelCoverImageProvider(
   );
 }
 
+class _CoverGlowJob {
+  _CoverGlowJob(this.key, this.bookId, this.url);
+  final (int, String, int) key;
+  final int bookId;
+  final String url;
+  final listeners = <ValueChanged<Color?>>[];
+  bool started = false;
+  bool cancelled = false;
+}
+
 /// Extracts and caches a subtle bottom-weighted accent color from a book's
 /// cover image so grid covers can emit a soft zero-flicker under-glow.
+///
+/// Uses a concurrency-capped LIFO queue so newly visible covers finish first
+/// and off-screen widgets can cancel queued work before decoding starts.
 abstract final class CoverGlowColor {
   static const _maxEntries = 512;
+  static int maxConcurrent = 2;
   static final _cache = <(int, String, int), Color>{};
-  static final _pending = <(int, String, int), Future<Color?>>{};
+  static final _entries = <(int, String, int), _CoverGlowJob>{};
+  static final _queue = <_CoverGlowJob>[];
+  static int _active = 0;
+
+  static int get debugQueuedCount => _queue.length;
+  static int get debugActiveCount => _active;
 
   static (int, String, int)? _keyFor(Novel novel) {
     final url = novel.coverUrl;
@@ -1743,33 +1760,130 @@ abstract final class CoverGlowColor {
     return (novel.id, url, revision);
   }
 
+  static void _putCache((int, String, int) key, Color color) {
+    _cache.remove(key);
+    while (_cache.length >= _maxEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[key] = color;
+  }
+
+  static bool _hasCachedBytes(_CoverGlowJob job) =>
+      job.url.startsWith('wenku-local:')
+      ? LocalBookMedia.peek(job.url) != null
+      : LegacyCover.peek(job.bookId) != null;
+
   static Color? peek(Novel novel) {
     final key = _keyFor(novel);
     if (key == null) return null;
-    return _cache[key];
+    final cached = _cache.remove(key);
+    if (cached != null) _cache[key] = cached;
+    return cached;
+  }
+
+  /// Subscribes to the cover's glow color and returns a cancel handle.
+  ///
+  /// Cancelling removes the job from the pending queue when no other live
+  /// widget still needs the same cover and decoding has not started yet.
+  static VoidCallback subscribe(
+    Novel novel,
+    ValueChanged<Color?> onResolved,
+  ) {
+    final key = _keyFor(novel);
+    if (key == null) return () {};
+    final cached = _cache.remove(key);
+    if (cached != null) {
+      _cache[key] = cached;
+      var active = true;
+      scheduleMicrotask(() {
+        if (active) onResolved(cached);
+      });
+      return () => active = false;
+    }
+    final existing = _entries[key];
+    final job = existing ?? _CoverGlowJob(key, novel.id, key.$2);
+    job.listeners.add(onResolved);
+    if (existing == null) {
+      _entries[key] = job;
+      _queue.add(job);
+      _pump();
+    } else if (!job.started) {
+      // Refresh recency in the LIFO queue so newly visible duplicates win.
+      _queue.remove(job);
+      _queue.add(job);
+    }
+    var subscribed = true;
+    return () {
+      if (!subscribed) return;
+      subscribed = false;
+      job.listeners.remove(onResolved);
+      if (job.listeners.isEmpty && !job.started) {
+        job.cancelled = true;
+        _queue.remove(job);
+        _entries.remove(key);
+      }
+    };
   }
 
   static Future<Color?> resolve(Novel novel) {
     final key = _keyFor(novel);
     if (key == null) return SynchronousFuture<Color?>(null);
-    final cached = _cache[key];
+    final cached = peek(novel);
     if (cached != null) return SynchronousFuture<Color?>(cached);
-    return _pending.putIfAbsent(key, () async {
-      try {
-        final color = await _extract(novel.id, key.$2);
-        if (color != null) {
-          if (_cache.length >= _maxEntries) {
-            _cache.remove(_cache.keys.first);
-          }
-          _cache[key] = color;
-        }
-        return color;
-      } catch (_) {
-        return null;
-      } finally {
-        _pending.remove(key);
-      }
+    final completer = Completer<Color?>();
+    subscribe(novel, (color) {
+      if (!completer.isCompleted) completer.complete(color);
     });
+    return completer.future;
+  }
+
+  static _CoverGlowJob? _takeNextJob() {
+    // LIFO order prioritizes the most recently visible covers. Within the most
+    // recent window, favor covers whose bytes are already in memory so glow
+    // extraction never competes for disk/network IO with main cover loads.
+    final scanFloor = math.max(0, _queue.length - 6);
+    for (var i = _queue.length - 1; i >= scanFloor; i--) {
+      if (_hasCachedBytes(_queue[i])) {
+        return _queue.removeAt(i);
+      }
+    }
+    return _queue.isEmpty ? null : _queue.removeLast();
+  }
+
+  static void _pump() {
+    final limit = math.max(1, maxConcurrent);
+    while (_active < limit && _queue.isNotEmpty) {
+      final job = _takeNextJob();
+      if (job == null) break;
+      if (job.cancelled || job.listeners.isEmpty) {
+        _entries.remove(job.key);
+        continue;
+      }
+      job.started = true;
+      _active++;
+      unawaited(_run(job));
+    }
+  }
+
+  static Future<void> _run(_CoverGlowJob job) async {
+    Color? color;
+    try {
+      color = await _extract(job.bookId, job.url);
+      if (color != null) {
+        _putCache(job.key, color);
+      }
+    } catch (_) {
+      color = null;
+    } finally {
+      _entries.remove(job.key);
+      _active--;
+      final listeners = List<ValueChanged<Color?>>.of(job.listeners);
+      job.listeners.clear();
+      for (final listener in listeners) {
+        listener(color);
+      }
+      _pump();
+    }
   }
 
   static Future<Color?> _extract(int bookId, String url) async {
@@ -1865,24 +1979,39 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
   Color? _color;
   bool _fadeIn = false;
   int _generation = 0;
+  (int, String, int)? _key;
+  VoidCallback? _cancel;
+  ValueNotifier<bool>? _scrollNotifier;
 
   @override
   void initState() {
     super.initState();
-    _syncColor();
+    _syncCached();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_color == null && _cancel == null) {
+      _detachScrollListener();
+      _scheduleResolve();
+    }
   }
 
   @override
   void didUpdateWidget(CoverBottomGlow oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.novel.id != widget.novel.id ||
-        oldWidget.novel.coverUrl != widget.novel.coverUrl) {
-      _syncColor();
+    final nextKey = CoverGlowColor._keyFor(widget.novel);
+    if (_key != nextKey) {
+      _cancelPending();
+      _syncCached();
+      if (_color == null) _scheduleResolve();
     }
   }
 
-  void _syncColor() {
+  void _syncCached() {
     _generation++;
+    _key = CoverGlowColor._keyFor(widget.novel);
     final cached = CoverGlowColor.peek(widget.novel);
     if (cached != null) {
       _color = cached;
@@ -1891,11 +2020,59 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
     }
     _color = null;
     _fadeIn = true;
+  }
+
+  void _scheduleResolve() {
+    if (_key == null || !mounted) return;
+    final scrolling = Scrollable.maybeOf(context)?.position.isScrollingNotifier;
+    if (scrolling != null &&
+        scrolling.value &&
+        Scrollable.recommendDeferredLoadingForContext(context)) {
+      _scrollNotifier = scrolling;
+      scrolling.addListener(_onScrollActivityChanged);
+      return;
+    }
+    _startSubscription();
+  }
+
+  void _onScrollActivityChanged() {
+    if (!mounted) {
+      _detachScrollListener();
+      return;
+    }
+    if (!Scrollable.recommendDeferredLoadingForContext(context)) {
+      _detachScrollListener();
+      _startSubscription();
+    }
+  }
+
+  void _startSubscription() {
+    if (!mounted || _color != null || _key == null) return;
     final token = _generation;
-    CoverGlowColor.resolve(widget.novel).then((resolved) {
+    _cancel?.call();
+    _cancel = CoverGlowColor.subscribe(widget.novel, (resolved) {
+      _cancel = null;
       if (!mounted || token != _generation || resolved == null) return;
       setState(() => _color = resolved);
     });
+  }
+
+  void _detachScrollListener() {
+    _scrollNotifier?.removeListener(_onScrollActivityChanged);
+    _scrollNotifier = null;
+  }
+
+  void _cancelPending() {
+    _detachScrollListener();
+    _cancel?.call();
+    _cancel = null;
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _cancelPending();
+    super.dispose();
   }
 
   @override
@@ -2024,7 +2201,7 @@ class NovelCover extends StatelessWidget {
               pushing ? to : from,
             ),
             backingColor: novel.coverUrl == null
-                ? const Color(0xFF202020)
+                ? const Color(0xFF23252A)
                 : Theme.of(context).colorScheme.surface,
             child: Material(
               type: MaterialType.transparency,
@@ -2110,45 +2287,13 @@ class NovelCover extends StatelessWidget {
   }
 
   Widget _visual({required bool dark, bool recordArrival = true}) {
-    const noCoverBg = Color(0xFF202020);
-    final fallback = ColoredBox(
-      color: noCoverBg,
-      child: Padding(
-        padding: EdgeInsets.all(width * .11),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            AppText(
-              novel.title,
-              // This is printed cover artwork; the adjacent book title still
-              // follows the reader's accessibility text scale.
-              textScaler: TextScaler.noScaling,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: width * .16,
-                height: 1.25,
-                decoration: TextDecoration.none,
-              ),
-            ),
-            const SizedBox(height: 8),
-            AppText(
-              novel.author,
-              textScaler: TextScaler.noScaling,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: .75),
-                fontSize: width * .085,
-                decoration: TextDecoration.none,
-              ),
-            ),
-          ],
-        ),
-      ),
+    const noCoverBg = Color(0xFF23252A);
+    final fallback = _HardcoverTypographicFace(
+      title: novel.title,
+      author: novel.author,
+      width: width,
+      height: height,
+      dark: dark,
     );
     final url = novel.coverUrl;
     final face = url == null
@@ -2235,7 +2380,238 @@ class NovelCover extends StatelessWidget {
           children: [
             face,
             if (hardcover) _spineCrease(dark: dark, whiteClay: false),
+            if (hardcover && url == null)
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: dark ? .15 : .09),
+                      width: .65,
+                    ),
+                  ),
+                ),
+              ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Editorial right-to-left vertical Songti hardcover face for coverless books.
+class _HardcoverTypographicFace extends StatelessWidget {
+  const _HardcoverTypographicFace({
+    required this.title,
+    required this.author,
+    required this.width,
+    required this.height,
+    required this.dark,
+  });
+
+  final String title;
+  final String author;
+  final double width;
+  final double height;
+  final bool dark;
+
+  static const _serifFallback = <String>[
+    'Noto Serif CJK SC',
+    'Source Han Serif SC',
+    'Songti SC',
+    'STSong',
+    'serif',
+  ];
+
+  static String _verticalGlyph(String glyph) => switch (glyph) {
+    '（' || '(' => '︵',
+    '）' || ')' => '︶',
+    '【' || '[' => '︻',
+    '】' || ']' => '︼',
+    '《' => '︽',
+    '》' => '︾',
+    '〈' => '︿',
+    '〉' => '﹀',
+    '「' => '﹁',
+    '」' => '﹂',
+    '『' => '﹃',
+    '』' => '﹄',
+    '—' || '－' || '–' => '︱',
+    _ => glyph,
+  };
+
+  static List<String> _verticalRuns(String text) {
+    final runs = <String>[];
+    var latin = '';
+    void flush() {
+      final trimmed = latin.trim();
+      if (trimmed.isNotEmpty) runs.add(trimmed);
+      latin = '';
+    }
+
+    for (final glyph in text.trim().characters) {
+      if (glyph == '\n' || glyph == '\r') {
+        flush();
+        continue;
+      }
+      if (RegExp(r'^[A-Za-z0-9.\-_+/#&:]+$').hasMatch(glyph)) {
+        latin += glyph;
+      } else if (glyph.trim().isEmpty) {
+        flush();
+      } else {
+        flush();
+        runs.add(_verticalGlyph(glyph));
+      }
+    }
+    flush();
+    return runs;
+  }
+
+  static bool _isLatinRun(String run) =>
+      RegExp(r'^[\x20-\x7e]+$').hasMatch(run);
+
+  Widget _column(List<String> runs, TextStyle style, {bool ellipsize = false}) {
+    final widgets = <Widget>[
+      for (final run in runs)
+        _isLatinRun(run)
+            ? Padding(
+                padding: EdgeInsets.symmetric(
+                  vertical: (style.fontSize ?? 12) * .08,
+                ),
+                child: RotatedBox(
+                  quarterTurns: 1,
+                  child: Text(
+                    run.characters.length > 8
+                        ? '${run.characters.take(7)}…'
+                        : run,
+                    textScaler: TextScaler.noScaling,
+                    maxLines: 1,
+                    style: style.copyWith(height: 1.05),
+                  ),
+                ),
+              )
+            : Text(
+                run,
+                textScaler: TextScaler.noScaling,
+                textAlign: TextAlign.center,
+                style: style,
+              ),
+      if (ellipsize)
+        Padding(
+          padding: EdgeInsets.only(top: (style.fontSize ?? 12) * .12),
+          child: RotatedBox(
+            quarterTurns: 1,
+            child: Text(
+              '…',
+              textScaler: TextScaler.noScaling,
+              maxLines: 1,
+              style: style.copyWith(height: 1.0),
+            ),
+          ),
+        ),
+    ];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: widgets,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final titleRuns = _verticalRuns(appText(context, title));
+    final subtitleText = author.trim();
+    final showSubtitle = width >= 58 && subtitleText.isNotEmpty;
+    final subtitleRuns = showSubtitle
+        ? _verticalRuns(appText(context, subtitleText))
+        : const <String>[];
+
+    final maxPerColumn = width < 68 ? 6 : 7;
+    final allowTwoColumns = width >= 68 && titleRuns.length > maxPerColumn;
+    final firstColumn = titleRuns.take(maxPerColumn).toList();
+    final secondColumn = allowTwoColumns
+        ? titleRuns.skip(maxPerColumn).take(maxPerColumn).toList()
+        : const <String>[];
+    final overflowed = allowTwoColumns
+        ? titleRuns.length > maxPerColumn * 2
+        : titleRuns.length > maxPerColumn;
+
+    final titleSize = (width * .110).clamp(7.5, 21.0);
+    final subtitleSize = (width * .050).clamp(5.0, 9.5);
+
+    final titleStyle = TextStyle(
+      fontSize: titleSize,
+      height: 1.12,
+      fontWeight: FontWeight.w400,
+      fontFamily: 'serif',
+      fontFamilyFallback: _serifFallback,
+      color: const Color(0xFFF0F2F6),
+      decoration: TextDecoration.none,
+    );
+    final subtitleStyle = TextStyle(
+      fontSize: subtitleSize,
+      height: 1.22,
+      fontWeight: FontWeight.w400,
+      fontFamily: 'serif',
+      fontFamilyFallback: _serifFallback,
+      color: Colors.white.withValues(alpha: .46),
+      decoration: TextDecoration.none,
+    );
+
+    final colGap = (width * .040).clamp(2.5, 7.0);
+    final subGap = (width * .055).clamp(3.5, 9.0);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? const [Color(0xFF303238), Color(0xFF23252A), Color(0xFF1B1D22)]
+              : const [Color(0xFF2C2E34), Color(0xFF222429), Color(0xFF1A1B20)],
+          stops: const [0.0, 0.52, 1.0],
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          width * .16,
+          height * .11,
+          width * .135,
+          height * .12,
+        ),
+        child: Align(
+          alignment: Alignment.topRight,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.topRight,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (subtitleRuns.isNotEmpty) ...[
+                  Padding(
+                    padding: EdgeInsets.only(top: titleSize * .14),
+                    child: _column(
+                      subtitleRuns.take(8).toList(),
+                      subtitleStyle,
+                      ellipsize: subtitleRuns.length > 8,
+                    ),
+                  ),
+                  SizedBox(width: subGap),
+                ],
+                if (secondColumn.isNotEmpty) ...[
+                  _column(secondColumn, titleStyle, ellipsize: overflowed),
+                  SizedBox(width: colGap),
+                ],
+                if (firstColumn.isNotEmpty)
+                  _column(
+                    firstColumn,
+                    titleStyle,
+                    ellipsize: !allowTwoColumns && overflowed,
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );

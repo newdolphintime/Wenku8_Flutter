@@ -17,14 +17,15 @@ class BookGridDensityOptions extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       const Padding(
-        padding: EdgeInsets.only(top: 14, bottom: 4),
+        padding: EdgeInsets.only(top: 16, bottom: 8),
         child: AppText(
           '封面大小',
           style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
       ),
       Wrap(
-        spacing: 8,
+        spacing: 10,
+        runSpacing: 6,
         children: [
           for (final preset in const [
             BookGridDensity.auto(),
@@ -42,7 +43,10 @@ class BookGridDensityOptions extends StatelessWidget {
                 onPressed: () => onChanged(preset),
                 child: AppText(
                   preset.label,
-                  style: const TextStyle(fontSize: 13),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
             ),

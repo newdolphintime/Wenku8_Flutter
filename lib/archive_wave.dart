@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
@@ -293,57 +294,74 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                 SizedBox(
                   width: shelfWidth,
                   height: rowHeight,
-                  // Keep horizontal CoverFlow scroll events local so swiping
-                  // books at the top never triggers bottom-bar GPU readbacks.
-                  child: NotificationListener<ScrollMetricsNotification>(
-                    onNotification: (_) => true,
-                    child: NotificationListener<ScrollNotification>(
-                      onNotification: (notification) {
-                        if (notification is ScrollStartNotification &&
-                            notification.dragDetails != null) {
-                          _finishEntrance();
-                          _targetIndex = null;
-                          _command++;
-                          _hapticGesture = true;
-                          _lastDetent = _pose.logicalFocus.round();
-                        } else if (notification is ScrollStartNotification &&
-                            _targetIndex != null) {
-                          _hapticGesture = true;
-                        } else if (notification is ScrollEndNotification) {
-                          _hapticGesture = false;
-                        }
-                        return true;
-                      },
-                      child: Scrollable(
-                      key: const ValueKey('archive-file-carousel'),
-                      controller: _scroll,
-                      axisDirection: AxisDirection.right,
-                      physics: widget.books.length == 1
-                          ? const NeverScrollableScrollPhysics()
-                          : _ArchiveSnapPhysics(pose: _pose),
-                      viewportBuilder: (context, offset) => _ShelfRow(
-                        offset: offset,
-                        pose: _pose,
-                        spine: spine,
-                        cover: cover,
-                        height: height,
-                        dark: dark,
-                        bleed: horizontalBleed,
-                        children: [
-                          for (var i = 0; i < _pose.poolCount; i++)
-                            _volume(
-                              context,
-                              widget.books[_pose.bookIndex(i)],
-                              i,
-                              spine,
-                              cover,
-                              height,
-                            ),
-                        ],
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Positioned(
+                        left: -horizontalBleed,
+                        right: -horizontalBleed,
+                        top: -28,
+                        bottom: -36,
+                        child: _ShelfAmbientGlow(
+                          books: widget.books,
+                          active: _active,
+                          dark: dark,
+                          reduceMotion: _reduced,
+                        ),
                       ),
-                    ),
+                      // Keep horizontal CoverFlow scroll events local so swiping
+                      // books at the top never triggers bottom-bar GPU readbacks.
+                      NotificationListener<ScrollMetricsNotification>(
+                        onNotification: (_) => true,
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: (notification) {
+                            if (notification is ScrollStartNotification &&
+                                notification.dragDetails != null) {
+                              _finishEntrance();
+                              _targetIndex = null;
+                              _command++;
+                              _hapticGesture = true;
+                              _lastDetent = _pose.logicalFocus.round();
+                            } else if (notification is ScrollStartNotification &&
+                                _targetIndex != null) {
+                              _hapticGesture = true;
+                            } else if (notification is ScrollEndNotification) {
+                              _hapticGesture = false;
+                            }
+                            return true;
+                          },
+                          child: Scrollable(
+                            key: const ValueKey('archive-file-carousel'),
+                            controller: _scroll,
+                            axisDirection: AxisDirection.right,
+                            physics: widget.books.length == 1
+                                ? const NeverScrollableScrollPhysics()
+                                : _ArchiveSnapPhysics(pose: _pose),
+                            viewportBuilder: (context, offset) => _ShelfRow(
+                              offset: offset,
+                              pose: _pose,
+                              spine: spine,
+                              cover: cover,
+                              height: height,
+                              dark: dark,
+                              bleed: horizontalBleed,
+                              children: [
+                                for (var i = 0; i < _pose.poolCount; i++)
+                                  _volume(
+                                    context,
+                                    widget.books[_pose.bookIndex(i)],
+                                    i,
+                                    spine,
+                                    cover,
+                                    height,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
                 ),
                 // Only labels change at index crossings. Never rebuild the bank for
                 // each scroll pixel, and never restart a separate extraction timer.
@@ -1032,6 +1050,134 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
       ),
     ),
   );
+}
+
+/// Ultra-restrained cover-tinted ambient glow behind the 3D hardcover shelf.
+/// Renders as a single GPU radial gradient quad (zero blur/saveLayer cost) and
+/// only reacts to integer active-book index crossings.
+class _ShelfAmbientGlow extends StatefulWidget {
+  const _ShelfAmbientGlow({
+    required this.books,
+    required this.active,
+    required this.dark,
+    required this.reduceMotion,
+  });
+
+  final List<Novel> books;
+  final ValueListenable<int> active;
+  final bool dark;
+  final bool reduceMotion;
+
+  @override
+  State<_ShelfAmbientGlow> createState() => _ShelfAmbientGlowState();
+}
+
+class _ShelfAmbientGlowState extends State<_ShelfAmbientGlow> {
+  Color? _color;
+  bool _hasCover = false;
+  int _generation = 0;
+  VoidCallback? _cancel;
+
+  Novel? get _activeBook => widget.books.isEmpty
+      ? null
+      : widget.books[widget.active.value % widget.books.length];
+
+  @override
+  void initState() {
+    super.initState();
+    widget.active.addListener(_syncBook);
+    _syncBook(notify: false);
+  }
+
+  @override
+  void didUpdateWidget(_ShelfAmbientGlow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      oldWidget.active.removeListener(_syncBook);
+      widget.active.addListener(_syncBook);
+      _syncBook();
+    } else if (!identical(oldWidget.books, widget.books)) {
+      _syncBook();
+    }
+  }
+
+  void _syncBook({bool notify = true}) {
+    _generation++;
+    _cancel?.call();
+    _cancel = null;
+    final book = _activeBook;
+    if (book == null || book.coverUrl == null) {
+      final changed = _hasCover || _color != null;
+      _hasCover = false;
+      _color = null;
+      if (notify && changed && mounted) setState(() {});
+      return;
+    }
+    _hasCover = true;
+    final cached = CoverGlowColor.peek(book);
+    if (cached != null) {
+      final changed = _color != cached;
+      _color = cached;
+      if (notify && changed && mounted) setState(() {});
+      return;
+    }
+    final token = _generation;
+    _cancel = CoverGlowColor.subscribe(book, (resolved) {
+      _cancel = null;
+      if (!mounted || token != _generation || resolved == null) return;
+      if (_color != resolved) setState(() => _color = resolved);
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.active.removeListener(_syncBook);
+    _cancel?.call();
+    _cancel = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.highContrastOf(context)) return const SizedBox.shrink();
+    final dark = widget.dark;
+    final neutral = dark ? const Color(0xFF6B84B0) : const Color(0xFF7CA4E8);
+    final accent = _hasCover ? (_color ?? neutral) : neutral;
+    final peakAlpha = _hasCover
+        ? (dark ? 0.21 : 0.14)
+        : (dark ? 0.11 : 0.06);
+    final targetColor = accent.withValues(alpha: peakAlpha);
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: RepaintBoundary(
+          child: TweenAnimationBuilder<Color?>(
+            tween: ColorTween(end: targetColor),
+            duration: widget.reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 420),
+            curve: Curves.easeOutCubic,
+            builder: (context, animated, _) {
+              final core = animated ?? targetColor;
+              return DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(0, -0.04),
+                    radius: 0.72,
+                    colors: [
+                      core,
+                      core.withValues(alpha: core.a * 0.42),
+                      core.withValues(alpha: 0),
+                    ],
+                    stops: const [0.0, 0.46, 0.94],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Keep only the crest and its two neighbours mounted as actual image widgets.

@@ -36,6 +36,7 @@ Future<void> showReadingMoment(
   final appearance = GlassAppearance.of(context);
   final dialog = ReaderAppearance.inherit(
     context,
+    annotateSystemUi: false,
     child: GlassAppearance(
       blur: appearance.blur,
       opacity: appearance.opacity,
