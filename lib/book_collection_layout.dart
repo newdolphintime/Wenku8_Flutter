@@ -90,8 +90,10 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
   @override
   void didUpdateWidget(BookCollectionSliver oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _rows = null;
+    if (oldWidget.itemCount != widget.itemCount || oldWidget.itemBuilder != widget.itemBuilder || oldWidget.grid != widget.grid || oldWidget.gridDensity != widget.gridDensity || oldWidget.gridBottomInset != widget.gridBottomInset || oldWidget.shareRowGlass != widget.shareRowGlass) {
+      _rows = null;
     _lastCrossAxis = null;
+    }
   }
 
   Widget _item(BuildContext context, int index) {
@@ -227,12 +229,14 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
             ? SliverFixedExtentList.builder(
                 itemExtent: fixedRowExtent,
                 addRepaintBoundaries: addRowBoundaries,
-                itemCount: widget.itemCount,
+                addAutomaticKeepAlives: false,
+          itemCount: widget.itemCount,
                 itemBuilder: _item,
               )
             : SliverList.builder(
                 addRepaintBoundaries: addRowBoundaries,
-                itemCount: widget.itemCount,
+                addAutomaticKeepAlives: false,
+              itemCount: widget.itemCount,
                 itemBuilder: _item,
               );
       } else {
@@ -257,12 +261,14 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
             ? SliverFixedExtentList.builder(
                 itemExtent: fixedRowExtent,
                 addRepaintBoundaries: addRowBoundaries,
+                addAutomaticKeepAlives: false,
                 itemCount: rowCount,
                 itemBuilder: buildRow,
               )
             : SliverList.builder(
                 addRepaintBoundaries: addRowBoundaries,
-                itemCount: rowCount,
+                addAutomaticKeepAlives: false,
+              itemCount: rowCount,
                 itemBuilder: buildRow,
               );
       }
