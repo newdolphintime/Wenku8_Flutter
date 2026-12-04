@@ -82,36 +82,32 @@ class LibraryToolbar extends StatelessWidget {
                           key: categoryKey,
                           compact: true,
                           onPressed: onCategory,
-                          child: LayoutBuilder(
-                            builder: (context, constraints) => Row(
-                              children: [
-                                if (!compact ||
-                                    constraints.maxWidth >= 100) ...[
-                                  ArchiveIcon(
-                                    CupertinoIcons.folder,
-                                    size: compact ? 20 : 16,
-                                  ),
-                                  const SizedBox(width: 8),
-                                ],
-                                Expanded(
-                                  child: AppText(
-                                    category,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      height: 1.4,
-                                      fontWeight: FontWeight.w500,
-                                    ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ArchiveIcon(
+                                CupertinoIcons.folder,
+                                size: compact ? 18 : 16,
+                              ),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: AppText(
+                                  category,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    height: 1.4,
+                                    fontWeight: FontWeight.w500,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
-                                ArchiveIcon(
-                                  CupertinoIcons.chevron_down,
-                                  size: compact ? 12 : 11,
-                                ),
-                              ],
-                            ),
+                              ),
+                              const SizedBox(width: 5),
+                              ArchiveIcon(
+                                CupertinoIcons.chevron_down,
+                                size: compact ? 12 : 11,
+                              ),
+                            ],
                           ),
                         ),
                       ),
