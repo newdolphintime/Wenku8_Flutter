@@ -28,8 +28,8 @@ abstract final class CoverThumbnailCache {
   static const _maxThumbEntries = 600;
   static const _maxPendingThumbJobs = 64;
   static const _maxPendingThumbBytes = 12 * 1024 * 1024;
-  static const _thumbMaxWidth = 384;
-  static const _thumbQuality = 82;
+  static const _thumbMaxWidth = 512;
+  static const _thumbQuality = 90;
 
   static Future<Directory>? _rootDirFuture;
   static String? _thumbDirPath;
@@ -78,7 +78,7 @@ abstract final class CoverThumbnailCache {
     final dir = await Directory(
       '${root.path}/grid-covers-v2',
     ).create(recursive: true);
-    final thumbs = Directory('${dir.path}/thumbs');
+    final thumbs = Directory('${dir.path}/thumbs_v2');
     await thumbs.create(recursive: true);
     _thumbDirPath = thumbs.path;
     return dir;
@@ -90,11 +90,25 @@ abstract final class CoverThumbnailCache {
     try {
       final dir = await _rootDir();
       await _loadGlowIndex(File('${dir.path}/glow_colors.json'));
-      await _loadThumbIndex(File('${dir.path}/thumbs_index.json'));
+      await _loadThumbIndex(File('${dir.path}/thumbs_index_v2.json'));
+      // Lazily purge legacy lower-resolution v1 thumbnails so upgraded devices
+      // regenerate crisp 512px/q90 covers cleanly.
+      unawaited(_purgeLegacyV1Thumbs(dir));
     } catch (_) {
       // Disposable cache; ignore corrupt or unavailable temp files.
     }
   }();
+
+  static Future<void> _purgeLegacyV1Thumbs(Directory dir) async {
+    try {
+      final legacyIndex = File('${dir.path}/thumbs_index.json');
+      if (await legacyIndex.exists()) await legacyIndex.delete();
+      final legacyDir = Directory('${dir.path}/thumbs');
+      if (await legacyDir.exists()) await legacyDir.delete(recursive: true);
+    } catch (_) {
+      // Best-effort cleanup of disposable temp cache.
+    }
+  }
 
   static Future<void> _loadGlowIndex(File file) async {
     if (!await file.exists()) return;
@@ -327,7 +341,7 @@ abstract final class CoverThumbnailCache {
     try {
       final dir = await _rootDir();
       if (snapshot != null) {
-        final target = File('${dir.path}/thumbs_index.json');
+        final target = File('${dir.path}/thumbs_index_v2.json');
         final stage = File('${target.path}.tmp');
         await stage.writeAsString(jsonEncode(snapshot));
         await stage.rename(target.path);

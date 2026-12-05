@@ -1746,7 +1746,7 @@ double novelCoverEffectivePixelRatio(
   double width,
   double pixelRatio, {
   bool isDetailCover = false,
-}) => !isDetailCover && width <= 140 ? math.min(pixelRatio, 2.25) : pixelRatio;
+}) => !isDetailCover && width <= 140 ? math.min(pixelRatio, 2.75) : pixelRatio;
 
 int novelCoverDecodeWidth(double width, double pixelRatio) =>
     (width * pixelRatio).ceil().clamp(1, 1536);
@@ -2751,7 +2751,7 @@ class NovelCover extends StatelessWidget {
         identity: coverIdentity,
         hardcover: hardcover,
         borderRadius: radius,
-        filterQuality: isDetailCover ? FilterQuality.medium : FilterQuality.low,
+        filterQuality: FilterQuality.medium,
         recordArrival: recordArrival,
         disableAnims: disableAnims,
         fadeIn: fadeIn,
@@ -3664,7 +3664,7 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
   void _sync() {
     final displayTitle = ChineseText.convert(widget.title, _resolvedLocale);
     final displayAuthor = ChineseText.convert(widget.author, _resolvedLocale);
-    final dpr = ((widget.pixelRatio.clamp(1.0, 2.25) * 4).round() / 4.0);
+    final dpr = ((widget.pixelRatio.clamp(1.0, 2.75) * 4).round() / 4.0);
     final qw = (widget.width * 2).round();
     final qh = (widget.height * 2).round();
     final key = (
@@ -3922,7 +3922,7 @@ class _TypographicCoverImagePainter extends CustomPainter {
 
   final ui.Image image;
 
-  static final _paint = Paint()..filterQuality = FilterQuality.low;
+  static final _paint = Paint()..filterQuality = FilterQuality.medium;
 
   @override
   void paint(Canvas canvas, Size size) {
