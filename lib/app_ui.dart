@@ -1748,8 +1748,15 @@ double novelCoverEffectivePixelRatio(
   bool isDetailCover = false,
 }) => !isDetailCover && width <= 140 ? math.min(pixelRatio, 2.75) : pixelRatio;
 
-int novelCoverDecodeWidth(double width, double pixelRatio) =>
-    (width * pixelRatio).ceil().clamp(1, 1536);
+/// Rounds decode width upward into 64px/128px tiers so nearby card widths
+/// (e.g. density tweaks, split-screen, or Coverflow) share ImageCache entries
+/// without ever sacrificing sharpness.
+int novelCoverDecodeWidth(double width, double pixelRatio) {
+  final raw = (width * pixelRatio).ceil().clamp(1, 1536);
+  if (raw <= 64) return raw;
+  final step = raw <= 768 ? 64 : 128;
+  return (((raw + step - 1) ~/ step) * step).clamp(64, 1536);
+}
 
 class _CancellableCoverStreamCompleter extends MultiFrameImageStreamCompleter {
   _CancellableCoverStreamCompleter({
@@ -1880,31 +1887,42 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
     ImageDecoderCallback decode,
     CoverReadToken token,
   ) async {
-    return LocalBookMedia.withCoverReadSlot(
-      key.coverUrl,
-      () async {
-        // Fast-path: hit startup-warmed compact WebP disk thumbnail (~15-30 KB)
-        // in O(1) memory lookup, skipping multi-MB original decode.
-        if (key.allowThumbnail) {
-          final thumbPath = CoverThumbnailCache.peekThumbnailPath(
+    // O(1) memory lookup BEFORE acquiring a read slot so compact WebP disk
+    // thumbnails run in their dedicated 4-slot fast lane instead of queuing
+    // behind slow multi-MB original/EPUB reads (2-slot lane).
+    final thumbPath = key.allowThumbnail
+        ? CoverThumbnailCache.peekThumbnailPath(
             key.bookId,
             key.coverUrl,
             key.revision,
-          );
-          if (thumbPath != null) {
-            try {
-              final thumbBuffer = await ImmutableBuffer.fromFilePath(thumbPath);
-              return await _decodeTarget(thumbBuffer, key.decodeWidth, decode);
-            } catch (_) {
-              CoverThumbnailCache.forgetThumbnail(
-                key.bookId,
-                key.coverUrl,
-                key.revision,
-              );
-            }
+          )
+        : null;
+    if (thumbPath != null) {
+      final thumbCodec = await LocalBookMedia.withCoverReadSlot<Codec?>(
+        key.coverUrl,
+        () async {
+          try {
+            final thumbBuffer = await ImmutableBuffer.fromFilePath(thumbPath);
+            return await _decodeTarget(thumbBuffer, key.decodeWidth, decode);
+          } catch (_) {
+            CoverThumbnailCache.forgetThumbnail(
+              key.bookId,
+              key.coverUrl,
+              key.revision,
+            );
+            return null;
           }
-        }
+        },
+        token: token,
+        fast: true,
+      );
+      if (thumbCodec != null) return thumbCodec;
+      if (token.cancelled) return Completer<Codec>().future;
+    }
 
+    return LocalBookMedia.withCoverReadSlot(
+      key.coverUrl,
+      () async {
         final ImmutableBuffer buffer;
         String? thumbSourcePath;
         Uint8List? thumbSourceBytes;
@@ -1962,7 +1980,7 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
         }
         return result;
       },
-      token: token,
+      token: thumbPath == null ? token : null,
     );
   }
 
@@ -3149,12 +3167,28 @@ class _HardcoverTypographicFace extends StatefulWidget {
   static final _pendingListeners = <Object, List<ValueChanged<ui.Image>>>{};
   static final _bakeQueue = <({Object key, VoidCallback run})>[];
   static int _activeBakes = 0;
+  static Timer? _bakeIdleTimer;
   static bool _memoryObserverAttached = false;
 
   static void _ensureMemoryObserver() {
     if (_memoryObserverAttached) return;
     _memoryObserverAttached = true;
     WidgetsBinding.instance.addObserver(_TypographicCacheObserver());
+    CoverThumbnailCache.scrollingListenable.addListener(_onScrollStateChanged);
+  }
+
+  static void _onScrollStateChanged() {
+    if (CoverThumbnailCache.scrolling) {
+      _bakeIdleTimer?.cancel();
+      _bakeIdleTimer = null;
+      return;
+    }
+    if (_bakeQueue.isEmpty) return;
+    _bakeIdleTimer?.cancel();
+    _bakeIdleTimer = Timer(const Duration(milliseconds: 220), () {
+      _bakeIdleTimer = null;
+      _pumpBakes();
+    });
   }
 
   static ui.Image? _peekClone(Object key) {
@@ -3176,6 +3210,10 @@ class _HardcoverTypographicFace extends StatefulWidget {
   }
 
   static void _pumpBakes() {
+    // Pause Picture.toImage() baking during active scrolling so cold coverless
+    // cards never lay out text twice, contend for the raster thread, or call
+    // setState mid-fling. Tiles scrolled off-screen drop their listeners cleanly.
+    if (CoverThumbnailCache.scrolling) return;
     while (_activeBakes < _maxConcurrentBakes && _bakeQueue.isNotEmpty) {
       final job = _bakeQueue.removeLast();
       final listeners = _pendingListeners[job.key];
@@ -3656,6 +3694,7 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
       list?.remove(listener);
       if (list != null && list.isEmpty) {
         _HardcoverTypographicFace._pendingListeners.remove(key);
+        _HardcoverTypographicFace._bakeQueue.removeWhere((j) => j.key == key);
       }
     }
     _listener = null;

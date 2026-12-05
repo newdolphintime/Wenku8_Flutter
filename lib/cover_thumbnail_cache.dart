@@ -54,6 +54,7 @@ abstract final class CoverThumbnailCache {
   static Timer? _thumbEncodeTimer;
 
   static final _scrollOwners = <Object>{};
+  static final scrollingListenable = ValueNotifier<bool>(false);
 
   static bool get scrolling => _scrollOwners.isNotEmpty;
 
@@ -221,6 +222,7 @@ abstract final class CoverThumbnailCache {
   }
 
   static void scrollActivity(Object owner, bool active) {
+    final wasScrolling = scrolling;
     if (active) {
       _scrollOwners.add(owner);
       _glowTimer?.cancel();
@@ -235,6 +237,10 @@ abstract final class CoverThumbnailCache {
           _scheduleThumbEncode(const Duration(milliseconds: 600));
         }
       }
+    }
+    final isScrolling = scrolling;
+    if (isScrolling != wasScrolling) {
+      scrollingListenable.value = isScrolling;
     }
   }
 

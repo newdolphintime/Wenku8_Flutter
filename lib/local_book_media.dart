@@ -43,6 +43,13 @@ class LocalBookMedia {
         slot.granted.completeError(const FormatException('书库已重载'));
       }
     }
+    final droppedFastSlots = List<_QueuedCoverSlot>.of(_fastCoverSlotQueue);
+    _fastCoverSlotQueue.clear();
+    for (final slot in droppedFastSlots) {
+      if (!slot.granted.isCompleted) {
+        slot.granted.completeError(const FormatException('书库已重载'));
+      }
+    }
     final dropped = Map<String, Completer<Uint8List>>.of(_coalesceQueue);
     _coalesceQueue.clear();
     _coalesceScheduled = false;
@@ -106,13 +113,18 @@ class LocalBookMedia {
   static const _maxCoverBytes = 32 * 1024 * 1024;
   static const _maxCoverEntries = 320;
   static const _maxCoverPathEntries = 512;
-  static const _maxConcurrentCoverReads = 4;
+  // Separate lanes so multi-MB uncached original/EPUB reads never block
+  // already-generated compact WebP thumbnails.
+  static const _maxConcurrentFastCoverReads = 4;
+  static const _maxConcurrentCoverReads = 2;
   static final _covers = <String, _LocalCoverEntry>{};
   static final _coverFilePaths = <String, String?>{};
   static final _coverPending = <String, Future<Uint8List>>{};
   static final _coverQueue = <_QueuedCoverRead>[];
   static final _coverSlotQueue = <_QueuedCoverSlot>[];
+  static final _fastCoverSlotQueue = <_QueuedCoverSlot>[];
   static int _activeCoverReads = 0;
+  static int _activeFastCoverReads = 0;
   static int _coverBytes = 0;
 
   @visibleForTesting
@@ -163,6 +175,14 @@ class LocalBookMedia {
     for (var i = _coverSlotQueue.length - 1; i >= 0; i--) {
       if (belongs(_coverSlotQueue[i].source)) {
         final dropped = _coverSlotQueue.removeAt(i);
+        if (!dropped.granted.isCompleted) {
+          dropped.granted.completeError(const LocalMediaCancelledException());
+        }
+      }
+    }
+    for (var i = _fastCoverSlotQueue.length - 1; i >= 0; i--) {
+      if (belongs(_fastCoverSlotQueue[i].source)) {
+        final dropped = _fastCoverSlotQueue.removeAt(i);
         if (!dropped.granted.isCompleted) {
           dropped.granted.completeError(const LocalMediaCancelledException());
         }
@@ -691,17 +711,43 @@ class LocalBookMedia {
     return resolved;
   }
 
-  /// Runs a direct file-backed cover decode under the shared LIFO concurrency
-  /// cap so scrolling fast through loose cover files never floods decoder threads.
+  /// Runs a cover decode under a LIFO concurrency cap. Set [fast] to true for
+  /// compact WebP disk thumbnails so they get a dedicated 4-slot lane that is
+  /// never blocked behind slow multi-MB original/EPUB reads (2-slot lane).
   /// If [token] is cancelled while waiting in the queue (e.g., tile scrolled
   /// off-screen), the slot is immediately dequeued without running [task].
   static Future<T> withCoverReadSlot<T>(
     String source,
     Future<T> Function() task, {
     CoverReadToken? token,
+    bool fast = false,
   }) async {
     if (token != null && token._cancelled) {
       return Completer<T>().future;
+    }
+    if (fast) {
+      if (_activeFastCoverReads < _maxConcurrentFastCoverReads) {
+        _activeFastCoverReads++;
+        if (token != null) {
+          token._started = true;
+          token._onCancel = null;
+        }
+      } else {
+        final slot = _QueuedCoverSlot(source, Completer<void>(), token: token);
+        if (token != null) {
+          token._onCancel = () {
+            _fastCoverSlotQueue.remove(slot);
+          };
+        }
+        _fastCoverSlotQueue.add(slot);
+        await slot.granted.future;
+      }
+      try {
+        return await task();
+      } finally {
+        _activeFastCoverReads--;
+        _pumpFastCoverQueue();
+      }
     }
     if (_activeCoverReads < _maxConcurrentCoverReads) {
       _activeCoverReads++;
@@ -724,6 +770,22 @@ class LocalBookMedia {
     } finally {
       _activeCoverReads--;
       _pumpCoverQueue();
+    }
+  }
+
+  static void _pumpFastCoverQueue() {
+    while (_activeFastCoverReads < _maxConcurrentFastCoverReads &&
+        _fastCoverSlotQueue.isNotEmpty) {
+      final slot = _fastCoverSlotQueue.removeLast();
+      if (slot.granted.isCompleted || slot.token?._cancelled == true) {
+        continue;
+      }
+      if (slot.token != null) {
+        slot.token!._started = true;
+        slot.token!._onCancel = null;
+      }
+      _activeFastCoverReads++;
+      slot.granted.complete();
     }
   }
 
