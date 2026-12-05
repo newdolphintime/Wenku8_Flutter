@@ -7982,6 +7982,7 @@ class _ReaderPageState extends State<ReaderPage>
             maximum: _paginated ? 1 : _scrollSeekMaximum,
             width: _layoutWidth,
             notify: notify,
+            immediate: finalSave,
             paragraphIndex: position?.paragraphIndex,
             paragraphFraction: position?.paragraphFraction ?? 0,
             textOffset: position?.textOffset,

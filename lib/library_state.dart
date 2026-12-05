@@ -353,18 +353,15 @@ class LibraryState extends ChangeNotifier {
         if (id != null && id > 0 && style != null) {
           _bookReaderStyles[id] = style;
         }
-      }
-      if (key.startsWith('chapter_')) {
+      } else if (key.startsWith('chapter_')) {
         final id = int.tryParse(key.substring('chapter_'.length));
         final value = _prefs.get(key);
         if (id != null && value is int) _chapters[id] = value.clamp(0, 100000);
-      }
-      if (key.startsWith('shelf_added_')) {
+      } else if (key.startsWith('shelf_added_')) {
         final id = int.tryParse(key.substring('shelf_added_'.length));
         final value = _prefs.get(key);
         if (id != null && value is int) _added[id] = value;
-      }
-      if (key.startsWith('novel_meta_')) {
+      } else if (key.startsWith('novel_meta_')) {
         try {
           final novel = Novel.fromSnapshot(
             jsonDecode(_prefs.getString(key)!) as Map<String, dynamic>,
@@ -374,8 +371,7 @@ class LibraryState extends ChangeNotifier {
         } catch (_) {
           // A damaged cache never removes its saved shelf ID or preferences.
         }
-      }
-      if (key.startsWith('reading_position_')) {
+      } else if (key.startsWith('reading_position_')) {
         final id = int.tryParse(key.substring('reading_position_'.length));
         if (id == null) continue;
         try {
@@ -385,56 +381,12 @@ class LibraryState extends ChangeNotifier {
         } catch (_) {
           // The legacy chapter index remains usable without a position record.
         }
-      }
-      if (key.startsWith('illustration_layout_')) {
+      } else if (key.startsWith('illustration_layout_')) {
         final id = int.tryParse(key.substring('illustration_layout_'.length));
-        if (id == null || id <= 0) continue;
-        try {
-          final records = jsonDecode(_prefs.getString(key)!);
-          if (records is! List) continue;
-          final placements = <IllustrationPlacement>[];
-          final ids = <String>{};
-          for (final record in records.take(2000)) {
-            try {
-              final placement = IllustrationPlacement.fromJson(
-                Map<String, dynamic>.from(record as Map),
-              );
-              if (ids.add(placement.id)) placements.add(placement);
-            } catch (_) {
-              /* Isolate damaged placement records. */
-            }
-          }
-          _illustrations[id] = placements;
-        } catch (_) {
-          /* Original chapter text is independent of local layout. */
-        }
-      }
-      if (key.startsWith('reader_bookmarks_')) {
+        if (id != null && id > 0) _unparsedIllustrations.add(id);
+      } else if (key.startsWith('reader_bookmarks_')) {
         final id = int.tryParse(key.substring('reader_bookmarks_'.length));
-        if (id == null || id <= 0) continue;
-        try {
-          final records = jsonDecode(_prefs.getString(key)!);
-          if (records is! List) continue;
-          final bookmarks = <ReaderBookmark>[];
-          final ids = <String>{};
-          for (final record in records) {
-            try {
-              final bookmark = ReaderBookmark.fromJson(
-                Map<String, dynamic>.from(record as Map),
-              );
-              if (ids.add(bookmark.id)) bookmarks.add(bookmark);
-            } catch (_) {
-              // One damaged bookmark does not erase the remaining marks.
-            }
-          }
-          bookmarks.sort(
-            (a, b) => b.position.updatedAt.compareTo(a.position.updatedAt),
-          );
-          _bookmarks[id] = bookmarks;
-          _updateUnderlineIndex(id, notify: false);
-        } catch (_) {
-          // Resume records are independent of the bookmark list.
-        }
+        if (id != null && id > 0) _unparsedBookmarks.add(id);
       }
     }
     _theme = switch (_prefs.get('theme')) {
@@ -741,6 +693,7 @@ class LibraryState extends ChangeNotifier {
 
   final Map<int, int> _added = {};
   final Map<int, List<ReaderBookmark>> _bookmarks = {};
+  final Set<int> _unparsedBookmarks = {};
   final Map<int, List<ReaderUnderlineRange>> _underlineRanges = {};
   final Map<int, Map<int, List<ReaderUnderlineRange>>> _underlinesByChapter =
       {};
@@ -748,6 +701,9 @@ class LibraryState extends ChangeNotifier {
   final Map<int, Map<int, List<ReaderAnnotationRange>>> _annotationsByChapter =
       {};
   final Map<int, List<IllustrationPlacement>> _illustrations = {};
+  final Set<int> _unparsedIllustrations = {};
+  final Map<int, _PendingPositionWrite> _pendingPositions = {};
+  Timer? _positionFlushTimer;
   final Map<int, int> _shelfRevisions = {};
   BlockedTags _blockedTags = BlockedTags.empty;
   List<String> _recentSearches = const [];
@@ -813,11 +769,13 @@ class LibraryState extends ChangeNotifier {
     return state;
   }
 
-  Future<void> loadFonts() async {
+  Future<void> loadFonts({bool includeReaderFont = true}) async {
     try {
       await fonts.load();
       await fonts.ensureLoaded(appFontId);
-      await fonts.ensureLoaded(readerFontId);
+      if (includeReaderFont) {
+        await fonts.ensureLoaded(readerFontId);
+      }
       fontError = null;
       if (!_disposed) {
         _application.notifyListeners();
@@ -827,6 +785,19 @@ class LibraryState extends ChangeNotifier {
       }
     } catch (_) {
       fontError = '自定义字体读取失败，暂用系统字体；可在字体设置中重试。';
+    }
+  }
+
+  /// Warms the reader font after the first frame without blocking cold start.
+  Future<void> ensureReaderFontLoaded() async {
+    try {
+      await fonts.ensureLoaded(readerFontId);
+      if (!_disposed) {
+        _readerSettings.notifyListeners();
+        _settings.notifyListeners();
+      }
+    } catch (_) {
+      // ReaderPage also calls ensureLoaded on open and surfaces any font error.
     }
   }
 
@@ -867,9 +838,86 @@ class LibraryState extends ChangeNotifier {
   /// Changes only when persisted underline geometry changes, not on reflow.
   Listenable get underlineChanges => _underlineChanges;
   Listenable get illustrationChanges => _illustrationChanges;
+
+  List<IllustrationPlacement>? _ensureIllustrations(int id) {
+    if (_unparsedIllustrations.remove(id)) {
+      final raw = _prefs.getString('illustration_layout_$id');
+      if (raw != null) {
+        try {
+          final records = jsonDecode(raw);
+          if (records is List) {
+            final placements = <IllustrationPlacement>[];
+            final ids = <String>{};
+            for (final record in records.take(2000)) {
+              try {
+                final placement = IllustrationPlacement.fromJson(
+                  Map<String, dynamic>.from(record as Map),
+                );
+                if (ids.add(placement.id)) placements.add(placement);
+              } catch (_) {
+                /* Isolate damaged placement records. */
+              }
+            }
+            _illustrations[id] = placements;
+          }
+        } catch (_) {
+          /* Original chapter text is independent of local layout. */
+        }
+      }
+    }
+    return _illustrations[id];
+  }
+
+  void _ensureAllIllustrations() {
+    if (_unparsedIllustrations.isEmpty) return;
+    for (final id in _unparsedIllustrations.toList(growable: false)) {
+      _ensureIllustrations(id);
+    }
+  }
+
+  List<ReaderBookmark>? _ensureBookmarks(int id) {
+    if (_unparsedBookmarks.remove(id)) {
+      final raw = _prefs.getString('reader_bookmarks_$id');
+      if (raw != null) {
+        try {
+          final records = jsonDecode(raw);
+          if (records is List) {
+            final bookmarks = <ReaderBookmark>[];
+            final ids = <String>{};
+            for (final record in records) {
+              try {
+                final bookmark = ReaderBookmark.fromJson(
+                  Map<String, dynamic>.from(record as Map),
+                );
+                if (ids.add(bookmark.id)) bookmarks.add(bookmark);
+              } catch (_) {
+                // One damaged bookmark does not erase the remaining marks.
+              }
+            }
+            bookmarks.sort(
+              (a, b) => b.position.updatedAt.compareTo(a.position.updatedAt),
+            );
+            _bookmarks[id] = bookmarks;
+            _updateUnderlineIndex(id, notify: false);
+          }
+        } catch (_) {
+          // Resume records are independent of the bookmark list.
+        }
+      }
+    }
+    return _bookmarks[id];
+  }
+
+  void _ensureAllBookmarks() {
+    if (_unparsedBookmarks.isEmpty) return;
+    for (final id in _unparsedBookmarks.toList(growable: false)) {
+      _ensureBookmarks(id);
+    }
+  }
+
   List<IllustrationPlacement> illustrationsFor(int id, {int? chapterId}) =>
       List.unmodifiable(
-        (_illustrations[id] ?? const <IllustrationPlacement>[]).where(
+        (_ensureIllustrations(id) ?? const <IllustrationPlacement>[]).where(
           (item) => chapterId == null || item.chapterId == chapterId,
         ),
       );
@@ -880,7 +928,7 @@ class LibraryState extends ChangeNotifier {
       return putIllustration(id, placement);
     }
     await _queuePositionWrite(() async {
-      final next = [...?_illustrations[id]]
+      final next = [...?_ensureIllustrations(id)]
         ..removeWhere((item) => item.url == placement.url);
       if (next.length >= 2000) throw const FormatException('本书插图排版已达上限，请先整理');
       next.add(placement);
@@ -900,7 +948,7 @@ class LibraryState extends ChangeNotifier {
       return removeIllustration(id, placementId);
     }
     await _queuePositionWrite(() async {
-      final next = [...?_illustrations[id]]
+      final next = [...?_ensureIllustrations(id)]
         ..removeWhere((item) => item.id == placementId);
       await writeLibraryPreference(
         _prefs,
@@ -1040,19 +1088,23 @@ class LibraryState extends ChangeNotifier {
   Novel? cachedNovel(int id) => _known[id];
   ReadingPosition? positionFor(int id) => _positions[id];
   List<ReaderBookmark> bookmarksFor(int id) =>
-      List.unmodifiable(_bookmarks[id] ?? const <ReaderBookmark>[]);
+      List.unmodifiable(_ensureBookmarks(id) ?? const <ReaderBookmark>[]);
 
   /// Indexed immutable source ranges; repeated paragraph builds do not scan marks.
-  List<ReaderUnderlineRange> underlinesFor(int id, {int? chapterId}) =>
-      chapterId == null
-      ? _underlineRanges[id] ?? const []
-      : _underlinesByChapter[id]?[chapterId] ?? const [];
+  List<ReaderUnderlineRange> underlinesFor(int id, {int? chapterId}) {
+    _ensureBookmarks(id);
+    return chapterId == null
+        ? _underlineRanges[id] ?? const []
+        : _underlinesByChapter[id]?[chapterId] ?? const [];
+  }
 
   /// Immutable appearance-aware index; paragraph builds never scan bookmarks.
-  List<ReaderAnnotationRange> annotationsFor(int id, {int? chapterId}) =>
-      chapterId == null
-      ? _annotationRanges[id] ?? const []
-      : _annotationsByChapter[id]?[chapterId] ?? const [];
+  List<ReaderAnnotationRange> annotationsFor(int id, {int? chapterId}) {
+    _ensureBookmarks(id);
+    return chapterId == null
+        ? _annotationRanges[id] ?? const []
+        : _annotationsByChapter[id]?[chapterId] ?? const [];
+  }
 
   bool _updateUnderlineIndex(int id, {bool notify = true}) {
     final styledMarks =
@@ -1122,6 +1174,7 @@ class LibraryState extends ChangeNotifier {
   }
 
   List<({int novelId, ReaderBookmark bookmark})> get bookmarkEntries {
+    _ensureAllBookmarks();
     final entries =
         [
           for (final entry in _bookmarks.entries)
@@ -1917,7 +1970,7 @@ class LibraryState extends ChangeNotifier {
     }
     late ReaderBookmark result;
     await _queuePositionWrite(() async {
-      final marks = _bookmarks[novelId] ?? const <ReaderBookmark>[];
+      final marks = _ensureBookmarks(novelId) ?? const <ReaderBookmark>[];
       final previous = marks.where((mark) => mark.id == id).firstOrNull;
       if (previous == null) throw const FormatException('这条书签已被移除');
       result = previous.withAnnotation(_datedAnnotation(data, previous));
@@ -1973,7 +2026,7 @@ class LibraryState extends ChangeNotifier {
     }
     late ReaderBookmark result;
     await _queuePositionWrite(() async {
-      final marks = _bookmarks[novelId] ?? const <ReaderBookmark>[];
+      final marks = _ensureBookmarks(novelId) ?? const <ReaderBookmark>[];
       final previous = marks.where((mark) => mark.id == id).firstOrNull;
       if (previous == null) throw const FormatException('这条书签已被移除');
       if (previous.rangeUpdatedAt != expectedRangeUpdatedAt ||
@@ -2073,7 +2126,7 @@ class LibraryState extends ChangeNotifier {
     }
     ReaderBookmark? result;
     await _queuePositionWrite(() async {
-      final marks = _bookmarks[novel.id] ?? const <ReaderBookmark>[];
+      final marks = _ensureBookmarks(novel.id) ?? const <ReaderBookmark>[];
       final matching = marks.where((mark) {
         return mark.isUnderline &&
             listEquals(
@@ -2184,7 +2237,7 @@ class LibraryState extends ChangeNotifier {
     }
     ReaderBookmark? result;
     await _queuePositionWrite(() async {
-      final marks = _bookmarks[novel.id] ?? const <ReaderBookmark>[];
+      final marks = _ensureBookmarks(novel.id) ?? const <ReaderBookmark>[];
       for (final mark in marks) {
         if (!mark.isUnderline &&
             mark.quote == excerpt &&
@@ -2230,7 +2283,7 @@ class LibraryState extends ChangeNotifier {
       return barrier.future.then((_) => removeBookmark(novelId, id));
     }
     return _queuePositionWrite(() async {
-      final marks = _bookmarks[novelId];
+      final marks = _ensureBookmarks(novelId);
       if (marks == null || !marks.any((mark) => mark.id == id)) return;
       final next = marks.where((mark) => mark.id != id).toList();
       await _writeBookmarks(novelId, next);
@@ -2249,7 +2302,7 @@ class LibraryState extends ChangeNotifier {
       );
     }
     return _queuePositionWrite(() async {
-      final marks = _bookmarks[novelId] ?? const <ReaderBookmark>[];
+      final marks = _ensureBookmarks(novelId) ?? const <ReaderBookmark>[];
       final previous = marks.where((mark) => mark.id == id).firstOrNull;
       if (previous == null || previous.category == category) return;
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -2281,7 +2334,7 @@ class LibraryState extends ChangeNotifier {
     Future<Map<String, dynamic>> Function(Map<String, dynamic>) resolve,
   ) => _queuePositionWrite(() async {
     final position = _positions[id];
-    final marks = _bookmarks[id] ?? const <ReaderBookmark>[];
+    final marks = _ensureBookmarks(id) ?? const <ReaderBookmark>[];
     final nextPosition = position == null || _activeReaders.containsKey(id)
         ? position
         : ReadingPosition.fromJson(await resolve(position.toJson()));
@@ -2387,6 +2440,7 @@ class LibraryState extends ChangeNotifier {
         ),
     });
     _bookmarks.addAll(updates);
+    _unparsedBookmarks.removeAll(updates.keys);
     var underlineChanged = false;
     for (final id in updates.keys) {
       underlineChanged =
@@ -2598,7 +2652,8 @@ class LibraryState extends ChangeNotifier {
       }
       int? legacyChapter = _chapters[target.id];
       final bookmarks = <ReaderBookmark>[
-        for (final mark in _bookmarks[target.id] ?? const <ReaderBookmark>[])
+        for (final mark
+            in _ensureBookmarks(target.id) ?? const <ReaderBookmark>[])
           ReaderBookmark(
             id: mark.id,
             chapterTitle: mark.chapterTitle,
@@ -2634,7 +2689,8 @@ class LibraryState extends ChangeNotifier {
           final oldIndex = chapterForNovel(source);
           legacyChapter = indices[entry.value[source.chapters[oldIndex].id]];
         }
-        for (final mark in _bookmarks[source.id] ?? const <ReaderBookmark>[]) {
+        for (final mark
+            in _ensureBookmarks(source.id) ?? const <ReaderBookmark>[]) {
           var mapped = move(mark.position, entry.value, source);
           final ranges = moveRanges(
             mark,
@@ -2855,7 +2911,8 @@ class LibraryState extends ChangeNotifier {
                   resume: true,
                 )!.chapter);
       final bookmarks = <ReaderBookmark>[];
-      for (final mark in _bookmarks[target.id] ?? const <ReaderBookmark>[]) {
+      for (final mark
+          in _ensureBookmarks(target.id) ?? const <ReaderBookmark>[]) {
         final ranges = mark.underlineRanges
             .where((range) => indices.containsKey(range.chapterId))
             .toList(growable: false);
@@ -2944,6 +3001,7 @@ class LibraryState extends ChangeNotifier {
     required double maximum,
     required double width,
     bool notify = true,
+    bool immediate = false,
     int? paragraphIndex,
     double paragraphFraction = 0,
     int? textOffset,
@@ -2960,6 +3018,7 @@ class LibraryState extends ChangeNotifier {
           maximum: maximum,
           width: width,
           notify: notify,
+          immediate: immediate,
           paragraphIndex: paragraphIndex,
           paragraphFraction: paragraphFraction,
           textOffset: textOffset,
@@ -3008,20 +3067,74 @@ class LibraryState extends ChangeNotifier {
     final hidden = reveal ? _hiddenHistory.map((id) => '$id').toList() : null;
     if (notify) notifyListeners();
     _historyChanged();
-    final snapshot = _novelSnapshot(novel);
-    final record = jsonEncode(position.toJson());
+
+    // Coalesce rapid per-book position saves in memory so consecutive page turns
+    // avoid redundant JSON serialization and SharedPreferences commits.
+    final waiter = Completer<void>();
+    final prev = _pendingPositions[novel.id];
+    final waiters = prev == null
+        ? <Completer<void>>[waiter]
+        : (prev.waiters..add(waiter));
+    _pendingPositions[novel.id] = _PendingPositionWrite(
+      novel: novel,
+      position: position,
+      chapter: chapter,
+      chapterChanged: (prev?.chapterChanged ?? false) || chapterChanged,
+      hidden: hidden ?? prev?.hidden,
+      waiters: waiters,
+    );
+    if (immediate) {
+      return flushPendingPositionWrites();
+    }
+    _positionFlushTimer?.cancel();
+    _positionFlushTimer = Timer(const Duration(milliseconds: 350), () {
+      unawaited(flushPendingPositionWrites().catchError((Object _) {}));
+    });
+    return waiter.future;
+  }
+
+  /// Persists all coalesced per-book reading positions immediately (e.g. on
+  /// reader exit, backgrounding, or before backup/restore).
+  Future<void> flushPendingPositionWrites() {
+    _positionFlushTimer?.cancel();
+    _positionFlushTimer = null;
+    if (_pendingPositions.isEmpty) return Future.value();
+    final batch = List<_PendingPositionWrite>.of(_pendingPositions.values);
+    _pendingPositions.clear();
     return _queuePositionWrite(() async {
-      if (chapterChanged) {
-        await writeLibraryPreference(_prefs, 'chapter_${novel.id}', chapter);
-      }
-      await writeLibraryPreference(
-        _prefs,
-        'reading_position_${novel.id}',
-        record,
-      );
-      if (snapshot != null) await _writeNovel(novel, snapshot);
-      if (hidden != null) {
-        await writeLibraryPreference(_prefs, 'reading_history_hidden', hidden);
+      try {
+        for (final item in batch) {
+          final id = item.novel.id;
+          if (item.chapterChanged) {
+            await writeLibraryPreference(_prefs, 'chapter_$id', item.chapter);
+          }
+          await writeLibraryPreference(
+            _prefs,
+            'reading_position_$id',
+            jsonEncode(item.position.toJson()),
+          );
+          final snapshot = _novelSnapshot(item.novel);
+          if (snapshot != null) await _writeNovel(item.novel, snapshot);
+          if (item.hidden != null) {
+            await writeLibraryPreference(
+              _prefs,
+              'reading_history_hidden',
+              item.hidden!,
+            );
+          }
+        }
+        for (final item in batch) {
+          for (final w in item.waiters) {
+            if (!w.isCompleted) w.complete();
+          }
+        }
+      } catch (error, stack) {
+        for (final item in batch) {
+          for (final w in item.waiters) {
+            if (!w.isCompleted) w.completeError(error, stack);
+          }
+        }
+        rethrow;
       }
     });
   }
@@ -3288,7 +3401,10 @@ class LibraryState extends ChangeNotifier {
     }
   }
 
-  Map<String, Object> _backupRecords({bool includeReadingActivity = true}) => {
+  Map<String, Object> _backupRecords({bool includeReadingActivity = true}) {
+    _ensureAllIllustrations();
+    _ensureAllBookmarks();
+    return {
     if (includeReadingActivity)
       ReadingActivityStore.preferenceKey: readingActivity.encode(),
     if (includeReadingActivity)
@@ -3361,6 +3477,7 @@ class LibraryState extends ChangeNotifier {
         entry.value.map((mark) => mark.toJson()).toList(),
       ),
   };
+  }
 
   /// Manual backups include activity; cloud book synchronization excludes this
   /// local-only ledger explicitly while retaining its existing reading data.
@@ -3373,6 +3490,7 @@ class LibraryState extends ChangeNotifier {
       );
     }
     late LibraryBackup backup;
+    await flushPendingPositionWrites();
     await _queuePositionWrite(() async {
       backup = await LibraryBackup.fromRecords(
         _backupRecords(includeReadingActivity: includeReadingActivity),
@@ -3415,7 +3533,10 @@ class LibraryState extends ChangeNotifier {
                   .cast<String>(),
             )
           : null;
+      await flushPendingPositionWrites();
       await _queuePositionWrite(() async {
+        _ensureAllIllustrations();
+        _ensureAllBookmarks();
         final records = backup.records;
         final shelf = {
           ..._shelf,
@@ -3701,6 +3822,8 @@ class LibraryState extends ChangeNotifier {
         _positions
           ..clear()
           ..addAll(positions);
+        _unparsedIllustrations.clear();
+        _unparsedBookmarks.clear();
         _bookmarks
           ..clear()
           ..addAll(marks);
@@ -3944,6 +4067,7 @@ class LibraryState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(flushPendingPositionWrites().catchError((Object _) {}));
     readingActivity.dispose();
     readingMoments.dispose();
     _appearance.dispose();
@@ -3965,4 +4089,22 @@ class LibraryState extends ChangeNotifier {
     fonts.dispose();
     super.dispose();
   }
+}
+
+class _PendingPositionWrite {
+  _PendingPositionWrite({
+    required this.novel,
+    required this.position,
+    required this.chapter,
+    required this.chapterChanged,
+    required this.hidden,
+    required this.waiters,
+  });
+
+  final Novel novel;
+  final ReadingPosition position;
+  final int chapter;
+  final bool chapterChanged;
+  final List<String>? hidden;
+  final List<Completer<void>> waiters;
 }

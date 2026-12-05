@@ -17,8 +17,10 @@ import 'app_window_insets.dart';
 import 'app_licenses.dart';
 import 'app_repository.dart';
 import 'catalog.dart';
+import 'legacy_cover.dart';
 import 'legacy_wenku_repository.dart';
 import 'library_state.dart';
+import 'local_book_media.dart';
 import 'local_platform.dart';
 import 'local_series_actions.dart';
 import 'listening/audio_output.dart';
@@ -67,26 +69,30 @@ Future<void> main() async {
       );
     });
   }
-  await lgw.LiquidGlassWidgets.initialize();
+  // Stage 1: run independent cold-start I/O in parallel before first frame.
+  final network = NetworkStatus();
+  const remote = LegacyWenkuRepository();
+  final (
+    _,
+    state,
+    prefs,
+    repository,
+    _,
+  ) = await (
+    lgw.LiquidGlassWidgets.initialize(),
+    LibraryState.load(),
+    SharedPreferences.getInstance(),
+    LocalPlatform.fileActions
+        ? openApplicationLibrary(remote: remote, network: network)
+        : Future<NovelRepository>.value(const DemoNovelRepository()),
+    network.start(),
+  ).wait;
+
   registerAppLicenses();
   TouchSamplingPolicy(binding);
   // Do not hold the first frame while Android is applying window insets.
   unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
-  final state = await LibraryState.load();
-  if (state.appPalette.source == AppPaletteSource.system ||
-      !state.appPalette.themedIcon) {
-    await state.refreshSystemPalette();
-  }
-  if (chineseLocale(
-        state.language.locale ?? binding.platformDispatcher.locale,
-      ).countryCode !=
-      'CN') {
-    await ChineseText.prepare();
-  }
-  await state.loadFonts();
-  final network = NetworkStatus();
-  await network.start();
-  if (state.performance.needsRuntimeEffects) await NativeEffects.prepare();
+
   final brightness = switch (state.theme) {
     ThemeMode.light => Brightness.light,
     ThemeMode.dark => Brightness.dark,
@@ -94,20 +100,36 @@ Future<void> main() async {
       WidgetsBinding.instance.platformDispatcher.platformBrightness,
   };
   SystemChrome.setSystemUIOverlayStyle(novelSystemUiStyle(brightness));
-  final WenkuAccount? account = LocalPlatform.fileActions
-      ? WenkuAccount()
-      : null;
-  const remote = LegacyWenkuRepository();
-  final repository = LocalPlatform.fileActions
-      ? await openApplicationLibrary(remote: remote, network: network)
-      : const DemoNovelRepository();
+
   if (repository is OfflineNovelRepository) {
     ReaderIllustrationCache.shared.offlineReader =
         repository.cache.readIllustration;
   }
-  if (repository is OfflineNovelRepository && repository.local != null) {
-    await reconcileLocalSeries(repository.local!, state);
-  }
+
+  final customSpeech = LocalPlatform.listening ? CustomSpeechSettings() : null;
+  final needsTraditional =
+      chineseLocale(
+        state.language.locale ?? binding.platformDispatcher.locale,
+      ).countryCode !=
+      'CN';
+
+  // Stage 2: warm only first-frame requirements in parallel; defer reading
+  // font, system palette refresh, series reconciliation, and custom TTS load
+  // until after runApp() paints frame 1.
+  final (_, _, _, audioCache) = await (
+    state.loadFonts(includeReaderFont: false),
+    state.performance.needsRuntimeEffects
+        ? NativeEffects.prepare()
+        : Future<void>.value(),
+    needsTraditional ? ChineseText.prepare() : Future<void>.value(),
+    LocalPlatform.listening
+        ? SpeechAudioCache.forApp(customSpeech: customSpeech, network: network)
+        : Future<SpeechAudioCache?>.value(null),
+  ).wait;
+
+  final WenkuAccount? account = LocalPlatform.fileActions
+      ? WenkuAccount()
+      : null;
   final features = account != null
       ? WenkuFeatures(
           account: account,
@@ -117,22 +139,17 @@ Future<void> main() async {
           shelfSync: WenkuShelfSync(
             account: account,
             library: state,
-            preferences: await SharedPreferences.getInstance(),
+            preferences: prefs,
             network: network,
           )..start(),
         )
       : null;
-  final customSpeech = LocalPlatform.listening ? CustomSpeechSettings() : null;
-  await customSpeech?.load();
-  final listening = LocalPlatform.listening
+  final listening = LocalPlatform.listening && audioCache != null
       ? ListeningController(
           repository: repository,
-          audio: await SpeechAudioCache.forApp(
-            customSpeech: customSpeech,
-            network: network,
-          ),
+          audio: audioCache,
           customSpeech: customSpeech,
-          store: ListeningStore(await SharedPreferences.getInstance()),
+          store: ListeningStore(prefs),
           outputFactory: createListeningOutput,
         )
       : null;
@@ -151,17 +168,17 @@ Future<void> main() async {
         listening: listening,
         network: network,
         updates: defaultTargetPlatform == TargetPlatform.android
-            ? AppUpdates(preferences: await SharedPreferences.getInstance())
+            ? AppUpdates(preferences: prefs)
             : LocalPlatform.ios
             ? AppUpdates(
-                preferences: await SharedPreferences.getInstance(),
+                preferences: prefs,
                 platform: IOSUpdatePlatform(),
                 packageUpdates: false,
                 notificationAssetExtension: '.ipa',
               )
             : LocalPlatform.harmony
             ? AppUpdates(
-                preferences: await SharedPreferences.getInstance(),
+                preferences: prefs,
                 platform: HarmonyUpdatePlatform(),
                 packageUpdates: false,
                 notificationAssetExtension: '.hap',
@@ -170,6 +187,21 @@ Future<void> main() async {
       ),
     ),
   );
+
+  // Stage 3: non-blocking post-first-frame warmups.
+  unawaited(state.ensureReaderFontLoaded().catchError((Object _) {}));
+  if (state.appPalette.source == AppPaletteSource.system ||
+      !state.appPalette.themedIcon) {
+    unawaited(state.refreshSystemPalette().catchError((Object _) {}));
+  }
+  if (repository is OfflineNovelRepository && repository.local != null) {
+    unawaited(
+      reconcileLocalSeries(repository.local!, state).catchError((Object _) {}),
+    );
+  }
+  if (customSpeech != null) {
+    unawaited(customSpeech.load().catchError((Object _) {}));
+  }
   if (listening != null) {
     // Register media commands without allocating a player or blocking the first
     // frame. A service-created engine also gets a handler, with no auto-play.
@@ -664,10 +696,26 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
         lifecycle == AppLifecycleState.hidden) {
       unawaited(Future<void>.delayed(Duration.zero, _readingWidgets.publish));
     }
+    if (lifecycle == AppLifecycleState.paused ||
+        lifecycle == AppLifecycleState.hidden ||
+        lifecycle == AppLifecycleState.inactive) {
+      unawaited(state.flushPendingPositionWrites().catchError((Object _) {}));
+    }
+    if (lifecycle == AppLifecycleState.paused ||
+        lifecycle == AppLifecycleState.hidden) {
+      ReaderIllustrationCache.shared.trimForMemoryPressure();
+    }
     if (lifecycle == AppLifecycleState.resumed &&
         state.appPalette.source == AppPaletteSource.system) {
       unawaited(state.refreshSystemPalette());
     }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    ReaderIllustrationCache.shared.trimForMemoryPressure();
+    LocalBookMedia.trimCoversForMemoryPressure();
+    LegacyCover.trimForMemoryPressure();
   }
 
   @override

@@ -128,6 +128,13 @@ class LocalBookMedia {
 
   static Uint8List? peek(String? url) => _touch(url)?.bytes;
 
+  /// Releases retained encoded cover byte buffers under OS memory pressure;
+  /// decoded textures stay in ImageCache and file paths stay warm.
+  static void trimCoversForMemoryPressure() {
+    _covers.clear();
+    _coverBytes = 0;
+  }
+
   /// Reader caches tag local bytes/headers with this generation. Late work from
   /// an evicted source must not populate a newly relinked book's cache.
   static int revisionOf(String url) =>

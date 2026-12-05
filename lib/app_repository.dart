@@ -9,9 +9,15 @@ import 'offline_repository.dart';
 Future<OfflineNovelRepository> openApplicationLibrary({
   required NovelRepository remote,
   NetworkStatus? network,
-}) async => OfflineNovelRepository(
-  remote: remote,
-  cache: await OfflineCacheStore.forApp(),
-  local: await LocalBookStore.forApp(),
-  network: network,
-);
+}) async {
+  final (cache, local) = await (
+    OfflineCacheStore.forApp(),
+    LocalBookStore.forApp(),
+  ).wait;
+  return OfflineNovelRepository(
+    remote: remote,
+    cache: cache,
+    local: local,
+    network: network,
+  );
+}

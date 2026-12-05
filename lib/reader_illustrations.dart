@@ -842,6 +842,18 @@ class ReaderIllustrationCache {
     });
   }
 
+  /// Releases non-live decoded textures and encoded illustration byte buffers
+  /// under OS memory pressure or backgrounding without disturbing visible pages.
+  void trimForMemoryPressure() {
+    evictNonLiveDecodedImages();
+    if (_cache.isEmpty) return;
+    for (final entry in _cache.values) {
+      entry.source.active = false;
+    }
+    _cache.clear();
+    _bytes = 0;
+  }
+
   _ReaderIllustrationProvider _decodeProvider(
     String url,
     Uint8List? bytes,

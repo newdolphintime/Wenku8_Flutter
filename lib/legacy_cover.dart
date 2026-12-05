@@ -12,6 +12,9 @@ abstract final class LegacyCover {
   /// Explicit local fixtures never query a remote cover endpoint.
   static void seedLocalBytes(int aid, Uint8List bytes) =>
       _cache.seed(aid, bytes);
+
+  /// Releases cached encoded remote cover bytes under OS memory pressure.
+  static void trimForMemoryPressure() => _cache.clearBytes();
 }
 
 class LegacyCoverCache {
@@ -43,6 +46,11 @@ class LegacyCoverCache {
   }
 
   Uint8List? peek(int aid) => _touch(aid)?.bytes;
+
+  void clearBytes() {
+    _entries.clear();
+    _encodedBytes = 0;
+  }
 
   void seed(int aid, Uint8List bytes) {
     if (aid <= 0 || bytes.isEmpty) throw ArgumentError('Invalid local cover');
