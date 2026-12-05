@@ -28,8 +28,10 @@ abstract final class CoverThumbnailCache {
   static const _maxThumbEntries = 600;
   static const _maxPendingThumbJobs = 64;
   static const _maxPendingThumbBytes = 12 * 1024 * 1024;
-  static const _thumbMaxWidth = 512;
-  static const _thumbQuality = 90;
+  static const thumbMaxWidth = 384;
+  static const _thumbQuality = 85;
+  static const _idleEncodeDelay = Duration(milliseconds: 1200);
+  static const _nextEncodeDelay = Duration(milliseconds: 80);
 
   static Future<Directory>? _rootDirFuture;
   static String? _thumbDirPath;
@@ -52,6 +54,7 @@ abstract final class CoverThumbnailCache {
   static bool _encoderUnavailable = false;
   static Timer? _thumbFlushTimer;
   static Timer? _thumbEncodeTimer;
+  static DateTime? _thumbReadyAt;
 
   static final _scrollOwners = <Object>{};
   static final scrollingListenable = ValueNotifier<bool>(false);
@@ -218,23 +221,26 @@ abstract final class CoverThumbnailCache {
       sourceBytes: sourcePath == null ? sourceBytes : null,
     );
     if (sourcePath == null) _pendingThumbBytes += bytesLen;
-    if (!scrolling) _scheduleThumbEncode(const Duration(milliseconds: 600));
+    if (!scrolling) _scheduleThumbEncode(_idleEncodeDelay);
   }
 
   static void scrollActivity(Object owner, bool active) {
     final wasScrolling = scrolling;
     if (active) {
       _scrollOwners.add(owner);
+      _thumbReadyAt = null;
       _glowTimer?.cancel();
       _thumbFlushTimer?.cancel();
       _thumbEncodeTimer?.cancel();
+      _thumbEncodeTimer = null;
     } else {
       _scrollOwners.remove(owner);
       if (!scrolling) {
+        _thumbReadyAt = DateTime.now().add(_idleEncodeDelay);
         if (_glowDirty) _scheduleGlowFlush();
         if (_thumbDirty || _staleThumbFiles.isNotEmpty) _scheduleThumbFlush();
         if (_pendingThumbs.isNotEmpty && !_encoderUnavailable) {
-          _scheduleThumbEncode(const Duration(milliseconds: 600));
+          _scheduleThumbEncode(_idleEncodeDelay, reset: true);
         }
       }
     }
@@ -244,21 +250,48 @@ abstract final class CoverThumbnailCache {
     }
   }
 
-  static void _scheduleThumbEncode(Duration delay) {
+  static void _scheduleThumbEncode(Duration delay, {bool reset = false}) {
     if (_thumbEncoding || _encoderUnavailable || scrolling) return;
     if (_pendingThumbs.isEmpty) return;
+    var effectiveDelay = delay;
+    final readyAt = _thumbReadyAt;
+    if (readyAt != null) {
+      final remaining = readyAt.difference(DateTime.now());
+      if (remaining > Duration.zero) {
+        if (remaining > effectiveDelay) effectiveDelay = remaining;
+      } else {
+        _thumbReadyAt = null;
+      }
+    }
+    if (!reset && _thumbEncodeTimer?.isActive == true) return;
     _thumbEncodeTimer?.cancel();
-    _thumbEncodeTimer = Timer(delay, _pumpThumbEncode);
+    _thumbEncodeTimer = Timer(effectiveDelay, () {
+      _thumbEncodeTimer = null;
+      _pumpThumbEncode();
+    });
   }
 
   static Future<void> _pumpThumbEncode() async {
     if (_thumbEncoding || _encoderUnavailable || scrolling) return;
     if (_pendingThumbs.isEmpty) return;
+    final readyAt = _thumbReadyAt;
+    if (readyAt != null) {
+      final remaining = readyAt.difference(DateTime.now());
+      if (remaining > Duration.zero) {
+        _scheduleThumbEncode(remaining, reset: true);
+        return;
+      }
+      _thumbReadyAt = null;
+    }
     _thumbEncoding = true;
     try {
       await _rootDir();
       final dirPath = _thumbDirPath;
       if (dirPath == null || scrolling) return;
+      final postReadyAt = _thumbReadyAt;
+      if (postReadyAt != null && postReadyAt.isAfter(DateTime.now())) {
+        return;
+      }
 
       // LIFO: encode the most recently visible cover first.
       final key = _pendingThumbs.keys.last;
@@ -272,7 +305,7 @@ abstract final class CoverThumbnailCache {
         'sourcePath': job.sourcePath,
         'sourceBytes': job.sourceBytes,
         'targetPath': targetPath,
-        'maxWidth': _thumbMaxWidth,
+        'maxWidth': thumbMaxWidth,
         'quality': _thumbQuality,
       });
       if (ok == true) {
@@ -297,7 +330,7 @@ abstract final class CoverThumbnailCache {
     } finally {
       _thumbEncoding = false;
       if (!scrolling && !_encoderUnavailable && _pendingThumbs.isNotEmpty) {
-        _scheduleThumbEncode(const Duration(milliseconds: 45));
+        _scheduleThumbEncode(_nextEncodeDelay, reset: true);
       }
     }
   }
@@ -425,7 +458,8 @@ class _CoverScrollWorkGuardState extends State<CoverScrollWorkGuard> {
             if (event is ScrollEndNotification) {
               CoverThumbnailCache.scrollActivity(this, false);
             } else if (event is ScrollStartNotification ||
-                event is ScrollUpdateNotification) {
+                event is ScrollUpdateNotification ||
+                event is OverscrollNotification) {
               CoverThumbnailCache.scrollActivity(this, true);
             }
           }

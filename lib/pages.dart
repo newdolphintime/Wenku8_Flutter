@@ -177,11 +177,8 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   final _localLibrary = LocalLibraryController();
   final _contentAwareKey = GlobalKey<lgw.GlassContentAwareScopeState>();
   final _themeDefaultBrightness = ValueNotifier<Brightness>(Brightness.light);
-  final _scrollDockBrightness = ValueNotifier<Brightness>(Brightness.light);
-  final _holdDockBrightness = ValueNotifier<bool>(false);
   Brightness? _lastThemeBrightness;
   bool _themeSettling = false;
-  Brightness? _lastDockBrightness;
   Timer? _scrollSampleTimer;
   Timer? _themeSampleTimer;
   List<Widget> _pageWidgets = const [];
@@ -324,8 +321,6 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     CoverThumbnailCache.scrollActivity(this, false);
     _themeSampleTimer?.cancel();
     _scrollSampleTimer?.cancel();
-    _holdDockBrightness.dispose();
-    _scrollDockBrightness.dispose();
     _themeDefaultBrightness.dispose();
     _pageTransition.dispose();
     _searchExpansion.dispose();
@@ -426,6 +421,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   void _selectTab(int index) {
     if (index == _tab) return;
     _scrollSampleTimer?.cancel();
+    CoverThumbnailCache.scrollActivity(this, false);
     if (index == 0) _localLibrary.refresh?.call();
     FocusManager.instance.primaryFocus?.unfocus();
     final reduceMotion =
@@ -441,7 +437,6 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         }
       }
       _tab = index;
-      _holdDockBrightness.value = false;
       _visitedTabs.add(index);
     });
     if (reduceMotion) {
@@ -496,34 +491,34 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   bool _filterContentAwareMetrics(ScrollMetricsNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    return _lastThemeBrightness == Brightness.dark || _holdDockBrightness.value;
+    return _lastThemeBrightness == Brightness.dark ||
+        CoverThumbnailCache.scrolling;
   }
 
   bool _filterContentAwareScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    CoverThumbnailCache.scrollActivity(
-      this,
-      notification is! ScrollEndNotification,
-    );
+    if (notification is ScrollEndNotification) {
+      CoverThumbnailCache.scrollActivity(this, false);
+    } else if (notification is ScrollStartNotification ||
+        notification is ScrollUpdateNotification ||
+        notification is OverscrollNotification) {
+      CoverThumbnailCache.scrollActivity(this, true);
+    }
     if (_lastThemeBrightness == Brightness.dark) return true;
     if (notification is ScrollEndNotification) {
-      if (_holdDockBrightness.value) {
-        _scrollSampleTimer?.cancel();
-        // Removing the override re-subscribes the dock and requests a sample
-        // without rebuilding the entire HomeShell tree.
-        _scrollSampleTimer = Timer(const Duration(milliseconds: 150), () {
-          if (mounted) _holdDockBrightness.value = false;
-        });
-      }
+      _scrollSampleTimer?.cancel();
+      // Sample settled content after scroll stops instead of toggling a
+      // brightness override that would rebuild the floating glass dock on
+      // every idle-to-drag-start frame.
+      _scrollSampleTimer = Timer(const Duration(milliseconds: 450), () {
+        if (mounted && !CoverThumbnailCache.scrolling && !_themeSettling) {
+          _contentAwareKey.currentState?.requestSample();
+        }
+      });
     } else if (notification is ScrollStartNotification ||
         notification is ScrollUpdateNotification ||
         notification is OverscrollNotification) {
       _scrollSampleTimer?.cancel();
-      if (!_holdDockBrightness.value) {
-        _scrollDockBrightness.value =
-            _lastDockBrightness ?? _themeDefaultBrightness.value;
-        _holdDockBrightness.value = true;
-      }
     }
     return true;
   }
@@ -839,22 +834,14 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                     data: MediaQuery.of(context).copyWith(
                                       platformBrightness: themeBrightness,
                                     ),
-                                    child: ValueListenableBuilder<bool>(
-                                      valueListenable: _holdDockBrightness,
-                                      builder: (context, holding, _) =>
-                                          lgw.GlassContentAwareBrightness(
-                                            brightnessOverride: _themeSettling
-                                                ? _themeDefaultBrightness
-                                                : holding
-                                                ? _scrollDockBrightness
-                                                : null,
-                                            onBrightnessChanged: (value) =>
-                                                _lastDockBrightness = value,
-                                            gridColumns: 8,
-                                            gridRows: 2,
-                                            builder: (context, _, darkAmount) =>
-                                                buildTabBar(darkAmount),
-                                          ),
+                                    child: lgw.GlassContentAwareBrightness(
+                                      brightnessOverride: _themeSettling
+                                          ? _themeDefaultBrightness
+                                          : null,
+                                      gridColumns: 8,
+                                      gridRows: 2,
+                                      builder: (context, _, darkAmount) =>
+                                          buildTabBar(darkAmount),
                                     ),
                                   );
                                 },

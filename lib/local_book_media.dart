@@ -116,7 +116,7 @@ class LocalBookMedia {
   // Separate lanes so multi-MB uncached original/EPUB reads never block
   // already-generated compact WebP thumbnails.
   static const _maxConcurrentFastCoverReads = 4;
-  static const _maxConcurrentCoverReads = 2;
+  static const _maxConcurrentCoverReads = 3;
   static final _covers = <String, _LocalCoverEntry>{};
   static final _coverFilePaths = <String, String?>{};
   static final _coverPending = <String, Future<Uint8List>>{};
@@ -907,6 +907,21 @@ class CoverReadToken {
     final cancel = _onCancel;
     _onCancel = null;
     cancel?.call();
+    return true;
+  }
+
+  /// Revives a cancelled token when a previously off-screen card becomes
+  /// visible again and re-attaches to the same in-flight image stream.
+  void revive() {
+    _cancelled = false;
+  }
+
+  /// Rearms the token for a fallback decode slot (e.g., thumbnail miss ->
+  /// original read) while preserving off-screen cancellation.
+  bool rearmForFallback() {
+    if (_cancelled) return false;
+    _started = false;
+    _onCancel = null;
     return true;
   }
 }

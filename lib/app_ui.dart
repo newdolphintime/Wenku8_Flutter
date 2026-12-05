@@ -1746,17 +1746,10 @@ double novelCoverEffectivePixelRatio(
   double width,
   double pixelRatio, {
   bool isDetailCover = false,
-}) => !isDetailCover && width <= 140 ? math.min(pixelRatio, 2.75) : pixelRatio;
+}) => !isDetailCover && width <= 180 ? math.min(pixelRatio, 2.25) : pixelRatio;
 
-/// Rounds decode width upward into 64px/128px tiers so nearby card widths
-/// (e.g. density tweaks, split-screen, or Coverflow) share ImageCache entries
-/// without ever sacrificing sharpness.
-int novelCoverDecodeWidth(double width, double pixelRatio) {
-  final raw = (width * pixelRatio).ceil().clamp(1, 1536);
-  if (raw <= 64) return raw;
-  final step = raw <= 768 ? 64 : 128;
-  return (((raw + step - 1) ~/ step) * step).clamp(64, 1536);
-}
+int novelCoverDecodeWidth(double width, double pixelRatio) =>
+    (width * pixelRatio).ceil().clamp(1, 1536);
 
 class _CancellableCoverStreamCompleter extends MultiFrameImageStreamCompleter {
   _CancellableCoverStreamCompleter({
@@ -1785,6 +1778,9 @@ class _CancellableCoverStreamCompleter extends MultiFrameImageStreamCompleter {
   void addListener(ImageStreamListener listener) {
     _listenerCount++;
     if (_listenerCount > _peakListeners) _peakListeners = _listenerCount;
+    if (!_completed && _listenerCount >= 2) {
+      token.revive();
+    }
     super.addListener(listener);
   }
 
@@ -1917,7 +1913,10 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
         fast: true,
       );
       if (thumbCodec != null) return thumbCodec;
-      if (token.cancelled) return Completer<Codec>().future;
+      if (!token.rearmForFallback()) {
+        PaintingBinding.instance.imageCache.evict(key);
+        return Completer<Codec>().future;
+      }
     }
 
     return LocalBookMedia.withCoverReadSlot(
@@ -1980,7 +1979,7 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
         }
         return result;
       },
-      token: thumbPath == null ? token : null,
+      token: token,
     );
   }
 
@@ -2018,12 +2017,15 @@ ImageProvider<Object>? novelCoverImageProvider(
   final revision = url.startsWith('wenku-local:')
       ? LocalBookMedia.revisionOf(url)
       : 0;
+  final decodeWidth = novelCoverDecodeWidth(width, pixelRatio);
   return NovelCoverImage(
     bookId: novel.id,
     coverUrl: url,
     revision: revision,
-    decodeWidth: novelCoverDecodeWidth(width, pixelRatio),
-    allowThumbnail: allowThumbnail ?? (!isDetailCover && width <= 160),
+    decodeWidth: decodeWidth,
+    allowThumbnail:
+        allowThumbnail ??
+        (!isDetailCover && decodeWidth <= CoverThumbnailCache.thumbMaxWidth),
   );
 }
 
@@ -2769,7 +2771,7 @@ class NovelCover extends StatelessWidget {
         identity: coverIdentity,
         hardcover: hardcover,
         borderRadius: radius,
-        filterQuality: FilterQuality.medium,
+        filterQuality: isDetailCover ? FilterQuality.medium : FilterQuality.low,
         recordArrival: recordArrival,
         disableAnims: disableAnims,
         fadeIn: fadeIn,
@@ -3001,7 +3003,8 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
         if (widget.recordArrival) CoverArrival.markPresented(widget.identity);
         return painted;
       }
-    } else if (CoverThumbnailCache.scrolling) {
+    } else if (CoverThumbnailCache.scrolling ||
+        CoverArrival.wasPresented(widget.identity)) {
       return painted;
     }
     final arrival = CoverArrival(
@@ -3162,12 +3165,14 @@ class _HardcoverTypographicFace extends StatefulWidget {
   static final _runsCache = <String, List<String>>{};
 
   static const _maxImageCache = 160;
-  static const _maxConcurrentBakes = 2;
+  static const _maxConcurrentBakes = 1;
+  static const _bakeIdleDelay = Duration(milliseconds: 650);
   static final _imageCache = <Object, ui.Image>{};
   static final _pendingListeners = <Object, List<ValueChanged<ui.Image>>>{};
   static final _bakeQueue = <({Object key, VoidCallback run})>[];
   static int _activeBakes = 0;
   static Timer? _bakeIdleTimer;
+  static DateTime? _bakeReadyAt;
   static bool _memoryObserverAttached = false;
 
   static void _ensureMemoryObserver() {
@@ -3181,11 +3186,17 @@ class _HardcoverTypographicFace extends StatefulWidget {
     if (CoverThumbnailCache.scrolling) {
       _bakeIdleTimer?.cancel();
       _bakeIdleTimer = null;
+      _bakeReadyAt = null;
       return;
     }
+    _bakeReadyAt = DateTime.now().add(_bakeIdleDelay);
     if (_bakeQueue.isEmpty) return;
+    _scheduleBakePump(_bakeIdleDelay);
+  }
+
+  static void _scheduleBakePump(Duration delay) {
     _bakeIdleTimer?.cancel();
-    _bakeIdleTimer = Timer(const Duration(milliseconds: 220), () {
+    _bakeIdleTimer = Timer(delay, () {
       _bakeIdleTimer = null;
       _pumpBakes();
     });
@@ -3210,10 +3221,18 @@ class _HardcoverTypographicFace extends StatefulWidget {
   }
 
   static void _pumpBakes() {
-    // Pause Picture.toImage() baking during active scrolling so cold coverless
-    // cards never lay out text twice, contend for the raster thread, or call
-    // setState mid-fling. Tiles scrolled off-screen drop their listeners cleanly.
+    // Pause Picture.toImage() baking during active scrolling and brief post-scroll
+    // pauses so cold coverless cards never contend for the raster thread.
     if (CoverThumbnailCache.scrolling) return;
+    final readyAt = _bakeReadyAt;
+    if (readyAt != null) {
+      final remaining = readyAt.difference(DateTime.now());
+      if (remaining > Duration.zero) {
+        if (_bakeQueue.isNotEmpty) _scheduleBakePump(remaining);
+        return;
+      }
+      _bakeReadyAt = null;
+    }
     while (_activeBakes < _maxConcurrentBakes && _bakeQueue.isNotEmpty) {
       final job = _bakeQueue.removeLast();
       final listeners = _pendingListeners[job.key];
@@ -3703,7 +3722,7 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
   void _sync() {
     final displayTitle = ChineseText.convert(widget.title, _resolvedLocale);
     final displayAuthor = ChineseText.convert(widget.author, _resolvedLocale);
-    final dpr = ((widget.pixelRatio.clamp(1.0, 2.75) * 4).round() / 4.0);
+    final dpr = ((widget.pixelRatio.clamp(1.0, 2.25) * 4).round() / 4.0);
     final qw = (widget.width * 2).round();
     final qh = (widget.height * 2).round();
     final key = (
@@ -3961,7 +3980,7 @@ class _TypographicCoverImagePainter extends CustomPainter {
 
   final ui.Image image;
 
-  static final _paint = Paint()..filterQuality = FilterQuality.medium;
+  static final _paint = Paint()..filterQuality = FilterQuality.low;
 
   @override
   void paint(Canvas canvas, Size size) {

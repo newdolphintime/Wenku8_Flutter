@@ -137,6 +137,7 @@ class BookScrollAnchor {
       _userScrolling = true;
       _restoredColdStart = true;
       _resumeRecheckTimer?.cancel();
+      _persistTimer?.cancel();
     } else if (notification is ScrollEndNotification) {
       _userScrolling = false;
       _captureFromPixels(notification.metrics.pixels);

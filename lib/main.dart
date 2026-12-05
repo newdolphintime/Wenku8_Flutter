@@ -60,6 +60,14 @@ import 'reading_moments_ui.dart';
 
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  // Keep decoded bookshelf covers resident across long scrolls without
+  // eviction/reload churn; memory pressure still trims caches cleanly.
+  final imageCache = PaintingBinding.instance.imageCache;
+  if (imageCache.maximumSize < 1500) imageCache.maximumSize = 1500;
+  const targetCacheBytes = 160 * 1024 * 1024;
+  if (imageCache.maximumSizeBytes < targetCacheBytes) {
+    imageCache.maximumSizeBytes = targetCacheBytes;
+  }
   unawaited(CoverThumbnailCache.warmGlowColors());
   if (kProfileMode) {
     developer.registerExtension('ext.wenku.gridLayout', (method, params) async {
