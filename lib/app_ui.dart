@@ -1925,6 +1925,7 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
         final ImmutableBuffer buffer;
         String? thumbSourcePath;
         Uint8List? thumbSourceBytes;
+        Future<String?> Function()? thumbResolvePath;
         if (key.isLocal) {
           final cached = LocalBookMedia.peek(key.coverUrl);
           if (cached != null) {
@@ -1932,6 +1933,10 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
               throw StateError('封面图片为空: ${key.coverUrl}');
             }
             thumbSourceBytes = cached;
+            // Resolve any loose on-disk cover lazily when idle so large
+            // (>4 MiB) memory-cached covers still encode via file path.
+            thumbResolvePath = () =>
+                LocalBookMedia.resolveCoverFilePath(key.coverUrl);
             buffer = await ImmutableBuffer.fromUint8List(cached);
           } else {
             final path = await LocalBookMedia.resolveCoverFilePath(
@@ -1975,6 +1980,7 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
             revision: key.revision,
             sourcePath: thumbSourcePath,
             sourceBytes: thumbSourceBytes,
+            resolveSourcePath: thumbResolvePath,
           );
         }
         return result;

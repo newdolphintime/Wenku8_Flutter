@@ -88,9 +88,21 @@ class CoverThumbnailPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val srcH = bounds.outHeight
         if (srcW <= 0 || srcH <= 0) return false
 
+        // Cap decoded bitmap pixels (~12 MiB ARGB_8888) so narrow ultra-tall
+        // covers cannot trigger multi-dozen-MB allocations, while leaving
+        // normal-aspect book covers untouched.
+        val maxDecodePixels = 3_000_000L
         var sampleSize = 1
-        while ((srcW / (sampleSize * 2)) >= maxWidth) {
-            sampleSize *= 2
+        while (sampleSize < 16384) {
+            val nextSample = sampleSize * 2
+            val byWidth = (srcW / nextSample) >= maxWidth
+            val sampledW = (srcW / sampleSize).toLong().coerceAtLeast(1L)
+            val sampledH = (srcH / sampleSize).toLong().coerceAtLeast(1L)
+            val byPixels = sampledW * sampledH > maxDecodePixels &&
+                (srcW / nextSample) >= 1 &&
+                (srcH / nextSample) >= 1
+            if (!byWidth && !byPixels) break
+            sampleSize = nextSample
         }
         val decodeOptions = BitmapFactory.Options().apply {
             inSampleSize = sampleSize

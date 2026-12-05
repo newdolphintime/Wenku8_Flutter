@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:xml/xml.dart';
 
 import 'catalog.dart';
+import 'cover_thumbnail_cache.dart';
 import 'book_identity.dart';
 import 'book_tag_catalog.dart';
 import 'book_import_limits.dart';
@@ -2211,6 +2212,7 @@ class LocalBookStore extends ChangeNotifier
         if (await previous.exists()) await previous.delete();
       }
       result = book(id)!;
+      _prewarmCoverThumbnail(result);
       if (!_disposed) notifyListeners();
     });
     _writes = work;
@@ -2232,11 +2234,46 @@ class LocalBookStore extends ChangeNotifier
         if (await file.exists()) await file.delete();
       }
       result = book(id)!;
+      _prewarmCoverThumbnail(result);
       if (!_disposed) notifyListeners();
     });
     _writes = work;
     await work;
     return result;
+  }
+
+  /// Pre-schedules an idle background WebP thumbnail right after a book is
+  /// imported or its cover is updated so the very first shelf scroll hits the
+  /// compact WebP lane instead of decoding the full original. Never runs while
+  /// scrolling is active and performs zero sync I/O on the import hot path.
+  void _prewarmCoverThumbnail(Novel? novel) {
+    final coverUrl = novel?.coverUrl;
+    if (novel == null ||
+        coverUrl == null ||
+        !coverUrl.startsWith('wenku-local:')) {
+      return;
+    }
+    final uri = Uri.tryParse(coverUrl);
+    if (uri == null || !LocalBookMedia.valid(uri)) return;
+    final path = '${directory.path}/${uri.host}${uri.path}';
+    CoverThumbnailCache.scheduleThumbnail(
+      bookId: novel.id,
+      url: coverUrl,
+      revision: LocalBookMedia.revisionOf(coverUrl),
+      resolveSourcePath: () async {
+        try {
+          final stat = await File(path).stat();
+          if (stat.type == FileSystemEntityType.file &&
+              stat.size > 0 &&
+              stat.size <= maxLocalEpubImageBytes) {
+            return path;
+          }
+        } on FileSystemException {
+          return null;
+        }
+        return null;
+      },
+    );
   }
 
   int importedAt(int id) =>
@@ -2604,6 +2641,7 @@ class LocalBookStore extends ChangeNotifier
         _books[imported.id] = imported.novel!;
         _sources[imported.id] = imported.source!;
         await _refreshSeries(originals: {imported.id});
+        _prewarmCoverThumbnail(book(imported.id));
         if (!_disposed) notifyListeners();
       } else if (renewOriginalReference &&
           selectedOriginal != null &&

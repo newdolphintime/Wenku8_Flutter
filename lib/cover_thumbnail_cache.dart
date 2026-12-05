@@ -12,11 +12,13 @@ class _PendingThumbJob {
     required this.key,
     this.sourcePath,
     this.sourceBytes,
+    this.resolveSourcePath,
   });
 
   final String key;
   final String? sourcePath;
   final Uint8List? sourceBytes;
+  final Future<String?> Function()? resolveSourcePath;
 }
 
 /// Manages startup-warmed cover metadata and idle-only compact WebP disk
@@ -26,8 +28,14 @@ abstract final class CoverThumbnailCache {
   static const _channel = MethodChannel('org.mewx.wenku8/cover_thumbnail');
   static const _maxGlowEntries = 512;
   static const _maxThumbEntries = 600;
-  static const _maxPendingThumbJobs = 64;
+  static const _maxPendingThumbJobs = 128;
   static const _maxPendingThumbBytes = 12 * 1024 * 1024;
+  static const _maxInlineThumbSourceBytes = 4 * 1024 * 1024;
+  static const _rootDirBackoffs = <Duration>[
+    Duration(seconds: 2),
+    Duration(seconds: 8),
+    Duration(seconds: 30),
+  ];
   static const thumbMaxWidth = 384;
   static const _thumbQuality = 85;
   static const _idleEncodeDelay = Duration(milliseconds: 1200);
@@ -36,6 +44,7 @@ abstract final class CoverThumbnailCache {
   static Future<Directory>? _rootDirFuture;
   static String? _thumbDirPath;
   static Future<void>? _warmFuture;
+  static int _rootDirFailures = 0;
 
   // Glow color index (retained for Coverflow aura).
   static final _glowColors = <String, int>{};
@@ -77,31 +86,63 @@ abstract final class CoverThumbnailCache {
         '${h2.toRadixString(16).padLeft(8, '0')}.webp';
   }
 
-  static Future<Directory> _rootDir() => _rootDirFuture ??= () async {
-    final root = await getTemporaryDirectory();
-    final dir = await Directory(
-      '${root.path}/grid-covers-v2',
-    ).create(recursive: true);
-    final thumbs = Directory('${dir.path}/thumbs_v2');
-    await thumbs.create(recursive: true);
-    _thumbDirPath = thumbs.path;
-    return dir;
-  }();
+  static Future<Directory> _rootDir() {
+    final existing = _rootDirFuture;
+    if (existing != null) return existing;
+    late final Future<Directory> future;
+    future = () async {
+      try {
+        final root = await getTemporaryDirectory();
+        final dir = await Directory(
+          '${root.path}/grid-covers-v2',
+        ).create(recursive: true);
+        final thumbs = Directory('${dir.path}/thumbs_v2');
+        await thumbs.create(recursive: true);
+        _thumbDirPath = thumbs.path;
+        return dir;
+      } catch (_) {
+        if (identical(_rootDirFuture, future)) {
+          _rootDirFuture = null;
+        }
+        rethrow;
+      }
+    }();
+    _rootDirFuture = future;
+    return future;
+  }
 
-  /// Loads persisted glow colors and thumbnail index into memory once at
-  /// startup so scroll-time lookups hit synchronously on frame 0.
-  static Future<void> warmGlowColors() => _warmFuture ??= () async {
-    try {
-      final dir = await _rootDir();
-      await _loadGlowIndex(File('${dir.path}/glow_colors.json'));
-      await _loadThumbIndex(File('${dir.path}/thumbs_index_v2.json'));
-      // Lazily purge legacy lower-resolution v1 thumbnails so upgraded devices
-      // regenerate crisp 512px/q90 covers cleanly.
+  /// Loads persisted thumbnail and glow-color indexes into memory once at
+  /// startup so scroll-time lookups hit synchronously on frame 0. Each index
+  /// handles corruption independently and thumbnails load first.
+  static Future<void> warmGlowColors() {
+    final existing = _warmFuture;
+    if (existing != null) return existing;
+    late final Future<void> future;
+    future = () async {
+      final Directory dir;
+      try {
+        dir = await _rootDir();
+      } catch (_) {
+        if (identical(_warmFuture, future)) {
+          _warmFuture = null;
+        }
+        return;
+      }
+      try {
+        await _loadThumbIndex(File('${dir.path}/thumbs_index_v2.json'));
+      } catch (_) {
+        // Disposable cache; ignore corrupt or unavailable thumbnail index.
+      }
+      try {
+        await _loadGlowIndex(File('${dir.path}/glow_colors.json'));
+      } catch (_) {
+        // Disposable cache; ignore corrupt or unavailable glow color index.
+      }
       unawaited(_purgeLegacyV1Thumbs(dir));
-    } catch (_) {
-      // Disposable cache; ignore corrupt or unavailable temp files.
-    }
-  }();
+    }();
+    _warmFuture = future;
+    return future;
+  }
 
   static Future<void> _purgeLegacyV1Thumbs(Directory dir) async {
     try {
@@ -199,11 +240,20 @@ abstract final class CoverThumbnailCache {
     required int revision,
     String? sourcePath,
     Uint8List? sourceBytes,
+    Future<String?> Function()? resolveSourcePath,
   }) {
     if (_encoderUnavailable) return;
-    if (sourcePath == null && sourceBytes == null) return;
-    final bytesLen = sourceBytes?.length ?? 0;
-    if (sourcePath == null && bytesLen > 4 * 1024 * 1024) return;
+    final inlineBytes = sourcePath == null &&
+            sourceBytes != null &&
+            sourceBytes.length <= _maxInlineThumbSourceBytes
+        ? sourceBytes
+        : null;
+    if (sourcePath == null &&
+        inlineBytes == null &&
+        resolveSourcePath == null) {
+      return;
+    }
+    final bytesLen = inlineBytes?.length ?? 0;
     final key = _entryKey(bookId, url, revision);
     if (_thumbs.containsKey(key)) return;
     // Refresh recency so recently viewed books encode first when idle.
@@ -218,9 +268,10 @@ abstract final class CoverThumbnailCache {
     _pendingThumbs[key] = _PendingThumbJob(
       key: key,
       sourcePath: sourcePath,
-      sourceBytes: sourcePath == null ? sourceBytes : null,
+      sourceBytes: inlineBytes,
+      resolveSourcePath: sourcePath == null ? resolveSourcePath : null,
     );
-    if (sourcePath == null) _pendingThumbBytes += bytesLen;
+    _pendingThumbBytes += bytesLen;
     if (!scrolling) _scheduleThumbEncode(_idleEncodeDelay);
   }
 
@@ -284,10 +335,33 @@ abstract final class CoverThumbnailCache {
       _thumbReadyAt = null;
     }
     _thumbEncoding = true;
+    var nextDelay = _nextEncodeDelay;
+    var allowReschedule = true;
     try {
-      await _rootDir();
+      try {
+        await _rootDir();
+      } catch (_) {
+        _rootDirFailures++;
+        if (_rootDirFailures <= _rootDirBackoffs.length) {
+          nextDelay = _rootDirBackoffs[_rootDirFailures - 1];
+        } else {
+          allowReschedule = false;
+        }
+        return;
+      }
       final dirPath = _thumbDirPath;
-      if (dirPath == null || scrolling) return;
+      if (dirPath == null) {
+        _rootDirFuture = null;
+        _rootDirFailures++;
+        if (_rootDirFailures <= _rootDirBackoffs.length) {
+          nextDelay = _rootDirBackoffs[_rootDirFailures - 1];
+        } else {
+          allowReschedule = false;
+        }
+        return;
+      }
+      _rootDirFailures = 0;
+      if (scrolling) return;
       final postReadyAt = _thumbReadyAt;
       if (postReadyAt != null && postReadyAt.isAfter(DateTime.now())) {
         return;
@@ -299,11 +373,47 @@ abstract final class CoverThumbnailCache {
       if (job != null) _pendingThumbBytes -= job.sourceBytes?.length ?? 0;
       if (job == null || _thumbs.containsKey(key)) return;
 
+      var sourcePath = job.sourcePath;
+      if (sourcePath == null && job.resolveSourcePath != null) {
+        try {
+          sourcePath = await job.resolveSourcePath!();
+        } catch (_) {
+          sourcePath = null;
+        }
+        if (scrolling ||
+            (_thumbReadyAt != null &&
+                _thumbReadyAt!.isAfter(DateTime.now()))) {
+          if ((sourcePath != null || job.sourceBytes != null) &&
+              !_thumbs.containsKey(key) &&
+              !_pendingThumbs.containsKey(key)) {
+            final requeuedBytes = sourcePath == null ? job.sourceBytes : null;
+            final requeuedLen = requeuedBytes?.length ?? 0;
+            while (_pendingThumbs.isNotEmpty &&
+                (_pendingThumbs.length >= _maxPendingThumbJobs ||
+                    _pendingThumbBytes + requeuedLen > _maxPendingThumbBytes)) {
+              final oldest = _pendingThumbs.remove(_pendingThumbs.keys.first);
+              if (oldest != null) {
+                _pendingThumbBytes -= oldest.sourceBytes?.length ?? 0;
+              }
+            }
+            _pendingThumbs[key] = _PendingThumbJob(
+              key: key,
+              sourcePath: sourcePath,
+              sourceBytes: requeuedBytes,
+            );
+            _pendingThumbBytes += requeuedLen;
+          }
+          return;
+        }
+      }
+      final sourceBytes = sourcePath == null ? job.sourceBytes : null;
+      if (sourcePath == null && sourceBytes == null) return;
+
       final filename = _thumbFilename(key);
       final targetPath = '$dirPath/$filename';
       final ok = await _channel.invokeMethod<bool>('encodeThumbnail', {
-        'sourcePath': job.sourcePath,
-        'sourceBytes': job.sourceBytes,
+        'sourcePath': sourcePath,
+        'sourceBytes': sourceBytes,
         'targetPath': targetPath,
         'maxWidth': thumbMaxWidth,
         'quality': _thumbQuality,
@@ -329,8 +439,11 @@ abstract final class CoverThumbnailCache {
       // Disposable cache; ignore transient encode failures.
     } finally {
       _thumbEncoding = false;
-      if (!scrolling && !_encoderUnavailable && _pendingThumbs.isNotEmpty) {
-        _scheduleThumbEncode(_nextEncodeDelay, reset: true);
+      if (allowReschedule &&
+          !scrolling &&
+          !_encoderUnavailable &&
+          _pendingThumbs.isNotEmpty) {
+        _scheduleThumbEncode(nextDelay, reset: true);
       }
     }
   }
