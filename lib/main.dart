@@ -252,6 +252,8 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
   late ReadingWidgetController _readingWidgets =
       ReadingWidgetController.forState(state);
   late ReadingWidgetCards _widgetCards = ReadingWidgetCards.forState(state);
+  Timer? _widgetStartTimer;
+  bool _waitingForWidgetStart = true;
   bool _startupWidgetReady = false, _widgetRouteQueued = false;
   String? _widgetDestination;
   String? _activeWidgetConfiguration;
@@ -274,12 +276,35 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
     updates?.addListener(_queueStartupReading);
     if (!_startupReadingConsumed) unawaited(_prepareStartupReading());
     unawaited(_prepareLanSync());
+    unawaited(_prepareReadingWidgets());
     unawaited(
-      _readingWidgets.attach().then((_) {
-        if (mounted) return _widgetCards.attach();
+      WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) {
+        if (!mounted || !_waitingForWidgetStart) return;
+        CoverThumbnailCache.scrollingListenable.addListener(
+          _scheduleWidgetStart,
+        );
+        _scheduleWidgetStart();
       }),
     );
-    unawaited(_prepareReadingWidgets());
+  }
+
+  void _scheduleWidgetStart() {
+    _widgetStartTimer?.cancel();
+    if (CoverThumbnailCache.scrolling) return;
+    _widgetStartTimer = Timer(const Duration(milliseconds: 1200), () async {
+      _cancelWidgetStart();
+      final cards = _widgetCards;
+      await _readingWidgets.attach();
+      if (mounted && identical(cards, _widgetCards)) await cards.attach();
+    });
+  }
+
+  void _cancelWidgetStart() {
+    _waitingForWidgetStart = false;
+    _widgetStartTimer?.cancel();
+    CoverThumbnailCache.scrollingListenable.removeListener(
+      _scheduleWidgetStart,
+    );
   }
 
   Future<void> _prepareReadingWidgets() async {
@@ -526,6 +551,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
   void didUpdateWidget(NovelApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state != state) {
+      _cancelWidgetStart();
       _widgetCards.dispose();
       _widgetCards = ReadingWidgetCards.forState(state);
       unawaited(_widgetCards.attach());
@@ -728,6 +754,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _cancelWidgetStart();
     _widgetCards.dispose();
     state.settingsChanges.removeListener(_orientationChanged);
     WidgetsBinding.instance.removeObserver(this);

@@ -902,8 +902,11 @@ class CoverReadToken {
   bool get cancelled => _cancelled;
 
   bool cancelPending() {
-    if (_started || _cancelled) return false;
+    if (_cancelled) return false;
     _cancelled = true;
+    // A running thumbnail read can finish, but must not start an original
+    // decode for a tile that has already left the viewport.
+    if (_started) return false;
     final cancel = _onCancel;
     _onCancel = null;
     cancel?.call();
@@ -913,7 +916,7 @@ class CoverReadToken {
   /// Revives a cancelled token when a previously off-screen card becomes
   /// visible again and re-attaches to the same in-flight image stream.
   void revive() {
-    _cancelled = false;
+    if (_started) _cancelled = false;
   }
 
   /// Rearms the token for a fallback decode slot (e.g., thumbnail miss ->

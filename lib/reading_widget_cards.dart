@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,6 +12,7 @@ import 'reading_widget_reference.dart';
 import 'reading_widget_reference_capture.dart';
 import 'reading_widget_skin.dart';
 import 'reading_widget_snapshot.dart';
+import 'updates/app_updates.dart' show currentAppBuild;
 
 enum ReadingWidgetAppearance { system, light, dark }
 
@@ -219,9 +221,11 @@ class ReadingWidgetCards extends ChangeNotifier {
     final payload = <Map<String, Object?>>[];
     final oldFiles = <String>[];
     try {
-      _directory ??= await (await getTemporaryDirectory()).createTemp(
-        'reading-cards-',
-      );
+      final stored = Platform.isAndroid
+          ? await ReadingWidgetBridge.channel.invokeMapMethod<String, String>(
+              'storedCardSignatures',
+            )
+          : null;
       for (final card in configs) {
         final value = base.styled(
           design: card.design,
@@ -248,35 +252,47 @@ class ReadingWidgetCards extends ChangeNotifier {
         final signature = card.design == ReadingWidgetDesign.quote
             ? '${card.skin.name}:${widgetDate(value.localDay)}'
             : jsonEncode(visible);
+        final fingerprint = sha256
+            .convert(
+              utf8.encode('$currentAppBuild:${card.design.name}:$signature'),
+            )
+            .toString();
         final previous = _cache[card.id];
-        Map<String, String> images;
-        if (previous?.signature == signature) {
-          images = previous!.images;
-        } else {
-          images = {};
-          await warmReadingDesktopImages(value);
-          for (final brightness in Brightness.values) {
-            for (final size in ReadingDesktopSize.values) {
-              final bytes = await renderReadingDesktopCard(
-                value,
-                size,
-                brightness: brightness,
-                paintQuote: false,
-              );
-              final key = '${size.name}_${brightness.name}';
-              final path =
-                  '${_directory!.path}/${card.id}_${DateTime.now().microsecondsSinceEpoch}_$key.png';
-              await File(path).writeAsBytes(bytes);
-              images[key] = path;
-              if (_disposed) return;
+        Map<String, String>? images;
+        // Matching native faces need only the new metadata and quote payload.
+        if (stored?[card.id] != fingerprint) {
+          if (previous?.signature == signature) {
+            images = previous!.images;
+          } else {
+            images = {};
+            _directory ??= await (await getTemporaryDirectory()).createTemp(
+              'reading-cards-',
+            );
+            await warmReadingDesktopImages(value);
+            for (final brightness in Brightness.values) {
+              for (final size in ReadingDesktopSize.values) {
+                final bytes = await renderReadingDesktopCard(
+                  value,
+                  size,
+                  brightness: brightness,
+                  paintQuote: false,
+                );
+                final key = '${size.name}_${brightness.name}';
+                final path =
+                    '${_directory!.path}/${card.id}_${DateTime.now().microsecondsSinceEpoch}_$key.png';
+                await File(path).writeAsBytes(bytes);
+                images[key] = path;
+                if (_disposed) return;
+              }
             }
+            oldFiles.addAll(previous?.images.values ?? []);
+            _cache[card.id] = (signature: signature, images: images);
           }
-          oldFiles.addAll(previous?.images.values ?? []);
-          _cache[card.id] = (signature: signature, images: images);
         }
         payload.add({
           ...card.toJson(),
-          'images': images,
+          'imageSignature': fingerprint,
+          'images': ?images,
           'localDay': widgetDate(base.localDay),
           'hasRecent':
               card.design == ReadingWidgetDesign.focus &&

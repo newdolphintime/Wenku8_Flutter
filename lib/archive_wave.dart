@@ -57,6 +57,7 @@ class ArchiveFileCarousel extends StatefulWidget {
 class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     with SingleTickerProviderStateMixin {
   ScrollController? _scroll;
+  ValueNotifier<bool>? _parentScrolling;
   late final _WavePose _pose;
   late final ValueNotifier<int> _active;
   int? _targetIndex;
@@ -96,12 +97,30 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final parent = Scrollable.maybeOf(context, axis: Axis.vertical)
+        ?.position.isScrollingNotifier;
+    if (!identical(parent, _parentScrolling)) {
+      _parentScrolling?.removeListener(_syncEntrance);
+      _parentScrolling = parent;
+      parent?.addListener(_syncEntrance);
+    }
     if (widget.reduceMotion ||
         !PerformanceScope.of(context).shelf3d ||
         MediaQuery.disableAnimationsOf(context) ||
         !TickerMode.valuesOf(context).enabled) {
       _finishEntrance();
-    } else if (!_entrance.isAnimating && !_entrance.isCompleted) {
+    } else {
+      _syncEntrance();
+    }
+  }
+
+  void _syncEntrance() {
+    if (_entrance.isCompleted) return;
+    final moving = _parentScrolling?.value == true;
+    _pose.pauseWave(moving);
+    if (moving) {
+      if (_entrance.isAnimating) _entrance.stop();
+    } else if (!_entrance.isAnimating) {
       _entrance.forward();
     }
   }
@@ -215,6 +234,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   void dispose() {
     _scroll?.removeListener(_scrolled);
     _scroll?.dispose();
+    _parentScrolling?.removeListener(_syncEntrance);
     _entrance.removeListener(_pose.inkChanged);
     _entrance.dispose();
     _pose.dispose();
@@ -804,7 +824,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       base: const Color(0xFF202020),
       ink: Colors.white,
       spine: spine,
-      child: child,
+      child: RepaintBoundary(child: child),
     );
     return _BookVolume(
       key: ValueKey('archive-slot-$index'),
@@ -819,84 +839,73 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       onTap: tap,
       children: [
         ExcludeSemantics(
-          child: RepaintBoundary(
-            child: ink(
-              _SculptedBookFace(
-                key: ValueKey('archive-spine-$index'),
-                spine: true,
-                dark: dark,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 2,
-                  vertical: 11,
-                ),
-                onTap: tap,
-                child: MediaQuery.withNoTextScaling(
-                  child: Column(
-                    children: [
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: ArchiveCode(
-                          number.toString().padLeft(2, '0'),
-                          color: spineMuted,
-                        ),
+          child: ink(
+            _SculptedBookFace(
+              key: ValueKey('archive-spine-$index'),
+              spine: true,
+              dark: dark,
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 11),
+              onTap: tap,
+              child: MediaQuery.withNoTextScaling(
+                child: Column(
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: ArchiveCode(
+                        number.toString().padLeft(2, '0'),
+                        color: spineMuted,
                       ),
-                      const SizedBox(height: 12),
-                      Expanded(
-                        child: Center(
-                          child: DefaultTextStyle.merge(
-                            style: TextStyle(color: spineInk),
-                            child: ArchiveSpineTitle(
-                              book.title,
-                              fontSize: (spine * .64).clamp(9.8, 12.0),
-                            ),
+                    ),
+                    const SizedBox(height: 12),
+                    Expanded(
+                      child: Center(
+                        child: DefaultTextStyle.merge(
+                          style: TextStyle(color: spineInk),
+                          child: ArchiveSpineTitle(
+                            book.title,
+                            fontSize: (spine * .64).clamp(9.8, 12.0),
                           ),
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      ArchiveIcon(
-                        CupertinoIcons.circle,
-                        size: (spine * .44).clamp(6.8, 8.4),
-                        color: spineMuted,
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 8),
+                    ArchiveIcon(
+                      CupertinoIcons.circle,
+                      size: (spine * .44).clamp(6.8, 8.4),
+                      color: spineMuted,
+                    ),
+                  ],
                 ),
               ),
-              spine: true,
             ),
+            spine: true,
           ),
         ),
         ExcludeSemantics(
-          child: RepaintBoundary(
-            child: ink(
-              _SculptedBookFace(
-                key: ValueKey('archive-cover-$index'),
-                spine: false,
-                dark: dark,
-                padding: EdgeInsets.zero,
-                onTap: tap,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _LazyArchiveCover(
-                      book: book,
-                      pose: _pose,
-                      index: index,
-                      width: cover,
-                      height: height,
-                      // Only the focused copy participates in Hero. Its stable
-                      // identity survives pool wrapping and viewport resizing.
-                      heroTag: CoverHeroTag(this, book.id),
-                      reduced: _reduced,
-                    ),
-                    if (widget.sourceLabel?.call(book) case final label?)
-                      Positioned(
-                        top: 5,
-                        right: 5,
-                        child: BookSourceBadge(label),
-                      ),
-                  ],
-                ),
+          child: ink(
+            _SculptedBookFace(
+              key: ValueKey('archive-cover-$index'),
+              spine: false,
+              dark: dark,
+              padding: EdgeInsets.zero,
+              onTap: tap,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _LazyArchiveCover(
+                    book: book,
+                    pose: _pose,
+                    index: index,
+                    width: cover,
+                    height: height,
+                    // Only the focused copy participates in Hero. Its stable
+                    // identity survives pool wrapping and viewport resizing.
+                    heroTag: CoverHeroTag(this, book.id),
+                    reduced: _reduced,
+                  ),
+                  if (widget.sourceLabel?.call(book) case final label?)
+                    Positioned(top: 5, right: 5, child: BookSourceBadge(label)),
+                ],
               ),
             ),
           ),
@@ -1109,8 +1118,10 @@ class _LazyArchiveCover extends StatefulWidget {
 
 class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
   bool get _near {
-    if (widget.pose.poolCount <= 24) return true;
     final delta = widget.index - widget.pose.focus.round();
+    if (widget.pose.poolCount <= 24) {
+      return delta.abs() <= widget.pose.edgeSlots + 3;
+    }
     final isTrailingEnd =
         !widget.pose.repeatFill &&
         widget.index == widget.pose.poolCount - 1 &&
@@ -1145,7 +1156,8 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
 
   void _prewarm() {
     final book = widget.book;
-    if (!_warm ||
+    if (_near ||
+        !_warm ||
         book.coverUrl == null ||
         !TickerMode.valuesOf(context).enabled) {
       return;
@@ -1353,11 +1365,26 @@ class _WavePose extends ChangeNotifier {
     inkStart(index) + .35,
     curve: Curves.easeOutCubic,
   ).transform(entrance.value.clamp(0.0, 1.0));
+  // Hold both clocks during the parent drag and fling. Otherwise a book moves
+  // vertically under the finger even on a frame delivered exactly on time.
+  Duration? _pausedAt;
+  Duration _pausedTime = Duration.zero;
+  void pauseWave(bool paused) {
+    final now = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+    if (paused) {
+      _pausedAt ??= now;
+    } else if (_pausedAt case final start?) {
+      _pausedTime += now - start;
+      _pausedAt = null;
+    }
+  }
+
   double loadingLift(int index) => entrance.value >= 1
       ? 0
       : archiveLoadingLift(
           index - focus,
-          SchedulerBinding.instance.currentSystemFrameTimeStamp,
+          (_pausedAt ?? SchedulerBinding.instance.currentSystemFrameTimeStamp) -
+              _pausedTime,
           1 - inkProgress(index),
         );
   double get focus => count < 2

@@ -278,14 +278,14 @@ abstract final class CoverThumbnailCache {
   static void scrollActivity(Object owner, bool active) {
     final wasScrolling = scrolling;
     if (active) {
-      _scrollOwners.add(owner);
+      if (!_scrollOwners.add(owner) || wasScrolling) return;
       _thumbReadyAt = null;
       _glowTimer?.cancel();
       _thumbFlushTimer?.cancel();
       _thumbEncodeTimer?.cancel();
       _thumbEncodeTimer = null;
     } else {
-      _scrollOwners.remove(owner);
+      if (!_scrollOwners.remove(owner)) return;
       if (!scrolling) {
         _thumbReadyAt = DateTime.now().add(_idleEncodeDelay);
         if (_glowDirty) _scheduleGlowFlush();

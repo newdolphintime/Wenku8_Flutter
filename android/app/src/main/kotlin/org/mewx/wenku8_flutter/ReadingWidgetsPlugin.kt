@@ -103,6 +103,7 @@ class ReadingWidgetsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "cardsSupported" -> result.success(true)
+            "storedCardSignatures" -> result.success(ReadingWidgetCards.storedSignatures(context))
             "completeConfiguration" -> try {
                 val id = requireNotNull(call.argument<String>("widgetId")).toInt()
                 val handled = ReadingWidgetConfigureActivity.complete(context, id, call.argument<Boolean>("confirmed") == true)

@@ -43,14 +43,18 @@ class ArchiveShelfInk extends SingleChildRenderObjectWidget {
 class ArchiveShelfInkRender extends RenderProxyBox {
   ArchiveShelfInkRender(this.config);
   ArchiveShelfInk config;
-  final _alpha = LayerHandle<OpacityLayer>();
-  double get progress => Interval(
-    config.start,
-    config.end,
-    curve: Curves.easeOutCubic,
-  ).transform(config.animation.value.clamp(0.0, 1.0));
+  double get _phase => config.animation.value.clamp(config.start, config.end);
+  late double _lastPhase;
+  double get progress => Curves.easeOutCubic.transform(
+    (_phase - config.start) / (config.end - config.start),
+  );
 
-  void _tick() => markNeedsPaint();
+  void _tick() {
+    final phase = _phase;
+    if (_lastPhase == phase) return;
+    _lastPhase = phase;
+    markNeedsPaint();
+  }
 
   void update(ArchiveShelfInk next) {
     if (attached && config.animation != next.animation) {
@@ -58,12 +62,14 @@ class ArchiveShelfInkRender extends RenderProxyBox {
       next.animation.addListener(_tick);
     }
     config = next;
+    _lastPhase = _phase;
     markNeedsPaint();
   }
 
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
+    _lastPhase = _phase;
     config.animation.addListener(_tick);
   }
 
@@ -74,61 +80,52 @@ class ArchiveShelfInkRender extends RenderProxyBox {
   }
 
   @override
-  bool get alwaysNeedsCompositing => child != null;
-
-  @override
   void paint(PaintingContext context, Offset offset) {
     final t = progress;
-    if (t < 1) {
-      final canvas = context.canvas;
-      canvas.save();
-      canvas.translate(offset.dx, offset.dy);
-      canvas.drawRect(Offset.zero & size, Paint()..color = config.base);
-      final bone = Paint()
-        ..color = config.ink.withValues(alpha: .075 * (1 - t));
-      if (config.spine) {
-        canvas.drawRect(Rect.fromLTWH(4, 13, size.width - 8, 5), bone);
-        canvas.drawRect(
-          Rect.fromLTWH(
-            5,
-            size.height * .32,
-            size.width - 10,
-            size.height * .34,
-          ),
-          bone,
-        );
-      } else {
-        canvas.drawRect(
-          Rect.fromLTWH(10, 10, size.width - 20, size.height - 54),
-          bone,
-        );
-        canvas.drawRect(
-          Rect.fromLTWH(10, size.height - 31, (size.width - 20) * .7, 5),
-          bone,
-        );
-        canvas.drawRect(
-          Rect.fromLTWH(10, size.height - 18, (size.width - 20) * .45, 4),
-          bone,
-        );
-      }
-      canvas.restore();
-    }
-    if (child == null || t <= 0) return;
     if (t >= 1) {
       super.paint(context, offset);
-    } else {
-      _alpha.layer = context.pushOpacity(
-        offset,
-        (255 * t).round(),
-        super.paint,
-        oldLayer: _alpha.layer,
+      return;
+    }
+
+    final bounds = offset & size;
+    final base = Paint()..color = config.base;
+    context.canvas.drawRect(bounds, base);
+    if (t > 0) {
+      // Each sculpted face is opaque inside its rounded corners. Reveal its
+      // retained artwork by lifting the solid matte, without a group opacity
+      // render pass per visible spine and cover.
+      super.paint(context, offset);
+      context.canvas.drawRect(
+        bounds,
+        base..color = config.base.withValues(alpha: 1 - t),
       );
     }
-  }
-
-  @override
-  void dispose() {
-    _alpha.layer = null;
-    super.dispose();
+    final canvas = context.canvas;
+    canvas.save();
+    canvas.translate(offset.dx, offset.dy);
+    final remaining = 1 - t;
+    final bone = Paint()
+      ..color = config.ink.withValues(alpha: .075 * remaining * remaining);
+    if (config.spine) {
+      canvas.drawRect(Rect.fromLTWH(4, 13, size.width - 8, 5), bone);
+      canvas.drawRect(
+        Rect.fromLTWH(5, size.height * .32, size.width - 10, size.height * .34),
+        bone,
+      );
+    } else {
+      canvas.drawRect(
+        Rect.fromLTWH(10, 10, size.width - 20, size.height - 54),
+        bone,
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(10, size.height - 31, (size.width - 20) * .7, 5),
+        bone,
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(10, size.height - 18, (size.width - 20) * .45, 4),
+        bone,
+      );
+    }
+    canvas.restore();
   }
 }

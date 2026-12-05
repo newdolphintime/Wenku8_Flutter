@@ -33,6 +33,21 @@ internal object ReadingWidgetCards {
         ReadingWidgetProvider.refreshAll(c)
     }
     fun remove(c: Context, id: Int) { prefs(c).edit().remove("binding_$id").remove("quote_$id").apply() }
+    private val imageKeys = listOf("small", "medium", "large").flatMap { size ->
+        listOf("${size}_light", "${size}_dark")
+    }
+    private fun completeImages(card: JSONObject, directory: File): Boolean {
+        val images = card.optJSONObject("images") ?: return false
+        return imageKeys.all { key ->
+            val file = File(images.optString(key))
+            file.parentFile == directory && file.isFile && file.length() in 8..2_097_152
+        }
+    }
+    fun storedSignatures(c: Context): Map<String, String> {
+        val directory = File(c.filesDir, "reading-cards")
+        return all(cards(c)).filter { it.has("imageSignature") && completeImages(it, directory) }
+            .associate { it.getString("id") to it.getString("imageSignature") }
+    }
     fun publish(c: Context, input: String) {
         val next = JSONArray(input)
         val directory = File(c.filesDir, "reading-cards").apply { mkdirs() }
@@ -41,9 +56,17 @@ internal object ReadingWidgetCards {
             for (card in all(next)) {
                 require(card.getString("id").matches(Regex("[a-zA-Z0-9_-]{1,64}")))
                 val previous = old.firstOrNull { it.optString("id") == card.getString("id") }
+                if (!card.has("images")) {
+                    require(previous != null && previous.getString("imageSignature") == card.getString("imageSignature") && completeImages(previous, directory))
+                    val images = previous.getJSONObject("images")
+                    card.put("images", images)
+                    card.put("sources", previous.optJSONObject("sources"))
+                    for (key in imageKeys) retained.add(images.getString(key))
+                    continue
+                }
                 val images = card.getJSONObject("images"); val sources = JSONObject(images.toString())
-                for (size in listOf("small", "medium", "large")) for (mode in listOf("light", "dark")) {
-                    val key = "${size}_$mode"; val source = File(images.getString(key)).canonicalFile
+                for (key in imageKeys) {
+                    val source = File(images.getString(key)).canonicalFile
                     sources.put(key, source.path)
                     require(source.path.startsWith(File(c.applicationInfo.dataDir).canonicalPath + "/") && source.length() in 8..2_097_152)
                     val reuse = previous?.optJSONObject("images")?.optString(key)?.takeIf {

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data' show Float64List;
-import 'dart:ui' as ui show Image, PictureRecorder;
+import 'dart:ui' as ui show Image, Picture, PictureRecorder;
 
 import 'library_reflow.dart';
 
@@ -3171,11 +3171,15 @@ class _HardcoverTypographicFace extends StatefulWidget {
   static final _runsCache = <String, List<String>>{};
 
   static const _maxImageCache = 160;
+  static const _maxImageCacheBytes = 36 * 1024 * 1024;
+  static int _imageCacheBytes = 0;
+  static int _imageBytes(ui.Image image) => image.width * image.height * 4;
   static const _maxConcurrentBakes = 1;
   static const _bakeIdleDelay = Duration(milliseconds: 650);
   static final _imageCache = <Object, ui.Image>{};
   static final _pendingListeners = <Object, List<ValueChanged<ui.Image>>>{};
-  static final _bakeQueue = <({Object key, VoidCallback run})>[];
+  static final _pendingPictures = <Object, _SharedTypographicPicture>{};
+  static final _bakeQueue = <({Object key, VoidCallback run, VoidCallback cancel})>[];
   static int _activeBakes = 0;
   static Timer? _bakeIdleTimer;
   static DateTime? _bakeReadyAt;
@@ -3219,6 +3223,7 @@ class _HardcoverTypographicFace extends StatefulWidget {
     if (_imageCache.isEmpty) return;
     final values = List<ui.Image>.of(_imageCache.values);
     _imageCache.clear();
+    _imageCacheBytes = 0;
     // Mounted widgets own independent .clone() handles, so releasing cache
     // ownership is immediately safe.
     for (final img in values) {
@@ -3243,7 +3248,7 @@ class _HardcoverTypographicFace extends StatefulWidget {
       final job = _bakeQueue.removeLast();
       final listeners = _pendingListeners[job.key];
       if (listeners == null || listeners.isEmpty) {
-        _pendingListeners.remove(job.key);
+        job.cancel();
         continue;
       }
       _activeBakes++;
@@ -3672,11 +3677,10 @@ class _HardcoverTypographicFace extends StatefulWidget {
 
 class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
   ui.Image? _image;
+  _SharedTypographicPicture? _sharedPicture;
   Object? _activeKey;
   ValueChanged<ui.Image>? _listener;
   Locale _resolvedLocale = const Locale('zh', 'CN');
-  String _displayTitle = '';
-  String _displayAuthor = '';
   bool _initialized = false;
 
   @override
@@ -3719,7 +3723,14 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
       list?.remove(listener);
       if (list != null && list.isEmpty) {
         _HardcoverTypographicFace._pendingListeners.remove(key);
-        _HardcoverTypographicFace._bakeQueue.removeWhere((j) => j.key == key);
+        _HardcoverTypographicFace._pendingPictures.remove(key);
+        for (var i = _HardcoverTypographicFace._bakeQueue.length - 1;
+            i >= 0;
+            i--) {
+          if (_HardcoverTypographicFace._bakeQueue[i].key == key) {
+            _HardcoverTypographicFace._bakeQueue.removeAt(i).cancel();
+          }
+        }
       }
     }
     _listener = null;
@@ -3743,13 +3754,13 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
       dpr,
       _resolvedLocale.toLanguageTag(),
     );
-    _displayTitle = displayTitle;
-    _displayAuthor = displayAuthor;
-    if (_activeKey == key && (_image != null || _listener != null)) return;
+    if (_activeKey == key && (_image != null || _sharedPicture != null)) return;
 
     _detachListener();
     _image?.dispose();
     _image = null;
+    _sharedPicture?.release();
+    _sharedPicture = null;
     _activeKey = key;
 
     final cached = _HardcoverTypographicFace._peekClone(key);
@@ -3758,8 +3769,8 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
       return;
     }
 
-    // Queue an async Picture.toImage() bake after frame 0 paints live text so
-    // Impeller rasterizes CJK glyphs cleanly without toImageSync atlas races.
+    // Queue an async Picture.toImage() bake after frame 0 paints the recorded
+    // logical ui.Picture so _paintFace() runs only once per cover.
     void onReady(ui.Image bakedClone) {
       if (!mounted || _activeKey != key) {
         bakedClone.dispose();
@@ -3769,87 +3780,129 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
       setState(() {
         _image?.dispose();
         _image = bakedClone;
+        _sharedPicture?.release();
+        _sharedPicture = null;
       });
     }
 
     _listener = onReady;
     final listeners = _HardcoverTypographicFace._pendingListeners[key];
-    if (listeners != null) {
+    final existingPicture = _HardcoverTypographicFace._pendingPictures[key];
+    if (listeners != null && existingPicture != null) {
+      existingPicture.retain();
+      _sharedPicture = existingPicture;
       listeners.add(onReady);
       return;
     }
-    _HardcoverTypographicFace._pendingListeners[key] = [onReady];
 
     final w = widget.width;
     final h = widget.height;
-    final dark = widget.dark;
-    final borderRadius = widget.borderRadius;
-    final hardcover = widget.hardcover;
-    final includeChrome = widget.includeChrome;
+    final face = widget;
     final locale = _resolvedLocale;
+    final shared = _SharedTypographicPicture(w, h, () {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder, Offset.zero & Size(w, h));
+      final painters = _HardcoverTypographicFace._paintFace(
+        canvas,
+        width: w,
+        height: h,
+        dark: face.dark,
+        borderRadius: face.borderRadius,
+        hardcover: face.hardcover,
+        includeChrome: face.includeChrome,
+        displayTitle: displayTitle,
+        displayAuthor: displayAuthor,
+        locale: locale,
+      );
+      final picture = recorder.endRecording();
+      for (final painter in painters) {
+        painter.dispose();
+      }
+      return picture;
+    });
+    _sharedPicture = shared;
+    _HardcoverTypographicFace._pendingPictures[key] = shared;
+    _HardcoverTypographicFace._pendingListeners[key] = [onReady];
+    // Hold 1 ref for the scheduled post-frame / queued bake job.
+    shared.retain();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final waiting = _HardcoverTypographicFace._pendingListeners[key];
-      if (waiting == null || waiting.isEmpty) return;
+      if (waiting == null ||
+          waiting.isEmpty ||
+          !identical(_HardcoverTypographicFace._pendingPictures[key], shared)) {
+        shared.release();
+        return;
+      }
       _HardcoverTypographicFace._bakeQueue.add((
         key: key,
+        cancel: shared.release,
         run: () {
           unawaited(() async {
             final pixelW = math.max(1, (w * dpr).round());
             final pixelH = math.max(1, (h * dpr).round());
-            final recorder = ui.PictureRecorder();
-            final canvas = Canvas(
-              recorder,
-              Rect.fromLTWH(0, 0, pixelW.toDouble(), pixelH.toDouble()),
-            );
-            canvas.save();
-            canvas.scale(pixelW / w, pixelH / h);
-            final painters = _HardcoverTypographicFace._paintFace(
-              canvas,
-              width: w,
-              height: h,
-              dark: dark,
-              borderRadius: borderRadius,
-              hardcover: hardcover,
-              includeChrome: includeChrome,
-              displayTitle: displayTitle,
-              displayAuthor: displayAuthor,
-              locale: locale,
-            );
-            canvas.restore();
-            final picture = recorder.endRecording();
-            for (final painter in painters) {
-              painter.dispose();
-            }
             ui.Image? baked;
             try {
-              baked = await picture.toImage(pixelW, pixelH);
+              final scaledRecorder = ui.PictureRecorder();
+              final scaledCanvas = Canvas(
+                scaledRecorder,
+                Rect.fromLTWH(0, 0, pixelW.toDouble(), pixelH.toDouble()),
+              );
+              scaledCanvas.save();
+              scaledCanvas.scale(
+                w > 0 ? pixelW / w : 1.0,
+                h > 0 ? pixelH / h : 1.0,
+              );
+              scaledCanvas.drawPicture(shared.picture);
+              scaledCanvas.restore();
+              final scaledPicture = scaledRecorder.endRecording();
+              try {
+                baked = await scaledPicture.toImage(pixelW, pixelH);
+              } finally {
+                scaledPicture.dispose();
+              }
             } catch (_) {
               baked = null;
             } finally {
-              picture.dispose();
+              shared.release();
             }
             try {
+              // A tile can leave and re-enter with the same key during toImage().
+              if (!identical(_HardcoverTypographicFace._pendingPictures[key], shared)) {
+                baked?.dispose();
+                return;
+              }
               final callbacks =
                   _HardcoverTypographicFace._pendingListeners.remove(key) ??
                   const <ValueChanged<ui.Image>>[];
+              _HardcoverTypographicFace._pendingPictures.remove(key);
               if (baked != null) {
-                final existing = _HardcoverTypographicFace._imageCache.remove(
-                  key,
-                );
-                existing?.dispose();
-                while (_HardcoverTypographicFace._imageCache.length >=
-                    _HardcoverTypographicFace._maxImageCache) {
-                  final oldestKey =
-                      _HardcoverTypographicFace._imageCache.keys.first;
-                  _HardcoverTypographicFace._imageCache
-                      .remove(oldestKey)
-                      ?.dispose();
+                final bakedBytes = _HardcoverTypographicFace._imageBytes(baked);
+                final cache = _HardcoverTypographicFace._imageCache;
+                final keep = bakedBytes <= _HardcoverTypographicFace._maxImageCacheBytes;
+                if (keep) {
+                  final existing = cache.remove(key);
+                  if (existing != null) {
+                    _HardcoverTypographicFace._imageCacheBytes -=
+                        _HardcoverTypographicFace._imageBytes(existing);
+                    existing.dispose();
+                  }
+                  while (cache.isNotEmpty &&
+                      (cache.length >= _HardcoverTypographicFace._maxImageCache ||
+                          _HardcoverTypographicFace._imageCacheBytes + bakedBytes >
+                              _HardcoverTypographicFace._maxImageCacheBytes)) {
+                    final oldest = cache.remove(cache.keys.first)!;
+                    _HardcoverTypographicFace._imageCacheBytes -=
+                        _HardcoverTypographicFace._imageBytes(oldest);
+                    oldest.dispose();
+                  }
+                  cache[key] = baked;
+                  _HardcoverTypographicFace._imageCacheBytes += bakedBytes;
                 }
-                _HardcoverTypographicFace._imageCache[key] = baked;
                 for (final cb in callbacks) {
                   cb(baked.clone());
                 }
+                if (!keep) baked.dispose();
               }
             } finally {
               _HardcoverTypographicFace._activeBakes--;
@@ -3867,6 +3920,8 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
     _detachListener();
     _image?.dispose();
     _image = null;
+    _sharedPicture?.release();
+    _sharedPicture = null;
     super.dispose();
   }
 
@@ -3876,74 +3931,64 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
     if (image != null) {
       return CustomPaint(painter: _TypographicCoverImagePainter(image));
     }
-    return CustomPaint(
-      painter: _LiveTypographicCoverPainter(
-        width: widget.width,
-        height: widget.height,
-        dark: widget.dark,
-        borderRadius: widget.borderRadius,
-        hardcover: widget.hardcover,
-        includeChrome: widget.includeChrome,
-        displayTitle: _displayTitle,
-        displayAuthor: _displayAuthor,
-        locale: _resolvedLocale,
-      ),
-    );
+    final shared = _sharedPicture;
+    if (shared != null) {
+      return CustomPaint(painter: _PictureTypographicCoverPainter(shared));
+    }
+    return const SizedBox.shrink();
   }
 }
 
-class _LiveTypographicCoverPainter extends CustomPainter {
-  const _LiveTypographicCoverPainter({
-    required this.width,
-    required this.height,
-    required this.dark,
-    required this.borderRadius,
-    required this.hardcover,
-    required this.includeChrome,
-    required this.displayTitle,
-    required this.displayAuthor,
-    required this.locale,
-  });
+class _SharedTypographicPicture {
+  _SharedTypographicPicture(this.width, this.height, this._record);
 
+  final ui.Picture Function() _record;
+  ui.Picture? _picture;
+  ui.Picture get picture => _picture ??= _record();
   final double width;
   final double height;
-  final bool dark;
-  final BorderRadius? borderRadius;
-  final bool hardcover;
-  final bool includeChrome;
-  final String displayTitle;
-  final String displayAuthor;
-  final Locale locale;
+  int _refs = 1;
+  bool _disposed = false;
+
+  void retain() {
+    assert(!_disposed);
+    _refs++;
+  }
+
+  void release() {
+    if (_disposed) return;
+    _refs--;
+    if (_refs <= 0) {
+      _disposed = true;
+      _picture?.dispose();
+    }
+  }
+}
+
+class _PictureTypographicCoverPainter extends CustomPainter {
+  const _PictureTypographicCoverPainter(this.shared);
+
+  final _SharedTypographicPicture shared;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (size.isEmpty) return;
-    final painters = _HardcoverTypographicFace._paintFace(
-      canvas,
-      width: size.width,
-      height: size.height,
-      dark: dark,
-      borderRadius: borderRadius,
-      hardcover: hardcover,
-      includeChrome: includeChrome,
-      displayTitle: displayTitle,
-      displayAuthor: displayAuthor,
-      locale: locale,
-    );
-    for (final painter in painters) {
-      painter.dispose();
+    if (size.isEmpty || shared._disposed) return;
+    if (shared.width > 0 &&
+        shared.height > 0 &&
+        ((size.width - shared.width).abs() > 0.01 ||
+            (size.height - shared.height).abs() > 0.01)) {
+      canvas.save();
+      canvas.scale(size.width / shared.width, size.height / shared.height);
+      canvas.drawPicture(shared.picture);
+      canvas.restore();
+    } else {
+      canvas.drawPicture(shared.picture);
     }
   }
 
   @override
-  bool shouldRepaint(_LiveTypographicCoverPainter oldDelegate) =>
-      oldDelegate.displayTitle != displayTitle ||
-      oldDelegate.displayAuthor != displayAuthor ||
-      oldDelegate.dark != dark ||
-      oldDelegate.hardcover != hardcover ||
-      oldDelegate.includeChrome != includeChrome ||
-      oldDelegate.borderRadius != borderRadius ||
-      oldDelegate.locale != locale;
+  bool shouldRepaint(_PictureTypographicCoverPainter oldDelegate) =>
+      !identical(oldDelegate.shared, shared);
 }
 
 class _TypographicCacheObserver with WidgetsBindingObserver {
