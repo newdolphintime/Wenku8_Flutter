@@ -1284,10 +1284,11 @@ class LoadedContentItem extends StatelessWidget {
     final clock = animation ?? scope?.animation;
     // Appending a page makes the previous batch static. Keep its element
     // ancestry intact so in-flight image decodes/arrivals are not remounted.
-    final active = clock != null && order >= 0;
-    final start = active ? order.clamp(0, 8) * .055 : 0.0;
+    final active = clock != null && order >= 0 && clock.value < 1.0;
+    if (!active) return child;
+    final start = order.clamp(0, 8) * .055;
     return RevealFromTop(
-      animation: active ? clock : const AlwaysStoppedAnimation<double>(1),
+      animation: clock,
       start: start,
       end: start + .52,
       placeholder: placeholder,

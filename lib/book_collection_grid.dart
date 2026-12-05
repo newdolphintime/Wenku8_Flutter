@@ -5,7 +5,6 @@ import 'book_collection_layout.dart';
 import 'book_source_badge.dart';
 import 'catalog.dart';
 import 'book_grid_density.dart';
-import 'performance_preferences.dart';
 
 /// The cover is an uninterrupted reading target; actions live below the title.
 /// Height follows readable text instead of clipping larger accessibility text.
@@ -26,41 +25,52 @@ class BookGridTile extends StatelessWidget {
   final Object? coverHeroTag;
   final String? sourceLabel, progress;
 
-  Widget _cover(BuildContext context, double width, double height) {
-    final showGlow =
-        book.coverUrl != null &&
-        PerformanceScope.of(context).glass &&
-        !MediaQuery.highContrastOf(context);
-    final face = SizedBox(
-      width: width,
-      height: height,
-      child: Stack(
-        fit: StackFit.expand,
-        clipBehavior: Clip.none,
-        children: [
-          if (showGlow)
-            Positioned(
-              left: -width * 0.10,
-              right: -width * 0.10,
-              bottom: -24,
-              height: 44,
-              child: CoverBottomGlow(novel: book, width: width),
-            ),
-          Semantics(
-            label: book.title,
-            image: true,
-            child: NovelCover(
-              book,
-              width: width,
-              height: height,
-              heroTag: coverHeroTag,
-            ),
-          ),
-          if (sourceLabel != null)
-            Positioned(top: 4, right: 4, child: BookSourceBadge(sourceLabel!)),
-        ],
+  Widget _cover(
+    BuildContext context,
+    double width,
+    double height, {
+    bool? dark,
+    Color? surfaceColor,
+    bool? disableAnimations,
+    double? decodePixelRatio,
+    Locale? locale,
+    bool flat = false,
+  }) {
+    final isDark = dark ?? Theme.of(context).brightness == Brightness.dark;
+    final coverWidget = Semantics(
+      label: book.title,
+      image: true,
+      child: NovelCover(
+        book,
+        width: width,
+        height: height,
+        heroTag: coverHeroTag,
+        dark: isDark,
+        surfaceColor: surfaceColor,
+        disableAnimations: disableAnimations,
+        decodePixelRatio: decodePixelRatio,
+        locale: locale,
       ),
     );
+    final Widget face = sourceLabel == null
+        ? coverWidget
+        : SizedBox(
+            width: width,
+            height: height,
+            child: Stack(
+              fit: StackFit.expand,
+              clipBehavior: Clip.none,
+              children: [
+                coverWidget,
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: BookSourceBadge(sourceLabel!),
+                ),
+              ],
+            ),
+          );
+    if (flat) return Center(child: face);
     if (BookCollectionLayout.optimizedGrid.value) {
       return SizedBox(
         height: height + 10,
@@ -79,50 +89,69 @@ class BookGridTile extends StatelessWidget {
     );
   }
 
-  Widget _metadata(BuildContext context, {double? height}) => SizedBox(
-    key: ValueKey('grid-metadata-${book.id}'),
-    height: height,
-    child: Row(
-      children: [
-        Expanded(
-          child: JellyTapSurface(
-            onTap: onTap,
-            child: SizedBox(
-              height: height,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: progress == null
-                    ? const SizedBox.shrink()
-                    : AppText(
-                        progress!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.4,
-                          fontWeight: FontWeight.w400,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+  void _handleOpenTap(BuildContext context) {
+    AppHaptics.play(context, HapticCue.action);
+    onTap();
+  }
+
+  static const _titleStyle = TextStyle(
+    fontSize: 13.5,
+    fontWeight: FontWeight.w400,
+    height: 1.38,
+  );
+
+  Widget _metadata(
+    BuildContext context, {
+    double? height,
+    Locale? locale,
+    Color? mutedColor,
+  }) {
+    final effectiveLocale =
+        locale ?? Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
+    final effectiveMuted =
+        mutedColor ?? Theme.of(context).colorScheme.onSurfaceVariant;
+    return SizedBox(
+      key: ValueKey('grid-metadata-${book.id}'),
+      height: height,
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _handleOpenTap(context),
+              child: SizedBox(
+                height: height,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: progress == null
+                      ? const SizedBox.shrink()
+                      : Text(
+                          ChineseText.convert(progress!, effectiveLocale),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            height: 1.4,
+                            fontWeight: FontWeight.w400,
+                            color: effectiveMuted,
+                          ),
                         ),
-                      ),
+                ),
               ),
             ),
           ),
-        ),
-        // This sibling is never inside the cover's open-book gesture target.
-        trailing,
-      ],
-    ),
-  );
+          // This sibling is never inside the cover's open-book gesture target.
+          trailing,
+        ],
+      ),
+    );
+  }
 
-  Widget _title() => AppText(
-    book.title,
+  Widget _title(Locale locale) => Text(
+    ChineseText.convert(book.title, locale),
     maxLines: 2,
     overflow: TextOverflow.ellipsis,
-    style: const TextStyle(
-      fontSize: 13.5,
-      fontWeight: FontWeight.w400,
-      height: 1.38,
-    ),
+    style: _titleStyle,
   );
 
   Widget _fixedTile(
@@ -133,6 +162,18 @@ class BookGridTile extends StatelessWidget {
     required double titleHeight,
     required double footerHeight,
   }) {
+    // Hoist shared InheritedWidget lookups once per card instead of repeating
+    // them across cover, glow, title, and footer subtrees.
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final colors = theme.colorScheme;
+    final locale =
+        Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final decodePixelRatio = novelCoverEffectivePixelRatio(
+      width,
+      MediaQuery.devicePixelRatioOf(context),
+    );
     final openHeight = coverHeight + 10 + titleHeight;
     return SizedBox(
       height: rowHeight,
@@ -144,9 +185,10 @@ class BookGridTile extends StatelessWidget {
             right: 0,
             top: 0,
             height: openHeight,
-            child: JellyTapSurface(
+            child: GestureDetector(
               key: ValueKey('grid-open-${book.id}'),
-              onTap: onTap,
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _handleOpenTap(context),
               child: Stack(
                 clipBehavior: Clip.none,
                 children: [
@@ -154,15 +196,25 @@ class BookGridTile extends StatelessWidget {
                     left: 0,
                     right: 0,
                     top: 0,
-                    height: coverHeight + 10,
-                    child: _cover(context, width, coverHeight),
+                    height: coverHeight,
+                    child: _cover(
+                      context,
+                      width,
+                      coverHeight,
+                      dark: dark,
+                      surfaceColor: colors.surface,
+                      disableAnimations: disableAnimations,
+                      decodePixelRatio: decodePixelRatio,
+                      locale: locale,
+                      flat: true,
+                    ),
                   ),
                   Positioned(
                     left: 0,
                     right: 0,
                     top: coverHeight + 10,
                     height: titleHeight,
-                    child: _title(),
+                    child: _title(locale),
                   ),
                 ],
               ),
@@ -173,7 +225,12 @@ class BookGridTile extends StatelessWidget {
             right: 0,
             top: openHeight + 2,
             height: footerHeight,
-            child: _metadata(context, height: footerHeight),
+            child: _metadata(
+              context,
+              height: footerHeight,
+              locale: locale,
+              mutedColor: colors.onSurfaceVariant,
+            ),
           ),
         ],
       ),
@@ -187,29 +244,33 @@ class BookGridTile extends StatelessWidget {
     double? rowHeight,
     double? titleHeight,
     double? footerHeight,
-  }) => SizedBox(
-    height: rowHeight,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        JellyTapSurface(
-          key: ValueKey('grid-open-${book.id}'),
-          onTap: onTap,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _cover(context, coverWidth, coverHeight),
-              SizedBox(height: titleHeight, child: _title()),
-            ],
+  }) {
+    final locale =
+        Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
+    return SizedBox(
+      height: rowHeight,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          JellyTapSurface(
+            key: ValueKey('grid-open-${book.id}'),
+            onTap: onTap,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _cover(context, coverWidth, coverHeight),
+                SizedBox(height: titleHeight, child: _title(locale)),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 2),
-        _metadata(context, height: footerHeight),
-      ],
-    ),
-  );
+          const SizedBox(height: 2),
+          _metadata(context, height: footerHeight, locale: locale),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {

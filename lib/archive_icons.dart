@@ -5,7 +5,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
-import 'archive_motion.dart';
 import 'app_haptics.dart';
 
 part 'archive_icon_art.dart';
@@ -400,34 +399,23 @@ class ArchiveIcon extends Icon {
     final rtl =
         (textDirection ?? Directionality.of(context)) == TextDirection.rtl;
     final directional = icon?.matchTextDirection ?? _directional(glyph);
+    final painter = _StaticArchiveGlyphPainter(
+      pose: _IconPose.of(glyph, active || icon == CupertinoIcons.book_fill),
+      color: tint.withValues(alpha: tint.a * opacity),
+      contrast: MediaQuery.highContrastOf(context),
+      mirrored: rtl && directional,
+      blendMode: blendMode ?? BlendMode.srcOver,
+    );
+    final painting = SizedBox.square(
+      dimension: extent,
+      child: Center(
+        child: CustomPaint(size: Size.square(extent), painter: painter),
+      ),
+    );
+    if (semanticLabel == null) return painting;
     return Semantics(
       label: semanticLabel,
-      child: ExcludeSemantics(
-        child: SizedBox.square(
-          dimension: extent,
-          child: Center(
-            child: _ArchiveGlyph(
-              symbol: glyph,
-              color: tint.withValues(alpha: tint.a * opacity),
-              active: active || icon == CupertinoIcons.book_fill,
-              pressed: ArchiveIconContact.of(context),
-              ambient: ambient,
-              trigger: (trigger, ArchiveIconContact.activationOf(context)),
-              pageAnimation:
-                  ArchiveMotionScope.maybeOf(context)?.animation ??
-                  ModalRoute.of(context)?.animation,
-              visible:
-                  TickerMode.valuesOf(context).enabled &&
-                  ModalRoute.isCurrentOf(context) != false,
-              still: true,
-              contrast: MediaQuery.highContrastOf(context),
-              mirrored: rtl && directional,
-              blendMode: blendMode ?? BlendMode.srcOver,
-              size: extent,
-            ),
-          ),
-        ),
-      ),
+      child: ExcludeSemantics(child: painting),
     );
   }
 
@@ -839,6 +827,67 @@ class _IconPose {
     a.symbol == b.symbol ? a.variant + (b.variant - a.variant) * t : b.variant,
     a.active + (b.active - a.active) * t,
   );
+}
+
+class _StaticArchiveGlyphPainter extends CustomPainter {
+  const _StaticArchiveGlyphPainter({
+    required this.pose,
+    required this.color,
+    required this.contrast,
+    required this.mirrored,
+    required this.blendMode,
+  });
+
+  final _IconPose pose;
+  final Color color;
+  final bool contrast, mirrored;
+  final BlendMode blendMode;
+
+  static final _drawingCache = <(ArchiveSymbol, double, double), _Art>{};
+
+  static _Art _drawingFor(_IconPose pose) => _drawingCache.putIfAbsent(
+    (pose.symbol, pose.variant, pose.active),
+    () => ArchiveIconArt._build(pose, gesture: ArchiveIconGesture.rest),
+  );
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    canvas.save();
+    canvas.scale(size.width / 24, size.height / 24);
+    if (mirrored) {
+      canvas.translate(24, 0);
+      canvas.scale(-1, 1);
+    }
+    final width = contrast
+        ? 2.05
+        : size.shortestSide < 18
+        ? 1.9
+        : 1.72;
+    final drawing = _drawingFor(pose);
+    for (final stroke in drawing.strokes) {
+      final paint = Paint()
+        ..isAntiAlias = true
+        ..style = stroke.fill ? PaintingStyle.fill : PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..strokeWidth = width * stroke.width
+        ..blendMode = blendMode
+        ..color = color.withValues(alpha: color.a * stroke.opacity);
+      canvas.drawPath(stroke.path, paint);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_StaticArchiveGlyphPainter oldDelegate) =>
+      pose.symbol != oldDelegate.pose.symbol ||
+      pose.variant != oldDelegate.pose.variant ||
+      pose.active != oldDelegate.pose.active ||
+      color != oldDelegate.color ||
+      contrast != oldDelegate.contrast ||
+      mirrored != oldDelegate.mirrored ||
+      blendMode != oldDelegate.blendMode;
 }
 
 class _ArchiveGlyphPainter extends CustomPainter {

@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'book_scroll_anchor.dart';
 import 'library_reflow.dart';
 import 'grid_tile_retention.dart';
 import 'native_effects.dart';
@@ -9,7 +11,7 @@ import 'book_grid_density.dart';
 abstract final class BookCollectionLayout {
   // Profile builds can compare the old row layout with identical data.
   static final optimizedGrid = ValueNotifier<bool>(true);
-  static final retainGridTiles = ValueNotifier<bool>(true);
+  static final retainGridTiles = ValueNotifier<bool>(false);
   static const gap = 24.0;
   static const gridGap = 16.0;
   static const gridCoverAspectRatio = 30 / 41;
@@ -20,8 +22,8 @@ abstract final class BookCollectionLayout {
       ((width + gap) / (272 + gap)).floor().clamp(1, 3);
   static int gridColumnsFor(double width) =>
       ((width + gridGap) / (100 + gridGap)).floor().clamp(1, 6);
-  // Preserve visible books and prefetch roughly one row ahead/behind on dense
-  // phone grids without multiplying speculative work on wide multi-column panes.
+  // Preserve visible books and prefetch roughly 1.8 rows ahead/behind on dense
+  // phone grids so async cover decodes finish before entering the viewport.
   static double cacheExtentFor(
     double width, {
     double base = 500,
@@ -35,11 +37,17 @@ abstract final class BookCollectionLayout {
         height: 1000,
         textScaler: textScaler,
       ).resolve(density);
-      return (geometry.rowHeight + gridGap).clamp(220.0, 800.0);
+      return ((geometry.rowHeight + gridGap) * 1.8).clamp(380.0, 800.0);
     }
-    final effectiveBase = grid && base < 480 ? 480.0 : base;
-    return (effectiveBase / (grid ? gridColumnsFor(width) : columnsFor(width)))
-        .clamp(grid ? 220.0 : 180.0, effectiveBase);
+    if (grid) {
+      final columns = gridColumnsFor(width);
+      final cellWidth = ((width - (columns - 1) * gridGap) / columns)
+          .clamp(0.0, double.infinity);
+      final estimatedRow =
+          (cellWidth / gridCoverAspectRatio) + 74.0 + gridGap;
+      return (estimatedRow * 1.8).clamp(400.0, 720.0);
+    }
+    return (base / columnsFor(width)).clamp(180.0, base);
   }
 
   static BookGridAutoMetrics? autoMetricsOf(BuildContext context) => context
@@ -76,6 +84,7 @@ class BookCollectionSliver extends StatefulWidget {
     this.gridDensity = const BookGridDensity.auto(),
     this.gridBottomInset = 0,
     this.onGridViewport,
+    this.onCollectionMetrics,
   });
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
@@ -83,6 +92,7 @@ class BookCollectionSliver extends StatefulWidget {
   final BookGridDensity gridDensity;
   final double gridBottomInset;
   final ValueChanged<BookGridViewport>? onGridViewport;
+  final ValueChanged<BookCollectionMetrics>? onCollectionMetrics;
 
   /// Opt in only for clear controls in empty, separated row trailing lanes.
   /// Headings/featured content belong outside this input-sharing scope.
@@ -98,9 +108,10 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
   final _retention = GridTileRetentionPool();
   int? _columns;
   Object? _gridLayoutKey, _viewportKey;
+  BookCollectionMetrics? _lastReportedMetrics;
   double? _lastCrossAxis, _lastViewportMainAxis, _lastPrecedingExtent;
   TextScaler? _lastTextScaler;
-  bool? _lastHasReflow;
+  bool? _lastReflowActive;
   BookGridGeometry? _geometry;
 
   @override
@@ -132,13 +143,22 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
   @override
   void didUpdateWidget(BookCollectionSliver oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _rows = null;
-    _lastCrossAxis = null;
+    if (oldWidget.itemCount != widget.itemCount ||
+        oldWidget.itemBuilder != widget.itemBuilder ||
+        oldWidget.grid != widget.grid ||
+        oldWidget.gridDensity != widget.gridDensity ||
+        oldWidget.gridBottomInset != widget.gridBottomInset ||
+        oldWidget.shareRowGlass != widget.shareRowGlass) {
+      _rows = null;
+      _lastCrossAxis = null;
+    }
   }
 
   Widget _item(BuildContext context, int index) {
     final item = widget.itemBuilder(context, index);
-    final part = LibraryReflowPart(relocate: false, order: index, child: item);
+    final part = _lastReflowActive == true
+        ? LibraryReflowPart(relocate: false, order: index, child: item)
+        : item;
     return widget.grid
         ? Padding(
             padding: EdgeInsets.only(
@@ -169,37 +189,40 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
     );
   }
 
-  Widget _buildRows() => SliverLayoutBuilder(
-    builder: (context, constraints) {
-      final hasReflow = LibraryReflowScope.of(context) != null;
-      final rowExtent = _geometry?.fixed == true
-          ? _geometry!.rowHeight + BookCollectionLayout.gridGap
-          : 300.0;
-      _retention.focus =
-          (constraints.scrollOffset / rowExtent).floor() * (_columns ?? 2);
+  void _onRetainedScrollOffset(double scrollOffset) {
+    final rowExtent = _geometry?.fixed == true
+        ? _geometry!.rowHeight + BookCollectionLayout.gridGap
+        : 300.0;
+    _retention.focus = (scrollOffset / rowExtent).floor() * (_columns ?? 2);
+  }
+
+  Widget _buildRows() => _GeometrySliverLayoutBuilder(
+    onScrollOffset: BookCollectionLayout.retainGridTiles.value
+        ? _onRetainedScrollOffset
+        : null,
+    builder: (context, info) {
+      final reflowActive = LibraryReflowScope.of(context)?.active == true;
       final textScaler = widget.grid ? MediaQuery.textScalerOf(context) : null;
-      // Fast-path every fling frame where only scrollOffset changed, avoiding
-      // repeated BookGridViewport/BookGridGeometry allocations.
       if (_rows != null &&
-          _lastHasReflow == hasReflow &&
-          _lastCrossAxis == constraints.crossAxisExtent &&
+          _lastReflowActive == reflowActive &&
+          _lastCrossAxis == info.crossAxisExtent &&
           (!widget.grid ||
-              (_lastViewportMainAxis == constraints.viewportMainAxisExtent &&
-                  _lastPrecedingExtent == constraints.precedingScrollExtent &&
+              (_lastViewportMainAxis == info.viewportMainAxisExtent &&
+                  _lastPrecedingExtent == info.precedingScrollExtent &&
                   _lastTextScaler == textScaler))) {
         return _rows!;
       }
-      _lastHasReflow = hasReflow;
-      _lastCrossAxis = constraints.crossAxisExtent;
-      _lastViewportMainAxis = constraints.viewportMainAxisExtent;
-      _lastPrecedingExtent = constraints.precedingScrollExtent;
+      _lastReflowActive = reflowActive;
+      _lastCrossAxis = info.crossAxisExtent;
+      _lastViewportMainAxis = info.viewportMainAxisExtent;
+      _lastPrecedingExtent = info.precedingScrollExtent;
       _lastTextScaler = textScaler;
       if (widget.grid) {
         final viewport = BookGridViewport(
-          width: constraints.crossAxisExtent,
+          width: info.crossAxisExtent,
           height:
-              (constraints.viewportMainAxisExtent -
-                      constraints.precedingScrollExtent -
+              (info.viewportMainAxisExtent -
+                      info.precedingScrollExtent -
                       widget.gridBottomInset)
                   .clamp(0.0, double.infinity),
           textScaler: textScaler!,
@@ -216,20 +239,18 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
       }
       final columns = widget.grid
           ? _geometry?.columns ??
-                BookCollectionLayout.gridColumnsFor(constraints.crossAxisExtent)
-          : BookCollectionLayout.columnsFor(constraints.crossAxisExtent);
+                BookCollectionLayout.gridColumnsFor(info.crossAxisExtent)
+          : BookCollectionLayout.columnsFor(info.crossAxisExtent);
       final gap = widget.grid
           ? BookCollectionLayout.gridGap
           : BookCollectionLayout.gap;
-      // SliverConstraints include scrollOffset, so this builder is called on
-      // every fling frame. Replacing the delegate here rebuilds all mounted
-      // book rows, including covers and glass. Only a new data builder or a
-      // column-count or density-geometry change needs a new delegate.
       final BookGridAutoMetrics? autoMetrics;
       if (widget.grid && widget.gridDensity.automatic && _geometry != null) {
         final cellWidth =
-            ((constraints.crossAxisExtent - (columns - 1) * gap) / columns)
-                .clamp(0.0, double.infinity);
+            ((info.crossAxisExtent - (columns - 1) * gap) / columns).clamp(
+              0.0,
+              double.infinity,
+            );
         final vp = _geometry!.viewport;
         autoMetrics = (
           cellWidth: cellWidth,
@@ -242,7 +263,7 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
       } else {
         autoMetrics = null;
       }
-      final gridLayoutKey = (_geometry?.layoutKey, autoMetrics, hasReflow);
+      final gridLayoutKey = (_geometry?.layoutKey, autoMetrics, reflowActive);
       if (_rows != null &&
           _columns == columns &&
           _gridLayoutKey == gridLayoutKey) {
@@ -250,10 +271,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
       }
       _columns = columns;
       _gridLayoutKey = gridLayoutKey;
-      // LibraryReflowPart already isolates each individual tile inside a
-      // RepaintBoundary when reflow scope is present; avoid double-nesting
-      // another OffsetLayer around every row.
-      final addRowBoundaries = !hasReflow;
+      // LibraryReflowPart(relocate: false) bypasses its wrapper while idle, so
+      // let the sliver own a single native RepaintBoundary per cell/row.
+      final addRowBoundaries = true;
       final double? fixedRowExtent;
       if (widget.grid && widget.itemCount > 1) {
         if (_geometry?.fixed == true &&
@@ -270,6 +290,19 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
       } else {
         fixedRowExtent = null;
       }
+      final reportedRowExtent = fixedRowExtent ?? (widget.grid ? 260.0 : 124.0);
+      final collectionMetrics = (
+        precedingScrollExtent: info.precedingScrollExtent,
+        columns: columns,
+        rowExtent: reportedRowExtent,
+      );
+      if (widget.onCollectionMetrics != null &&
+          _lastReportedMetrics != collectionMetrics) {
+        _lastReportedMetrics = collectionMetrics;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onCollectionMetrics?.call(collectionMetrics);
+        });
+      }
       final Widget rows;
       if (widget.grid &&
           fixedRowExtent != null &&
@@ -285,7 +318,8 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
           delegate: SliverChildBuilderDelegate(
             _item,
             childCount: widget.itemCount,
-            addRepaintBoundaries: addRowBoundaries,
+            addRepaintBoundaries: true,
+            addAutomaticKeepAlives: BookCollectionLayout.retainGridTiles.value,
           ),
         );
       } else if (columns == 1) {
@@ -293,11 +327,13 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
             ? SliverFixedExtentList.builder(
                 itemExtent: fixedRowExtent,
                 addRepaintBoundaries: addRowBoundaries,
+                addAutomaticKeepAlives: false,
                 itemCount: widget.itemCount,
                 itemBuilder: _item,
               )
             : SliverList.builder(
                 addRepaintBoundaries: addRowBoundaries,
+                addAutomaticKeepAlives: false,
                 itemCount: widget.itemCount,
                 itemBuilder: _item,
               );
@@ -323,11 +359,13 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
             ? SliverFixedExtentList.builder(
                 itemExtent: fixedRowExtent,
                 addRepaintBoundaries: addRowBoundaries,
+                addAutomaticKeepAlives: false,
                 itemCount: rowCount,
                 itemBuilder: buildRow,
               )
             : SliverList.builder(
                 addRepaintBoundaries: addRowBoundaries,
+                addAutomaticKeepAlives: false,
                 itemCount: rowCount,
                 itemBuilder: buildRow,
               );
@@ -372,6 +410,114 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
   );
 }
 
+typedef _SliverGeometryLayoutInfo = ({
+  double crossAxisExtent,
+  double viewportMainAxisExtent,
+  double precedingScrollExtent,
+});
+
+/// Like [SliverLayoutBuilder], but ignores scroll-offset-only constraint
+/// changes so 120Hz flings never invoke [BuildOwner.buildScope] per frame.
+class _GeometrySliverLayoutBuilder
+    extends AbstractLayoutBuilder<_SliverGeometryLayoutInfo> {
+  const _GeometrySliverLayoutBuilder({
+    required this.builder,
+    this.onScrollOffset,
+  });
+
+  @override
+  final Widget Function(BuildContext context, _SliverGeometryLayoutInfo info)
+  builder;
+  final ValueChanged<double>? onScrollOffset;
+
+  @override
+  RenderAbstractLayoutBuilderMixin<_SliverGeometryLayoutInfo, RenderSliver>
+  createRenderObject(BuildContext context) =>
+      _RenderGeometrySliverLayoutBuilder(onScrollOffset: onScrollOffset);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderGeometrySliverLayoutBuilder renderObject,
+  ) {
+    renderObject.onScrollOffset = onScrollOffset;
+  }
+}
+
+class _RenderGeometrySliverLayoutBuilder extends RenderSliver
+    with
+        RenderObjectWithChildMixin<RenderSliver>,
+        RenderObjectWithLayoutCallbackMixin,
+        RenderAbstractLayoutBuilderMixin<
+          _SliverGeometryLayoutInfo,
+          RenderSliver
+        > {
+  _RenderGeometrySliverLayoutBuilder({this.onScrollOffset});
+
+  ValueChanged<double>? onScrollOffset;
+  _SliverGeometryLayoutInfo? _lastLayoutInfo;
+  bool _callbackScheduled = true;
+
+  @override
+  _SliverGeometryLayoutInfo get layoutInfo => (
+    crossAxisExtent: constraints.crossAxisExtent,
+    viewportMainAxisExtent: constraints.viewportMainAxisExtent,
+    precedingScrollExtent: constraints.precedingScrollExtent,
+  );
+
+  @override
+  void scheduleLayoutCallback() {
+    _callbackScheduled = true;
+    super.scheduleLayoutCallback();
+  }
+
+  @override
+  double childMainAxisPosition(RenderObject child) {
+    assert(child == this.child);
+    return 0;
+  }
+
+  @override
+  void performLayout() {
+    onScrollOffset?.call(constraints.scrollOffset);
+    final info = layoutInfo;
+    if (child == null || _callbackScheduled || info != _lastLayoutInfo) {
+      _callbackScheduled = false;
+      _lastLayoutInfo = info;
+      runLayoutCallback();
+    }
+    child?.layout(constraints, parentUsesSize: true);
+    geometry = child?.geometry ?? SliverGeometry.zero;
+  }
+
+  @override
+  void applyPaintTransform(RenderObject child, Matrix4 transform) {
+    assert(child == this.child);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child?.geometry?.visible ?? false) {
+      context.paintChild(child!, offset);
+    }
+  }
+
+  @override
+  bool hitTestChildren(
+    SliverHitTestResult result, {
+    required double mainAxisPosition,
+    required double crossAxisPosition,
+  }) {
+    return child != null &&
+        child!.geometry!.hitTestExtent > 0 &&
+        child!.hitTest(
+          result,
+          mainAxisPosition: mainAxisPosition,
+          crossAxisPosition: crossAxisPosition,
+        );
+  }
+}
+
 /// Full-width headings/featured books, followed by a lazy responsive collection.
 class BookCollectionView extends StatelessWidget {
   const BookCollectionView.builder({
@@ -386,6 +532,7 @@ class BookCollectionView extends StatelessWidget {
     this.grid = false,
     this.gridDensity = const BookGridDensity.auto(),
     this.onGridViewport,
+    this.onCollectionMetrics,
   }) : assert(itemCount >= leadingCount + trailingCount);
   final int itemCount, leadingCount, trailingCount;
   final IndexedWidgetBuilder itemBuilder;
@@ -394,6 +541,7 @@ class BookCollectionView extends StatelessWidget {
   final bool grid;
   final BookGridDensity gridDensity;
   final ValueChanged<BookGridViewport>? onGridViewport;
+  final ValueChanged<BookCollectionMetrics>? onCollectionMetrics;
 
   /// Share backdrop input only across the ordinary collection's row controls.
   final bool shareRowGlass;
@@ -426,6 +574,7 @@ class BookCollectionView extends StatelessWidget {
                 gridDensity: gridDensity,
                 gridBottomInset: padding.bottom,
                 onGridViewport: onGridViewport,
+                onCollectionMetrics: onCollectionMetrics,
                 itemCount: itemCount - leadingCount - trailingCount,
                 itemBuilder: (context, index) =>
                     itemBuilder(context, index + leadingCount),

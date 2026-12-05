@@ -106,7 +106,7 @@ class LocalBookMedia {
   static const _maxCoverBytes = 32 * 1024 * 1024;
   static const _maxCoverEntries = 320;
   static const _maxCoverPathEntries = 512;
-  static const _maxConcurrentCoverReads = 2;
+  static const _maxConcurrentCoverReads = 4;
   static final _covers = <String, _LocalCoverEntry>{};
   static final _coverFilePaths = <String, String?>{};
   static final _coverPending = <String, Future<Uint8List>>{};
@@ -686,14 +686,29 @@ class LocalBookMedia {
 
   /// Runs a direct file-backed cover decode under the shared LIFO concurrency
   /// cap so scrolling fast through loose cover files never floods decoder threads.
+  /// If [token] is cancelled while waiting in the queue (e.g., tile scrolled
+  /// off-screen), the slot is immediately dequeued without running [task].
   static Future<T> withCoverReadSlot<T>(
     String source,
-    Future<T> Function() task,
-  ) async {
+    Future<T> Function() task, {
+    CoverReadToken? token,
+  }) async {
+    if (token != null && token._cancelled) {
+      return Completer<T>().future;
+    }
     if (_activeCoverReads < _maxConcurrentCoverReads) {
       _activeCoverReads++;
+      if (token != null) {
+        token._started = true;
+        token._onCancel = null;
+      }
     } else {
-      final slot = _QueuedCoverSlot(source, Completer<void>());
+      final slot = _QueuedCoverSlot(source, Completer<void>(), token: token);
+      if (token != null) {
+        token._onCancel = () {
+          _coverSlotQueue.remove(slot);
+        };
+      }
       _coverSlotQueue.add(slot);
       await slot.granted.future;
     }
@@ -709,7 +724,13 @@ class LocalBookMedia {
     while (_activeCoverReads < _maxConcurrentCoverReads) {
       if (_coverSlotQueue.isNotEmpty) {
         final slot = _coverSlotQueue.removeLast();
-        if (slot.granted.isCompleted) continue;
+        if (slot.granted.isCompleted || slot.token?._cancelled == true) {
+          continue;
+        }
+        if (slot.token != null) {
+          slot.token!._started = true;
+          slot.token!._onCancel = null;
+        }
         _activeCoverReads++;
         slot.granted.complete();
         continue;
@@ -801,8 +822,29 @@ class _QueuedCoverRead {
   final Completer<Uint8List> completer;
 }
 
+/// Cancellation token for queued cover reads that leave the viewport before
+/// acquiring a decode slot.
+class CoverReadToken {
+  bool _started = false;
+  bool _cancelled = false;
+  void Function()? _onCancel;
+
+  bool get started => _started;
+  bool get cancelled => _cancelled;
+
+  bool cancelPending() {
+    if (_started || _cancelled) return false;
+    _cancelled = true;
+    final cancel = _onCancel;
+    _onCancel = null;
+    cancel?.call();
+    return true;
+  }
+}
+
 class _QueuedCoverSlot {
-  const _QueuedCoverSlot(this.source, this.granted);
+  const _QueuedCoverSlot(this.source, this.granted, {this.token});
   final String source;
   final Completer<void> granted;
+  final CoverReadToken? token;
 }

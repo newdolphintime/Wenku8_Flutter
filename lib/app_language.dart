@@ -263,11 +263,12 @@ class _AppTextState extends State<AppText> with SingleTickerProviderStateMixin {
         vsync: this,
         duration: const Duration(milliseconds: 780),
       )).forward(from: 0);
-    } else if (_value != next ||
-        _region != region ||
-        MediaQuery.disableAnimationsOf(context)) {
-      _motion?.stop();
-      _motion?.value = 1;
+    } else if (_motion != null &&
+        (_value != next ||
+            _region != region ||
+            MediaQuery.disableAnimationsOf(context))) {
+      _motion!.stop();
+      _motion!.value = 1;
     }
     _region = region;
     _value = next;

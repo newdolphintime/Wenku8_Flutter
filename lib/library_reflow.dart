@@ -94,6 +94,7 @@ class LibraryReflowPart extends StatelessWidget {
     // Keep the render/child topology across portrait, landscape and reduced
     // motion changes; replacing this wrapper recreates inner Scrollables.
     if (scope == null ||
+        (!relocate && !scope.active) ||
         context.getInheritedWidgetOfExactType<_PartScope>() != null) {
       return child;
     }

@@ -1,156 +1,371 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
-import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 
-import 'package:crypto/crypto.dart';
-
-import 'dart:convert';
-
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// Keeps disk writes out of the first visible frame and bounds retained pixels.
+class _PendingThumbJob {
+  _PendingThumbJob({
+    required this.key,
+    this.sourcePath,
+    this.sourceBytes,
+  });
+
+  final String key;
+  final String? sourcePath;
+  final Uint8List? sourceBytes;
+}
+
+/// Manages startup-warmed cover metadata and idle-only compact WebP disk
+/// thumbnails so scroll hot paths perform O(1) synchronous lookups with zero
+/// per-tile stat/hash/encode overhead.
 abstract final class CoverThumbnailCache {
-  static Future<Directory>? _directory;
-  static final _pending = <String, ui.Image>{};
-  static Timer? _timer;
-  static bool _writing = false;
+  static const _channel = MethodChannel('org.mewx.wenku8/cover_thumbnail');
+  static const _maxGlowEntries = 512;
+  static const _maxThumbEntries = 600;
+  static const _maxPendingThumbJobs = 64;
+  static const _maxPendingThumbBytes = 12 * 1024 * 1024;
+  static const _thumbMaxWidth = 384;
+  static const _thumbQuality = 82;
+
+  static Future<Directory>? _rootDirFuture;
+  static String? _thumbDirPath;
+  static Future<void>? _warmFuture;
+
+  // Glow color index (retained for Coverflow aura).
+  static final _glowColors = <String, int>{};
+  static bool _glowDirty = false;
+  static bool _glowWriting = false;
+  static Timer? _glowTimer;
+
+  // Compact disk thumbnail index: key -> relative filename ("<hash>.webp").
+  static final _thumbs = <String, String>{};
+  static final _pendingThumbs = <String, _PendingThumbJob>{};
+  static int _pendingThumbBytes = 0;
+  static final _staleThumbFiles = <String>[];
+  static bool _thumbDirty = false;
+  static bool _thumbWriting = false;
+  static bool _thumbEncoding = false;
+  static bool _encoderUnavailable = false;
+  static Timer? _thumbFlushTimer;
+  static Timer? _thumbEncodeTimer;
+
   static final _scrollOwners = <Object>{};
+
   static bool get scrolling => _scrollOwners.isNotEmpty;
-  static Future<void> _presentation = Future.value();
+
+  static String _entryKey(int bookId, String url, int revision) =>
+      '$bookId|$url|$revision';
+
+  /// Fast deterministic 64-bit FNV-1a hex filename (no crypto/sha256).
+  static String _thumbFilename(String key) {
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (var i = 0; i < key.length; i++) {
+      final c = key.codeUnitAt(i);
+      h1 = ((h1 ^ c) * 0x01000193) & 0xFFFFFFFF;
+      h2 = ((h2 ^ (c + i)) * 0x01000193) & 0xFFFFFFFF;
+    }
+    return '${h1.toRadixString(16).padLeft(8, '0')}'
+        '${h2.toRadixString(16).padLeft(8, '0')}.webp';
+  }
+
+  static Future<Directory> _rootDir() => _rootDirFuture ??= () async {
+    final root = await getTemporaryDirectory();
+    final dir = await Directory(
+      '${root.path}/grid-covers-v2',
+    ).create(recursive: true);
+    final thumbs = Directory('${dir.path}/thumbs');
+    await thumbs.create(recursive: true);
+    _thumbDirPath = thumbs.path;
+    return dir;
+  }();
+
+  /// Loads persisted glow colors and thumbnail index into memory once at
+  /// startup so scroll-time lookups hit synchronously on frame 0.
+  static Future<void> warmGlowColors() => _warmFuture ??= () async {
+    try {
+      final dir = await _rootDir();
+      await _loadGlowIndex(File('${dir.path}/glow_colors.json'));
+      await _loadThumbIndex(File('${dir.path}/thumbs_index.json'));
+    } catch (_) {
+      // Disposable cache; ignore corrupt or unavailable temp files.
+    }
+  }();
+
+  static Future<void> _loadGlowIndex(File file) async {
+    if (!await file.exists()) return;
+    final raw = jsonDecode(await file.readAsString());
+    if (raw is! Map) return;
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      if (key is String && value is int && !_glowColors.containsKey(key)) {
+        _glowColors[key] = value;
+      }
+    }
+    while (_glowColors.length > _maxGlowEntries) {
+      _glowColors.remove(_glowColors.keys.first);
+    }
+  }
+
+  static Future<void> _loadThumbIndex(File file) async {
+    if (!await file.exists()) return;
+    final raw = jsonDecode(await file.readAsString());
+    if (raw is! Map) return;
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      if (key is String && value is String && !_thumbs.containsKey(key)) {
+        _thumbs[key] = value;
+      }
+    }
+    while (_thumbs.length > _maxThumbEntries) {
+      final oldest = _thumbs.keys.first;
+      final file = _thumbs.remove(oldest);
+      if (file != null) _staleThumbFiles.add(file);
+    }
+  }
+
+  // ---- Glow color cache ----
+
+  static int? peekGlowColor(int bookId, String url, int revision) {
+    final key = _entryKey(bookId, url, revision);
+    final value = _glowColors.remove(key);
+    if (value != null) _glowColors[key] = value;
+    return value;
+  }
+
+  static void recordGlowColor(int bookId, String url, int revision, int argb) {
+    final key = _entryKey(bookId, url, revision);
+    if (_glowColors[key] == argb) return;
+    _glowColors.remove(key);
+    while (_glowColors.length >= _maxGlowEntries) {
+      _glowColors.remove(_glowColors.keys.first);
+    }
+    _glowColors[key] = argb;
+    _glowDirty = true;
+    _scheduleGlowFlush();
+  }
+
+  // ---- Disk thumbnail cache ----
+
+  /// O(1) synchronous memory lookup for an already-generated WebP thumbnail.
+  static String? peekThumbnailPath(int bookId, String url, int revision) {
+    final dirPath = _thumbDirPath;
+    if (dirPath == null) return null;
+    final key = _entryKey(bookId, url, revision);
+    final name = _thumbs.remove(key);
+    if (name == null) return null;
+    _thumbs[key] = name;
+    return '$dirPath/$name';
+  }
+
+  /// Drops an evicted or missing thumbnail file from the in-memory index.
+  static void forgetThumbnail(int bookId, String url, int revision) {
+    final key = _entryKey(bookId, url, revision);
+    if (_thumbs.remove(key) != null) {
+      _thumbDirty = true;
+      _scheduleThumbFlush();
+    }
+  }
+
+  /// Queues a cover for idle background WebP downscaling. Never executes while
+  /// scrolling is active.
+  static void scheduleThumbnail({
+    required int bookId,
+    required String url,
+    required int revision,
+    String? sourcePath,
+    Uint8List? sourceBytes,
+  }) {
+    if (_encoderUnavailable) return;
+    if (sourcePath == null && sourceBytes == null) return;
+    final bytesLen = sourceBytes?.length ?? 0;
+    if (sourcePath == null && bytesLen > 4 * 1024 * 1024) return;
+    final key = _entryKey(bookId, url, revision);
+    if (_thumbs.containsKey(key)) return;
+    // Refresh recency so recently viewed books encode first when idle.
+    final previous = _pendingThumbs.remove(key);
+    if (previous != null) _pendingThumbBytes -= previous.sourceBytes?.length ?? 0;
+    while (_pendingThumbs.isNotEmpty &&
+        (_pendingThumbs.length >= _maxPendingThumbJobs ||
+            _pendingThumbBytes + bytesLen > _maxPendingThumbBytes)) {
+      final oldest = _pendingThumbs.remove(_pendingThumbs.keys.first);
+      if (oldest != null) _pendingThumbBytes -= oldest.sourceBytes?.length ?? 0;
+    }
+    _pendingThumbs[key] = _PendingThumbJob(
+      key: key,
+      sourcePath: sourcePath,
+      sourceBytes: sourcePath == null ? sourceBytes : null,
+    );
+    if (sourcePath == null) _pendingThumbBytes += bytesLen;
+    if (!scrolling) _scheduleThumbEncode(const Duration(milliseconds: 600));
+  }
 
   static void scrollActivity(Object owner, bool active) {
     if (active) {
       _scrollOwners.add(owner);
-      _timer?.cancel();
+      _glowTimer?.cancel();
+      _thumbFlushTimer?.cancel();
+      _thumbEncodeTimer?.cancel();
     } else {
       _scrollOwners.remove(owner);
-      if (!scrolling && _pending.isNotEmpty) activity();
+      if (!scrolling) {
+        if (_glowDirty) _scheduleGlowFlush();
+        if (_thumbDirty || _staleThumbFiles.isNotEmpty) _scheduleThumbFlush();
+        if (_pendingThumbs.isNotEmpty && !_encoderUnavailable) {
+          _scheduleThumbEncode(const Duration(milliseconds: 600));
+        }
+      }
     }
   }
 
-  static Future<void> presentFrame() {
-    // Stagger image notifications so a row of cold covers cannot all replace
-    // their placeholders and request texture work in the same frame.
-    final next = _presentation.then((_) async {
-      if (!scrolling) return;
-      SchedulerBinding.instance.ensureVisualUpdate();
-      await SchedulerBinding.instance.endOfFrame;
-    });
-    _presentation = next.catchError((Object _) {});
-    return next;
+  static void _scheduleThumbEncode(Duration delay) {
+    if (_thumbEncoding || _encoderUnavailable || scrolling) return;
+    if (_pendingThumbs.isEmpty) return;
+    _thumbEncodeTimer?.cancel();
+    _thumbEncodeTimer = Timer(delay, _pumpThumbEncode);
   }
 
-  static Future<Directory> directory() => _directory ??= () async {
-    final root = await getTemporaryDirectory();
-    return Directory('${root.path}/grid-covers-v1').create(recursive: true);
-  }();
-
-  static Future<String> identity(String source, String path) async {
-    final stat = await File(path).stat();
-    return sha256
-        .convert(
-          utf8.encode(
-            '$source|${stat.size}|${stat.modified.microsecondsSinceEpoch}',
-          ),
-        )
-        .toString();
-  }
-
-  static Future<File?> lookup(String key) async {
+  static Future<void> _pumpThumbEncode() async {
+    if (_thumbEncoding || _encoderUnavailable || scrolling) return;
+    if (_pendingThumbs.isEmpty) return;
+    _thumbEncoding = true;
     try {
-      final file = File('${(await directory()).path}/$key.png');
-      return await file.exists() ? file : null;
+      await _rootDir();
+      final dirPath = _thumbDirPath;
+      if (dirPath == null || scrolling) return;
+
+      // LIFO: encode the most recently visible cover first.
+      final key = _pendingThumbs.keys.last;
+      final job = _pendingThumbs.remove(key);
+      if (job != null) _pendingThumbBytes -= job.sourceBytes?.length ?? 0;
+      if (job == null || _thumbs.containsKey(key)) return;
+
+      final filename = _thumbFilename(key);
+      final targetPath = '$dirPath/$filename';
+      final ok = await _channel.invokeMethod<bool>('encodeThumbnail', {
+        'sourcePath': job.sourcePath,
+        'sourceBytes': job.sourceBytes,
+        'targetPath': targetPath,
+        'maxWidth': _thumbMaxWidth,
+        'quality': _thumbQuality,
+      });
+      if (ok == true) {
+        _thumbs.remove(key);
+        while (_thumbs.length >= _maxThumbEntries) {
+          final oldestKey = _thumbs.keys.first;
+          final oldestFile = _thumbs.remove(oldestKey);
+          if (oldestFile != null && oldestFile != filename) {
+            _staleThumbFiles.add(oldestFile);
+          }
+        }
+        _thumbs[key] = filename;
+        _thumbDirty = true;
+        _scheduleThumbFlush();
+      }
+    } on MissingPluginException {
+      _encoderUnavailable = true;
+      _pendingThumbs.clear();
+      _pendingThumbBytes = 0;
     } catch (_) {
-      return null;
+      // Disposable cache; ignore transient encode failures.
+    } finally {
+      _thumbEncoding = false;
+      if (!scrolling && !_encoderUnavailable && _pendingThumbs.isNotEmpty) {
+        _scheduleThumbEncode(const Duration(milliseconds: 45));
+      }
     }
   }
 
-  static Future<int?> readColor(String identity) async {
+  static void _scheduleGlowFlush() {
+    _glowTimer?.cancel();
+    if (!scrolling && _glowDirty) {
+      _glowTimer = Timer(const Duration(milliseconds: 1200), _flushGlow);
+    }
+  }
+
+  static Future<void> _flushGlow() async {
+    if (_glowWriting || !_glowDirty || scrolling) return;
+    _glowWriting = true;
+    _glowDirty = false;
+    final snapshot = Map<String, int>.of(_glowColors);
     try {
-      final file = File('${(await directory()).path}/$identity.color');
-      return int.tryParse(await file.readAsString());
+      final dir = await _rootDir();
+      final target = File('${dir.path}/glow_colors.json');
+      final stage = File('${target.path}.tmp');
+      await stage.writeAsString(jsonEncode(snapshot));
+      await stage.rename(target.path);
     } catch (_) {
-      return null;
+      // Disposable cache; ignore write failures.
+    } finally {
+      _glowWriting = false;
+      if (_glowDirty && !scrolling) _scheduleGlowFlush();
     }
   }
 
-  static Future<void> writeColor(String identity, int color) async {
+  static void _scheduleThumbFlush() {
+    _thumbFlushTimer?.cancel();
+    if (!scrolling && (_thumbDirty || _staleThumbFiles.isNotEmpty)) {
+      _thumbFlushTimer = Timer(const Duration(milliseconds: 1400), _flushThumbs);
+    }
+  }
+
+  static Future<void> _flushThumbs() async {
+    if (_thumbWriting || scrolling) return;
+    if (!_thumbDirty && _staleThumbFiles.isEmpty) return;
+    _thumbWriting = true;
+    final writeIndex = _thumbDirty;
+    _thumbDirty = false;
+    final snapshot = writeIndex ? Map<String, String>.of(_thumbs) : null;
+    final toDelete = List<String>.of(_staleThumbFiles);
+    _staleThumbFiles.clear();
     try {
-      await File(
-        '${(await directory()).path}/$identity.color',
-      ).writeAsString('$color');
-    } catch (_) {
-      /* Disposable cache. */
-    }
-  }
-
-  static void activity() {
-    _timer?.cancel();
-    if (!scrolling) _timer = Timer(const Duration(milliseconds: 1200), _flush);
-  }
-
-  static void store(String key, ui.Image image) {
-    _pending.remove(key)?.dispose();
-    while (_pending.length >= 8) {
-      _pending.remove(_pending.keys.first)?.dispose();
-    }
-    _pending[key] = image.clone();
-    activity();
-  }
-
-  static Future<void> _flush() async {
-    if (_writing || _pending.isEmpty || scrolling) return;
-    _writing = true;
-    final key = _pending.keys.first;
-    final image = _pending.remove(key)!;
-    try {
-      final dir = await directory();
-      final target = File('${dir.path}/$key.png');
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      if (bytes != null) {
+      final dir = await _rootDir();
+      if (snapshot != null) {
+        final target = File('${dir.path}/thumbs_index.json');
         final stage = File('${target.path}.tmp');
-        await stage.writeAsBytes(
-          bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
-        );
+        await stage.writeAsString(jsonEncode(snapshot));
         await stage.rename(target.path);
       }
-      // A bounded disposable cache, including old revisions and size variants.
-      final files = await dir
-          .list()
-          .where((f) => f.path.endsWith('.png'))
-          .cast<File>()
-          .toList();
-      if (files.length > 320) {
-        final dated = await Future.wait(
-          files.map((f) async => (f, await f.lastModified())),
-        );
-        dated.sort((a, b) => a.$2.compareTo(b.$2));
-        for (final old in dated.take(files.length - 320)) {
-          await old.$1.delete();
+      final dirPath = _thumbDirPath;
+      if (dirPath != null && toDelete.isNotEmpty) {
+        for (final name in toDelete) {
+          if (_thumbs.values.contains(name)) continue;
+          try {
+            final file = File('$dirPath/$name');
+            if (await file.exists()) await file.delete();
+          } catch (_) {}
         }
       }
     } catch (_) {
-      // Cache storage is optional, the displayed first frame is already ready.
+      // Disposable cache; ignore write failures.
     } finally {
-      image.dispose();
-      _writing = false;
-      if (_pending.isNotEmpty) activity();
+      _thumbWriting = false;
+      if (!scrolling && (_thumbDirty || _staleThumbFiles.isNotEmpty)) {
+        _scheduleThumbFlush();
+      }
     }
   }
 }
 
-/// The scheduler releases its slot after pixels exist, while Image still owns
-/// the codec and every frame returned from it.
+/// Holds the cover read concurrency slot until the first decoded frame exists,
+/// while Flutter's Image widget remains owner of the codec and frame disposal.
 class FirstFrameCoverCodec implements ui.Codec {
   FirstFrameCoverCodec(this.codec, this.first);
   final ui.Codec codec;
   ui.FrameInfo? first;
+
   @override
   int get frameCount => codec.frameCount;
+
   @override
   int get repetitionCount => codec.repetitionCount;
+
   @override
   Future<ui.FrameInfo> getNextFrame() {
     final frame = first;
@@ -166,10 +381,11 @@ class FirstFrameCoverCodec implements ui.Codec {
   }
 }
 
-/// Tracks drag and ballistic activity, including screens outside the home shell.
+/// Tracks drag and ballistic activity so cache flushes wait until scroll ends.
 class CoverScrollWorkGuard extends StatefulWidget {
   const CoverScrollWorkGuard({super.key, required this.child});
   final Widget child;
+
   @override
   State<CoverScrollWorkGuard> createState() => _CoverScrollWorkGuardState();
 }

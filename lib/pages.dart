@@ -31,6 +31,7 @@ import 'archive_carousel.dart';
 import 'backup_page.dart';
 import 'haptic_settings_page.dart';
 import 'book_collection_layout.dart';
+import 'book_scroll_anchor.dart';
 import 'book_collection_mode.dart';
 import 'book_shelf_preferences.dart';
 import 'book_shelf_content_preferences.dart';
@@ -177,10 +178,10 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   final _contentAwareKey = GlobalKey<lgw.GlassContentAwareScopeState>();
   final _themeDefaultBrightness = ValueNotifier<Brightness>(Brightness.light);
   final _scrollDockBrightness = ValueNotifier<Brightness>(Brightness.light);
+  final _holdDockBrightness = ValueNotifier<bool>(false);
   Brightness? _lastThemeBrightness;
   bool _themeSettling = false;
   Brightness? _lastDockBrightness;
-  bool _holdDockBrightness = false;
   Timer? _scrollSampleTimer;
   Timer? _themeSampleTimer;
   List<Widget> _pageWidgets = const [];
@@ -323,6 +324,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     CoverThumbnailCache.scrollActivity(this, false);
     _themeSampleTimer?.cancel();
     _scrollSampleTimer?.cancel();
+    _holdDockBrightness.dispose();
     _scrollDockBrightness.dispose();
     _themeDefaultBrightness.dispose();
     _pageTransition.dispose();
@@ -439,7 +441,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         }
       }
       _tab = index;
-      _holdDockBrightness = false;
+      _holdDockBrightness.value = false;
       _visitedTabs.add(index);
     });
     if (reduceMotion) {
@@ -493,28 +495,34 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   }
 
   bool _filterContentAwareMetrics(ScrollMetricsNotification notification) {
-    return notification.metrics.axis == Axis.vertical && _holdDockBrightness;
+    if (notification.metrics.axis != Axis.vertical) return false;
+    return _lastThemeBrightness == Brightness.dark || _holdDockBrightness.value;
   }
 
   bool _filterContentAwareScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    CoverThumbnailCache.scrollActivity(this, notification is! ScrollEndNotification);
+    CoverThumbnailCache.scrollActivity(
+      this,
+      notification is! ScrollEndNotification,
+    );
+    if (_lastThemeBrightness == Brightness.dark) return true;
     if (notification is ScrollEndNotification) {
-      if (_holdDockBrightness) {
+      if (_holdDockBrightness.value) {
         _scrollSampleTimer?.cancel();
-        // Removing the override re-subscribes the dock and requests a sample.
+        // Removing the override re-subscribes the dock and requests a sample
+        // without rebuilding the entire HomeShell tree.
         _scrollSampleTimer = Timer(const Duration(milliseconds: 150), () {
-          if (mounted) setState(() => _holdDockBrightness = false);
+          if (mounted) _holdDockBrightness.value = false;
         });
       }
     } else if (notification is ScrollStartNotification ||
         notification is ScrollUpdateNotification ||
         notification is OverscrollNotification) {
       _scrollSampleTimer?.cancel();
-      if (!_holdDockBrightness) {
+      if (!_holdDockBrightness.value) {
         _scrollDockBrightness.value =
             _lastDockBrightness ?? _themeDefaultBrightness.value;
-        setState(() => _holdDockBrightness = true);
+        _holdDockBrightness.value = true;
       }
     }
     return true;
@@ -824,25 +832,29 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                     );
                                   }
 
-                                  if (!useGlass) {
+                                  if (!useGlass || themeDark) {
                                     return buildTabBar(themeDark ? 1.0 : 0.0);
                                   }
                                   return MediaQuery(
                                     data: MediaQuery.of(context).copyWith(
                                       platformBrightness: themeBrightness,
                                     ),
-                                    child: lgw.GlassContentAwareBrightness(
-                                      brightnessOverride: _themeSettling
-                                          ? _themeDefaultBrightness
-                                          : _holdDockBrightness
-                                          ? _scrollDockBrightness
-                                          : null,
-                                      onBrightnessChanged: (value) =>
-                                          _lastDockBrightness = value,
-                                      gridColumns: 8,
-                                      gridRows: 2,
-                                      builder: (context, _, darkAmount) =>
-                                          buildTabBar(darkAmount),
+                                    child: ValueListenableBuilder<bool>(
+                                      valueListenable: _holdDockBrightness,
+                                      builder: (context, holding, _) =>
+                                          lgw.GlassContentAwareBrightness(
+                                            brightnessOverride: _themeSettling
+                                                ? _themeDefaultBrightness
+                                                : holding
+                                                ? _scrollDockBrightness
+                                                : null,
+                                            onBrightnessChanged: (value) =>
+                                                _lastDockBrightness = value,
+                                            gridColumns: 8,
+                                            gridRows: 2,
+                                            builder: (context, _, darkAmount) =>
+                                                buildTabBar(darkAmount),
+                                          ),
                                     ),
                                   );
                                 },
@@ -1965,9 +1977,10 @@ class ShelfPage extends StatefulWidget {
 enum _ShelfSort { recentRead, recentAdded, title }
 
 class _ShelfPageState extends State<ShelfPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _modeTransition;
   final _gridViewport = ValueNotifier<BookGridViewport?>(null);
+  final _scrollAnchor = BookScrollAnchor(storageKey: 'shelf_scroll_anchor_v1');
   late bool _lastCacheOnly;
   final _cacheAvailability = ValueNotifier(0);
   Set<int> _availableIds = const {};
@@ -2006,6 +2019,8 @@ class _ShelfPageState extends State<ShelfPage>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_scrollAnchor.loadPersisted());
     _bookIndex = {for (final book in widget.books) book.id: book};
     _changes.addListener(_invalidateProjection);
     _modeTransition = AnimationController(
@@ -2089,7 +2104,18 @@ class _ShelfPageState extends State<ShelfPage>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    _scrollAnchor.onLifecycleState(
+      state,
+      controller: PrimaryScrollController.maybeOf(context),
+    );
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _scrollAnchor.dispose();
     _changes.removeListener(_invalidateProjection);
     widget.navigation?.removeListener(_modeChanged);
     state.navigationChanges.removeListener(_modeChanged);
@@ -2414,13 +2440,43 @@ class _ShelfPageState extends State<ShelfPage>
                   onRetry: () =>
                       _offline!.loadCache().catchError((Object _) {}),
                 )
-              : BookCollectionView.builder(
-                  key: const PageStorageKey('shelf'),
-                  shareRowGlass: !grid,
-                  grid: grid,
-                  gridDensity: state.shelfGridDensity,
-                  onGridViewport: (v) => _gridViewport.value = v,
-                  leadingCount: 1 + previewRows,
+              : Builder(
+                  builder: (context) {
+                    final primaryScroll = PrimaryScrollController.maybeOf(
+                      context,
+                    );
+                    _scrollAnchor.updateList(
+                      saved,
+                      scopeKey: (
+                        state.organization.shelfSelected,
+                        state.shelfFilter,
+                        state.shelfSort,
+                        state.shelfSourceFilter,
+                        _query.text,
+                        grid,
+                        _cacheOnly,
+                      ),
+                      controller: primaryScroll,
+                    );
+                    return NotificationListener<ScrollNotification>(
+                      onNotification: (notification) {
+                        _scrollAnchor.handleScrollNotification(
+                          notification,
+                          controller: primaryScroll,
+                        );
+                        return false;
+                      },
+                      child: BookCollectionView.builder(
+                        key: const PageStorageKey('shelf'),
+                        shareRowGlass: !grid,
+                        grid: grid,
+                        gridDensity: state.shelfGridDensity,
+                        onGridViewport: (v) => _gridViewport.value = v,
+                        onCollectionMetrics: (m) => _scrollAnchor.updateMetrics(
+                          m,
+                          controller: primaryScroll,
+                        ),
+                        leadingCount: 1 + previewRows,
                   padding: EdgeInsets.fromLTRB(
                     24,
                     MediaQuery.paddingOf(context).top +
@@ -2569,6 +2625,9 @@ class _ShelfPageState extends State<ShelfPage>
                     );
                   },
                 ),
+              );
+            },
+          ),
         ),
       );
     },
@@ -2736,12 +2795,24 @@ class _ShelfPageState extends State<ShelfPage>
     ),
     trailing: GlassMenuAnchor(
       child: Builder(
-        builder: (buttonContext) => GlassIconButton.custom(
+        builder: (buttonContext) => Semantics(
+          button: true,
           label: '${book.title}书架操作',
-          onPressed: () => _bookMenu(buttonContext, book.id, book: book),
-          liveGlass: false,
-          transparent: true,
-          child: const ArchiveIcon(CupertinoIcons.ellipsis, size: 18),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              AppHaptics.play(buttonContext, HapticCue.action);
+              _bookMenu(buttonContext, book.id, book: book);
+            },
+            child: const SizedBox(
+              width: 38,
+              height: 32,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: ArchiveIcon(CupertinoIcons.ellipsis, size: 18),
+              ),
+            ),
+          ),
         ),
       ),
     ),

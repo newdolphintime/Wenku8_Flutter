@@ -25,6 +25,7 @@ class CoverArrival extends StatefulWidget {
   static const int _maxPresentedEntries = 2048;
   static final _presented = <Object>{};
   static bool wasPresented(Object identity) => _presented.contains(identity);
+  static void markPresented(Object identity) => _markPresented(identity);
   static void _markPresented(Object identity) {
     _presented.remove(identity);
     _presented.add(identity);

@@ -104,8 +104,7 @@ class LocalBookImporter extends ChangeNotifier {
         busy ||
         _disposed ||
         _scanning ||
-        (!resumed &&
-            _lastAutomaticScan != null &&
+        (_lastAutomaticScan != null &&
             DateTime.now().difference(_lastAutomaticScan!) <
                 const Duration(minutes: 1))) {
       return;

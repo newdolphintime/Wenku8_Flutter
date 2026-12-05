@@ -1255,18 +1255,20 @@ class _LazyArchiveCover extends StatefulWidget {
 
 class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
   bool get _near {
+    if (widget.pose.poolCount <= 24) return true;
     final delta = widget.index - widget.pose.focus.round();
     final isTrailingEnd =
         !widget.pose.repeatFill &&
         widget.index == widget.pose.poolCount - 1 &&
         delta >= 0 &&
-        delta <= 6;
-    return (delta >= -2 && delta <= 4) || isTrailingEnd;
+        delta <= 14;
+    return (delta >= -6 && delta <= 12) || isTrailingEnd;
   }
 
   bool get _warm {
+    if (_near) return true;
     final delta = widget.index - widget.pose.focus.round();
-    return (delta >= -3 && delta <= 5) || _near;
+    return delta >= -8 && delta <= 14;
   }
 
   bool get _focused => widget.pose.focus.round() == widget.index;
@@ -1294,7 +1296,10 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
         !TickerMode.valuesOf(context).enabled) {
       return;
     }
-    final pixelRatio = MediaQuery.devicePixelRatioOf(context);
+    final pixelRatio = novelCoverEffectivePixelRatio(
+      widget.width,
+      MediaQuery.devicePixelRatioOf(context),
+    );
     final width = novelCoverDecodeWidth(widget.width, pixelRatio);
     final provider = novelCoverImageProvider(
       book,

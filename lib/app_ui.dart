@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data' show Float64List;
+import 'dart:ui' as ui show Image, PictureRecorder;
 
 import 'library_reflow.dart';
 
@@ -11,7 +13,9 @@ import 'dart:ui'
         Codec,
         ImageByteFormat,
         ImageFilter,
+        ImageShader,
         ImmutableBuffer,
+        TargetImageSize,
         TileMode,
         instantiateImageCodec,
         instantiateImageCodecFromBuffer;
@@ -517,7 +521,7 @@ class FrostedHeader extends StatelessWidget {
   const FrostedHeader({
     super.key,
     required this.child,
-    this.blurBackground = true,
+    this.blurBackground = false,
     this.extraHeight = 0,
   });
 
@@ -531,22 +535,27 @@ class FrostedHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final padding = MediaQuery.paddingOf(context);
     // SafeArea can clear MediaQuery.padding, but the physical status bar still
-    // needs a blurred backdrop. Insets are for controls, not the blur's clip.
+    // needs its top inset.
     final statusHeight = math.max(
       padding.top,
       AppWindowInsets.viewPaddingOf(context).top,
     );
-    final appearance = GlassAppearance.of(context);
     final highContrast = MediaQuery.highContrastOf(context);
+    final showBlur = !highContrast && blurBackground;
+    final appearance = showBlur ? GlassAppearance.of(context) : null;
     return SizedBox(
       key: const ValueKey('frosted-navigation-plane'),
-      height: statusHeight + toolbarHeight + extraHeight + featherHeight,
+      height:
+          statusHeight +
+          toolbarHeight +
+          extraHeight +
+          (showBlur ? featherHeight : 0),
       child: Stack(
         children: [
-          if (!highContrast && blurBackground)
+          if (showBlur)
             Positioned.fill(
               child: ProgressiveBlur(
-                maxSigma: appearance.blur,
+                maxSigma: appearance!.blur,
                 plateauHeight: statusHeight,
                 shadeOpacity: DockLayout.topEdgeShadeOpacity,
               ),
@@ -1733,8 +1742,66 @@ class CoverHeroTag {
   int get hashCode => Object.hash(identityHashCode(source), bookId);
 }
 
+double novelCoverEffectivePixelRatio(
+  double width,
+  double pixelRatio, {
+  bool isDetailCover = false,
+}) => !isDetailCover && width <= 140 ? math.min(pixelRatio, 2.25) : pixelRatio;
+
 int novelCoverDecodeWidth(double width, double pixelRatio) =>
     (width * pixelRatio).ceil().clamp(1, 1536);
+
+class _CancellableCoverStreamCompleter extends MultiFrameImageStreamCompleter {
+  _CancellableCoverStreamCompleter({
+    required super.codec,
+    required super.scale,
+    required this.token,
+    required this.cacheKey,
+    super.debugLabel,
+    super.informationCollector,
+  });
+
+  final CoverReadToken token;
+  final NovelCoverImage cacheKey;
+  int _listenerCount = 0;
+  int _peakListeners = 0;
+  bool _completed = false;
+  bool _evictScheduled = false;
+
+  @override
+  void setImage(ImageInfo image) {
+    _completed = true;
+    super.setImage(image);
+  }
+
+  @override
+  void addListener(ImageStreamListener listener) {
+    _listenerCount++;
+    if (_listenerCount > _peakListeners) _peakListeners = _listenerCount;
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(ImageStreamListener listener) {
+    _listenerCount--;
+    super.removeListener(listener);
+    if (!_completed &&
+        !_evictScheduled &&
+        ((_peakListeners >= 2 && _listenerCount <= 1) || _listenerCount == 0)) {
+      _evictScheduled = true;
+      scheduleMicrotask(() {
+        _evictScheduled = false;
+        if (_completed) return;
+        if ((_peakListeners >= 2 && _listenerCount <= 1) ||
+            _listenerCount == 0) {
+          if (token.cancelPending()) {
+            PaintingBinding.instance.imageCache.evict(cacheKey);
+          }
+        }
+      });
+    }
+  }
+}
 
 /// Stable-key cover image provider backed by [LocalBookMedia] or [LegacyCover].
 /// Keying by `(bookId, coverUrl, revision)` rather than `Uint8List` object
@@ -1748,6 +1815,7 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
     required this.revision,
     this.scale = 1.0,
     this.decodeWidth = 0,
+    this.allowThumbnail = false,
   });
 
   final int decodeWidth;
@@ -1755,6 +1823,7 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
   final String coverUrl;
   final int revision;
   final double scale;
+  final bool allowThumbnail;
 
   bool get isLocal => coverUrl.startsWith('wenku-local:');
 
@@ -1766,71 +1835,135 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
   ImageStreamCompleter loadImage(
     NovelCoverImage key,
     ImageDecoderCallback decode,
-  ) => MultiFrameImageStreamCompleter(
-    codec: _loadAsync(key, decode),
-    scale: key.scale,
-    debugLabel: 'NovelCoverImage(${key.bookId}, rev=${key.revision})',
-    informationCollector: () => <DiagnosticsNode>[
-      DiagnosticsProperty<ImageProvider>('Image provider', this),
-      DiagnosticsProperty<NovelCoverImage>('Image key', key),
-    ],
-  );
+  ) {
+    final token = CoverReadToken();
+    return _CancellableCoverStreamCompleter(
+      codec: _loadAsync(key, decode, token),
+      scale: key.scale,
+      token: token,
+      cacheKey: key,
+      debugLabel: 'NovelCoverImage(${key.bookId}, rev=${key.revision})',
+      informationCollector: () => <DiagnosticsNode>[
+        DiagnosticsProperty<ImageProvider>('Image provider', this),
+        DiagnosticsProperty<NovelCoverImage>('Image key', key),
+      ],
+    );
+  }
+
+  Future<Codec> _decodeTarget(
+    ImmutableBuffer buffer,
+    int targetWidth,
+    ImageDecoderCallback decode,
+  ) async {
+    final codec = await decode(
+      buffer,
+      getTargetSize: targetWidth > 0
+          ? (int intrinsicWidth, int intrinsicHeight) {
+              if (intrinsicWidth <= targetWidth) {
+                return const TargetImageSize();
+              }
+              return TargetImageSize(width: targetWidth);
+            }
+          : null,
+    );
+    try {
+      final first = await codec.getNextFrame();
+      return FirstFrameCoverCodec(codec, first);
+    } catch (_) {
+      codec.dispose();
+      rethrow;
+    }
+  }
 
   Future<Codec> _loadAsync(
     NovelCoverImage key,
     ImageDecoderCallback decode,
+    CoverReadToken token,
   ) async {
-    CoverThumbnailCache.activity();
-    return LocalBookMedia.withCoverReadSlot(key.coverUrl, () async {
-      String? thumbnailKey;
-      String? path;
-      if (key.isLocal) {
-        path = await LocalBookMedia.resolveCoverFilePath(key.coverUrl);
-        if (path != null && key.decodeWidth > 0 && key.decodeWidth <= 900) {
-          thumbnailKey =
-              '${await CoverThumbnailCache.identity(key.coverUrl, path)}-${key.decodeWidth}';
-          final cached = await CoverThumbnailCache.lookup(thumbnailKey);
-          if (cached != null) {
-            Codec? cachedCodec;
+    return LocalBookMedia.withCoverReadSlot(
+      key.coverUrl,
+      () async {
+        // Fast-path: hit startup-warmed compact WebP disk thumbnail (~15-30 KB)
+        // in O(1) memory lookup, skipping multi-MB original decode.
+        if (key.allowThumbnail) {
+          final thumbPath = CoverThumbnailCache.peekThumbnailPath(
+            key.bookId,
+            key.coverUrl,
+            key.revision,
+          );
+          if (thumbPath != null) {
             try {
-              cachedCodec = await decode(
-                await ImmutableBuffer.fromFilePath(cached.path),
-              );
-              final first = await cachedCodec.getNextFrame();
-              await CoverThumbnailCache.presentFrame();
-              return FirstFrameCoverCodec(cachedCodec, first);
+              final thumbBuffer = await ImmutableBuffer.fromFilePath(thumbPath);
+              return await _decodeTarget(thumbBuffer, key.decodeWidth, decode);
             } catch (_) {
-              cachedCodec?.dispose();
-              try {
-                await cached.delete();
-              } catch (_) {}
+              CoverThumbnailCache.forgetThumbnail(
+                key.bookId,
+                key.coverUrl,
+                key.revision,
+              );
             }
           }
         }
-      }
-      final ImmutableBuffer buffer;
-      if (path != null) {
-        buffer = await ImmutableBuffer.fromFilePath(path);
-      } else {
-        final bytes = key.isLocal
-            ? await LocalBookMedia.loadCover(key.coverUrl, scheduled: false)
-            : LegacyCover.peek(key.bookId) ??
-                  await LegacyCover.bytes(key.bookId, url: key.coverUrl);
-        buffer = await ImmutableBuffer.fromUint8List(bytes);
-      }
-      final codec = await decode(buffer);
-      try {
-        final first = await codec.getNextFrame();
-        if (thumbnailKey != null && codec.frameCount == 1) {
-          CoverThumbnailCache.store(thumbnailKey, first.image);
+
+        final ImmutableBuffer buffer;
+        String? thumbSourcePath;
+        Uint8List? thumbSourceBytes;
+        if (key.isLocal) {
+          final cached = LocalBookMedia.peek(key.coverUrl);
+          if (cached != null) {
+            if (cached.isEmpty) {
+              throw StateError('封面图片为空: ${key.coverUrl}');
+            }
+            thumbSourceBytes = cached;
+            buffer = await ImmutableBuffer.fromUint8List(cached);
+          } else {
+            final path = await LocalBookMedia.resolveCoverFilePath(
+              key.coverUrl,
+            );
+            if (path != null) {
+              try {
+                thumbSourcePath = path;
+                buffer = await ImmutableBuffer.fromFilePath(path);
+              } catch (_) {
+                LocalBookMedia.forgetCoverFilePath(key.coverUrl);
+                rethrow;
+              }
+            } else {
+              final bytes = await LocalBookMedia.loadCover(
+                key.coverUrl,
+                scheduled: false,
+              );
+              if (bytes.isEmpty) {
+                throw StateError('封面图片为空: ${key.coverUrl}');
+              }
+              thumbSourceBytes = bytes;
+              buffer = await ImmutableBuffer.fromUint8List(bytes);
+            }
+          }
+        } else {
+          final bytes =
+              LegacyCover.peek(key.bookId) ??
+              await LegacyCover.bytes(key.bookId, url: key.coverUrl);
+          if (bytes.isEmpty) {
+            throw StateError('封面图片为空: ${key.coverUrl}');
+          }
+          thumbSourceBytes = bytes;
+          buffer = await ImmutableBuffer.fromUint8List(bytes);
         }
-        await CoverThumbnailCache.presentFrame();
-        return FirstFrameCoverCodec(codec, first);
-      } catch (_) {
-        codec.dispose();
-        rethrow;
-      }
-    });
+        final result = await _decodeTarget(buffer, key.decodeWidth, decode);
+        if (key.allowThumbnail) {
+          CoverThumbnailCache.scheduleThumbnail(
+            bookId: key.bookId,
+            url: key.coverUrl,
+            revision: key.revision,
+            sourcePath: thumbSourcePath,
+            sourceBytes: thumbSourceBytes,
+          );
+        }
+        return result;
+      },
+      token: token,
+    );
   }
 
   @override
@@ -1841,32 +1974,38 @@ class NovelCoverImage extends ImageProvider<NovelCoverImage> {
           other.coverUrl == coverUrl &&
           other.revision == revision &&
           other.scale == scale &&
-          other.decodeWidth == decodeWidth;
+          other.decodeWidth == decodeWidth &&
+          other.allowThumbnail == allowThumbnail;
 
   @override
-  int get hashCode =>
-      Object.hash(bookId, coverUrl, revision, scale, decodeWidth);
+  int get hashCode => Object.hash(
+    bookId,
+    coverUrl,
+    revision,
+    scale,
+    decodeWidth,
+    allowThumbnail,
+  );
 }
 
 ImageProvider<Object>? novelCoverImageProvider(
   Novel novel, {
   required double width,
   required double pixelRatio,
+  bool isDetailCover = false,
+  bool? allowThumbnail,
 }) {
   final url = novel.coverUrl;
   if (url == null) return null;
   final revision = url.startsWith('wenku-local:')
       ? LocalBookMedia.revisionOf(url)
       : 0;
-  return ResizeImage.resizeIfNeeded(
-    novelCoverDecodeWidth(width, pixelRatio),
-    null,
-    NovelCoverImage(
-      bookId: novel.id,
-      coverUrl: url,
-      revision: revision,
-      decodeWidth: novelCoverDecodeWidth(width, pixelRatio),
-    ),
+  return NovelCoverImage(
+    bookId: novel.id,
+    coverUrl: url,
+    revision: revision,
+    decodeWidth: novelCoverDecodeWidth(width, pixelRatio),
+    allowThumbnail: allowThumbnail ?? (!isDetailCover && width <= 160),
   );
 }
 
@@ -1922,8 +2061,17 @@ abstract final class CoverGlowColor {
     final key = _keyFor(novel);
     if (key == null) return null;
     final cached = _cache.remove(key);
-    if (cached != null) _cache[key] = cached;
-    return cached;
+    if (cached != null) {
+      _cache[key] = cached;
+      return cached;
+    }
+    final stored = CoverThumbnailCache.peekGlowColor(key.$1, key.$2, key.$3);
+    if (stored != null) {
+      final color = Color(stored);
+      _putCache(key, color);
+      return color;
+    }
+    return null;
   }
 
   /// Subscribes to the cover's glow color and returns a cancel handle.
@@ -2010,7 +2158,7 @@ abstract final class CoverGlowColor {
   static Future<void> _run(_CoverGlowJob job) async {
     Color? color;
     try {
-      color = await _extract(job.bookId, job.url);
+      color = await _extract(job.key, job.bookId, job.url);
       if (color != null) {
         _putCache(job.key, color);
       }
@@ -2028,19 +2176,21 @@ abstract final class CoverGlowColor {
     }
   }
 
-  static Future<Color?> _extract(int bookId, String url) async {
-    String? identity;
-    if (url.startsWith('wenku-local:')) {
-      final path = await LocalBookMedia.resolveCoverFilePath(url);
-      if (path != null) {
-        identity = await CoverThumbnailCache.identity(url, path);
-        final stored = await CoverThumbnailCache.readColor(identity);
-        if (stored != null) return Color(stored);
-      }
-    }
+  static Future<Color?> _extract(
+    (int, String, int) key,
+    int bookId,
+    String url,
+  ) async {
+    final stored = CoverThumbnailCache.peekGlowColor(key.$1, key.$2, key.$3);
+    if (stored != null) return Color(stored);
     final color = await _extractSource(bookId, url);
-    if (identity != null && color != null) {
-      unawaited(CoverThumbnailCache.writeColor(identity, color.toARGB32()));
+    if (color != null) {
+      CoverThumbnailCache.recordGlowColor(
+        key.$1,
+        key.$2,
+        key.$3,
+        color.toARGB32(),
+      );
     }
     return color;
   }
@@ -2159,6 +2309,16 @@ class CoverBottomGlow extends StatefulWidget {
   final Novel novel;
   final double width;
 
+  /// Stateless fast-path when the glow color is already resident in memory.
+  /// A childless [CustomPaint] ignores hit tests and produces no semantics.
+  static Widget cached({required Color color, required bool dark}) =>
+      CustomPaint(
+        painter: _CoverBottomGlowPainter(
+          color: color,
+          peakAlpha: dark ? 0.26 : 0.15,
+        ),
+      );
+
   @override
   State<CoverBottomGlow> createState() => _CoverBottomGlowState();
 }
@@ -2228,10 +2388,13 @@ class _CoverBottomGlowState extends State<CoverBottomGlow> {
       _cancel = null;
       return;
     }
-    _settleTimer = Timer(const Duration(milliseconds: 220), () {
-      _settleTimer = null;
-      _startSubscription();
-    });
+    _settleTimer = Timer(
+      Duration(milliseconds: 220 + (widget.novel.id.abs() % 5) * 45),
+      () {
+        _settleTimer = null;
+        _startSubscription();
+      },
+    );
   }
 
   void _startSubscription() {
@@ -2306,13 +2469,20 @@ class _CoverBottomGlowPainter extends CustomPainter {
 
   static const _stops = <double>[0.0, 0.36, 0.70, 1.0];
   static const _unitRect = Rect.fromLTWH(-1, -1, 2, 2);
+  static const _maxCachedPaints = 128;
+  static final _paintCache = <(int, int), Paint>{};
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.isEmpty || peakAlpha <= 0) return;
-    final rx = size.width * 0.5;
-    final ry = size.height * 0.5;
-    final paint = Paint()
+  static Paint _cachedPaint(Color color, double peakAlpha) {
+    final key = (color.toARGB32(), (peakAlpha * 1000).round());
+    final cached = _paintCache.remove(key);
+    if (cached != null) {
+      _paintCache[key] = cached;
+      return cached;
+    }
+    while (_paintCache.length >= _maxCachedPaints) {
+      _paintCache.remove(_paintCache.keys.first);
+    }
+    return _paintCache[key] = Paint()
       ..shader = RadialGradient(
         colors: [
           color.withValues(alpha: peakAlpha),
@@ -2322,6 +2492,14 @@ class _CoverBottomGlowPainter extends CustomPainter {
         ],
         stops: _stops,
       ).createShader(_unitRect);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty || peakAlpha <= 0) return;
+    final rx = size.width * 0.5;
+    final ry = size.height * 0.5;
+    final paint = _cachedPaint(color, peakAlpha);
     canvas.save();
     canvas.translate(rx, size.height * 0.44);
     canvas.scale(rx, ry);
@@ -2345,6 +2523,11 @@ class NovelCover extends StatelessWidget {
     this.fadeIn = false,
     this.showShadow = true,
     this.hardcover = true,
+    this.dark,
+    this.surfaceColor,
+    this.disableAnimations,
+    this.decodePixelRatio,
+    this.locale,
   });
   final Novel novel;
   final double width;
@@ -2354,6 +2537,11 @@ class NovelCover extends StatelessWidget {
   final bool fadeIn;
   final bool showShadow;
   final bool hardcover;
+  final bool? dark;
+  final Color? surfaceColor;
+  final bool? disableAnimations;
+  final double? decodePixelRatio;
+  final Locale? locale;
 
   static const _hardcoverRadius = BorderRadius.only(
     topLeft: Radius.circular(2),
@@ -2364,14 +2552,40 @@ class NovelCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final cover = _visual(dark: dark);
-    Widget warning(Widget child) =>
-        LocalBookImportWarningCover(book: novel, width: width, child: child);
-    if (heroTag == null || MediaQuery.disableAnimationsOf(context)) {
-      return warning(cover);
+    final isDark = dark ?? Theme.of(context).brightness == Brightness.dark;
+    final hasCover = novel.coverUrl != null;
+    final surface = !hasCover
+        ? null
+        : (surfaceColor ?? Theme.of(context).colorScheme.surface);
+    final disableAnims =
+        disableAnimations ?? MediaQuery.disableAnimationsOf(context);
+    final decodeRatio =
+        decodePixelRatio ??
+        novelCoverEffectivePixelRatio(
+          width,
+          MediaQuery.devicePixelRatioOf(context),
+          isDetailCover: isDetailCover,
+        );
+    final effectiveLocale =
+        locale ??
+        (hasCover
+            ? null
+            : (Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN')));
+    final cover = _visual(
+      dark: isDark,
+      surfaceColor: surface,
+      disableAnims: disableAnims,
+      decodeRatio: decodeRatio,
+      locale: effectiveLocale,
+    );
+    final hasImportWarning = LocalBookImportWarningCover.hasWarning(novel.id);
+    Widget wrapWarning(Widget child) => hasImportWarning
+        ? LocalBookImportWarningCover(book: novel, width: width, child: child)
+        : child;
+    if (heroTag == null || disableAnims) {
+      return wrapWarning(cover);
     }
-    return warning(
+    return wrapWarning(
       Hero(
         tag: heroTag!,
         transitionOnUserGestures: true,
@@ -2397,7 +2611,14 @@ class NovelCover extends StatelessWidget {
             width,
             math.max(endpointWidth(from), endpointWidth(to)),
           );
-          final shuttleDark = Theme.of(context).brightness == Brightness.dark;
+          final shuttleTheme = Theme.of(context);
+          final shuttleDark = shuttleTheme.brightness == Brightness.dark;
+          final shuttleDpr = MediaQuery.devicePixelRatioOf(context);
+          final shuttleDecodeRatio = novelCoverEffectivePixelRatio(
+            width,
+            shuttleDpr,
+            isDetailCover: isDetailCover,
+          );
           return PaperCoverFlight(
             key: ValueKey('cover-flight-${novel.id}'),
             animation:
@@ -2408,7 +2629,8 @@ class NovelCover extends StatelessWidget {
             imageProvider: novelCoverImageProvider(
               novel,
               width: flightWidth,
-              pixelRatio: MediaQuery.devicePixelRatioOf(context),
+              pixelRatio: shuttleDpr,
+              allowThumbnail: false,
             ),
             faceSize: Size(width, height),
             beginPlane: PaperCoverPlane.fromHero(pushing ? from : to),
@@ -2421,12 +2643,18 @@ class NovelCover extends StatelessWidget {
             ),
             backingColor: novel.coverUrl == null
                 ? const Color(0xFF23252A)
-                : Theme.of(context).colorScheme.surface,
+                : shuttleTheme.colorScheme.surface,
             child: Material(
               type: MaterialType.transparency,
               child: FittedBox(
                 fit: BoxFit.fill,
-                child: _visual(dark: shuttleDark, recordArrival: false),
+                child: _visual(
+                  dark: shuttleDark,
+                  surfaceColor: shuttleTheme.colorScheme.surface,
+                  disableAnims: true,
+                  decodeRatio: shuttleDecodeRatio,
+                  recordArrival: false,
+                ),
               ),
             ),
           );
@@ -2436,82 +2664,30 @@ class NovelCover extends StatelessWidget {
     );
   }
 
-  Widget _spineCrease({
-    required bool dark,
-    required bool whiteClay,
-    BorderRadius? borderRadius,
-  }) {
-    final List<Color> colors;
-    final List<double> stops;
-    if (whiteClay) {
-      colors = dark
-          ? const [
-              Color(0x1F000000),
-              Color(0x14FFFFFF),
-              Color(0x05000000),
-              Color(0x24000000),
-              Color(0x0D000000),
-              Color(0x17FFFFFF),
-              Color(0x00FFFFFF),
-              Color(0x00FFFFFF),
-              Color(0x12000000),
-            ]
-          : const [
-              Color(0x0C647082),
-              Color(0x8CFFFFFF),
-              Color(0x04647082),
-              Color(0x11647082),
-              Color(0x05647082),
-              Color(0x99FFFFFF),
-              Color(0x00FFFFFF),
-              Color(0x00FFFFFF),
-              Color(0x08647082),
-            ];
-      stops = const [0.0, 0.018, 0.034, 0.049, 0.059, 0.074, 0.125, 0.975, 1.0];
-    } else {
-      colors = const [
-        Color(0x14000000),
-        Color(0x24FFFFFF),
-        Color(0x08FFFFFF),
-        Color(0x1A000000),
-        Color(0x0A000000),
-        Color(0x29FFFFFF),
-        Color(0x08FFFFFF),
-        Color(0x00FFFFFF),
-        Color(0x00FFFFFF),
-        Color(0x0A000000),
-      ];
-      stops = const [
-        0.0,
-        0.016,
-        0.034,
-        0.048,
-        0.058,
-        0.074,
-        0.098,
-        0.135,
-        0.975,
-        1.0,
-      ];
-    }
-    return IgnorePointer(
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: borderRadius,
-          gradient: LinearGradient(
-            begin: Alignment.centerLeft,
-            end: Alignment.centerRight,
-            colors: colors,
-            stops: stops,
-          ),
-        ),
-      ),
-    );
-  }
-
-  static const _compactDarkShadows = <BoxShadow>[
-    BoxShadow(color: Color(0x6E000000), blurRadius: 13, offset: Offset(0, 5)),
+  static const _spineCreaseColors = <Color>[
+    Color(0x14000000),
+    Color(0x24FFFFFF),
+    Color(0x08FFFFFF),
+    Color(0x1A000000),
+    Color(0x0A000000),
+    Color(0x29FFFFFF),
+    Color(0x08FFFFFF),
+    Color(0x00FFFFFF),
   ];
+  static const _spineCreaseStops = <double>[
+    0.0,
+    0.114,
+    0.243,
+    0.343,
+    0.414,
+    0.529,
+    0.700,
+    1.0,
+  ];
+
+  // On pure-black dark backgrounds, a dark drop shadow is invisible yet still
+  // costs a per-cover Gaussian blur pass on Impeller every scroll frame.
+  static const _compactDarkShadows = <BoxShadow>[];
   static const _compactLightShadows = <BoxShadow>[
     BoxShadow(color: Color(0x2218263E), blurRadius: 12, offset: Offset(0, 5)),
   ];
@@ -2524,94 +2700,67 @@ class NovelCover extends StatelessWidget {
     BoxShadow(color: Color(0x1018263E), blurRadius: 4, offset: Offset(0, 2)),
   ];
 
-  Widget _visual({required bool dark, bool recordArrival = true}) {
+  Widget _visual({
+    required bool dark,
+    Color? surfaceColor,
+    required bool disableAnims,
+    required double decodeRatio,
+    Locale? locale,
+    bool recordArrival = true,
+  }) {
     const noCoverBg = Color(0xFF23252A);
     final radius = hardcover ? _hardcoverRadius : BorderRadius.zero;
     final url = novel.coverUrl;
     final compactShadow = !isDetailCover && width <= 160;
-    Widget buildFallback({BorderRadius? borderRadius}) =>
-        _HardcoverTypographicFace(
-          title: novel.title,
-          author: novel.author,
-          width: width,
-          height: height,
-          dark: dark,
-          borderRadius: borderRadius,
-        );
+    Widget buildFallback({
+      BorderRadius? borderRadius,
+      bool includeChrome = false,
+    }) => _HardcoverTypographicFace(
+      title: novel.title,
+      author: novel.author,
+      width: width,
+      height: height,
+      dark: dark,
+      borderRadius: borderRadius,
+      hardcover: hardcover,
+      includeChrome: includeChrome,
+      pixelRatio: decodeRatio,
+      locale: locale,
+    );
     final Widget content;
     if (url == null) {
-      // Coverless typography sits well inside padded margins, so applying
-      // borderRadius directly avoids a per-tile ClipRRect stencil pass.
-      content = Stack(
-        fit: StackFit.expand,
-        children: [
-          buildFallback(borderRadius: hardcover ? radius : null),
-          if (hardcover)
-            _spineCrease(dark: dark, whiteClay: false, borderRadius: radius),
-          if (hardcover)
-            IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: radius,
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: dark ? .15 : .09),
-                    width: .65,
-                  ),
-                ),
-              ),
-            ),
-        ],
+      // Pre-rendered to a cached ui.Image including gradient, vertical Songti
+      // typography, 14% spine crease, and hardcover border in 1 drawImageRect.
+      content = buildFallback(
+        borderRadius: hardcover ? radius : null,
+        includeChrome: hardcover,
       );
     } else {
-      final face = Builder(
-        builder: (context) {
-          final revision = url.startsWith('wenku-local:')
-              ? LocalBookMedia.revisionOf(url)
-              : 0;
-          final coverIdentity = (novel.id, url, revision);
-          final placeholder = ColoredBox(
-            color: Theme.of(context).colorScheme.surface,
-            child: const LoadingSkeleton(
-              layout: SkeletonLayout.cover,
-              label: '正在载入封面',
-            ),
-          );
-          return Image(
-            key: ValueKey(('book-cover', novel.id, url)),
-            image: novelCoverImageProvider(
-              novel,
-              width: width,
-              pixelRatio: MediaQuery.devicePixelRatioOf(context),
-            )!,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (context, error, stack) => buildFallback(),
-            frameBuilder: (context, child, frame, synchronous) => CoverArrival(
-              identity: coverIdentity,
-              ready: frame != null,
-              placeholder: placeholder,
-              recordArrival: recordArrival,
-              fade: fadeIn,
-              // Transparent PNGs keep the same substrate when the
-              // skeleton leaves; only the decorative bones vanish.
-              child: ColoredBox(
-                color: Theme.of(context).colorScheme.surface,
-                child: child,
-              ),
-            ),
-          );
-        },
+      final revision = url.startsWith('wenku-local:')
+          ? LocalBookMedia.revisionOf(url)
+          : 0;
+      final coverIdentity = (novel.id, url, revision);
+      content = _RoundedCoverImage(
+        key: ValueKey(('book-cover', novel.id, url)),
+        provider: novelCoverImageProvider(
+          novel,
+          width: width,
+          pixelRatio: decodeRatio,
+          isDetailCover: isDetailCover,
+        )!,
+        identity: coverIdentity,
+        hardcover: hardcover,
+        borderRadius: radius,
+        filterQuality: isDetailCover ? FilterQuality.medium : FilterQuality.low,
+        recordArrival: recordArrival,
+        disableAnims: disableAnims,
+        fadeIn: fadeIn,
+        surfaceColor: surfaceColor,
+        fallbackBuilder: () => buildFallback(
+          borderRadius: hardcover ? radius : null,
+          includeChrome: hardcover,
+        ),
       );
-      final stack = Stack(
-        fit: StackFit.expand,
-        children: [
-          face,
-          if (hardcover) _spineCrease(dark: dark, whiteClay: false),
-        ],
-      );
-      content = hardcover
-          ? ClipRRect(borderRadius: radius, child: stack)
-          : stack;
     }
     return Container(
       width: width,
@@ -2632,8 +2781,307 @@ class NovelCover extends StatelessWidget {
   }
 }
 
+class _CoverShaderHolder {
+  ImageShader? _shader;
+  ui.Image? _image;
+  Size? _size;
+  FilterQuality? _quality;
+  Paint? _paint;
+
+  Paint paintFor(ui.Image image, Size size, FilterQuality quality) {
+    if (_paint != null &&
+        identical(_image, image) &&
+        _size == size &&
+        _quality == quality) {
+      return _paint!;
+    }
+    _shader?.dispose();
+    final iw = image.width.toDouble();
+    final ih = image.height.toDouble();
+    final scale = math.max(size.width / iw, size.height / ih);
+    final dx = (size.width - iw * scale) * 0.5;
+    final dy = (size.height - ih * scale) * 0.5;
+    final matrix = Float64List(16)
+      ..[0] = scale
+      ..[5] = scale
+      ..[10] = 1.0
+      ..[12] = dx
+      ..[13] = dy
+      ..[15] = 1.0;
+    final shader = ImageShader(
+      image,
+      TileMode.clamp,
+      TileMode.clamp,
+      matrix,
+      filterQuality: quality,
+    );
+    _shader = shader;
+    _image = image;
+    _size = size;
+    _quality = quality;
+    return _paint = Paint()
+      ..shader = shader
+      ..filterQuality = quality
+      ..isAntiAlias = true;
+  }
+
+  void dispose() {
+    _shader?.dispose();
+    _shader = null;
+    _image = null;
+    _size = null;
+    _quality = null;
+    _paint = null;
+  }
+}
+
+/// Renders a rounded hardcover image + 14% left spine crease in a single
+/// [CustomPaint] using [ImageShader] on [Canvas.drawRRect], eliminating the
+/// per-tile [ClipRRect] stencil/layer pass, [Stack], and [Image]'s unused
+/// [createLocalImageConfiguration] InheritedWidget subscriptions.
+class _RoundedCoverImage extends StatefulWidget {
+  const _RoundedCoverImage({
+    super.key,
+    required this.provider,
+    required this.identity,
+    required this.hardcover,
+    required this.borderRadius,
+    required this.filterQuality,
+    required this.recordArrival,
+    required this.disableAnims,
+    required this.fadeIn,
+    required this.surfaceColor,
+    required this.fallbackBuilder,
+  });
+
+  final ImageProvider<Object> provider;
+  final Object identity;
+  final bool hardcover;
+  final BorderRadius borderRadius;
+  final FilterQuality filterQuality;
+  final bool recordArrival;
+  final bool disableAnims;
+  final bool fadeIn;
+  final Color? surfaceColor;
+  final Widget Function() fallbackBuilder;
+
+  @override
+  State<_RoundedCoverImage> createState() => _RoundedCoverImageState();
+}
+
+class _RoundedCoverImageState extends State<_RoundedCoverImage> {
+  final _shaderHolder = _CoverShaderHolder();
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  ImageInfo? _imageInfo;
+  bool _failed = false;
+  bool _resolving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve(widget.provider);
+  }
+
+  @override
+  void didUpdateWidget(_RoundedCoverImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.provider != oldWidget.provider) {
+      _resolve(widget.provider);
+    }
+  }
+
+  void _resolve(ImageProvider<Object> provider) {
+    _unsubscribe();
+    _failed = false;
+    final stream = provider.resolve(ImageConfiguration.empty);
+    final listener = ImageStreamListener(
+      _handleImage,
+      onError: _handleError,
+    );
+    _stream = stream;
+    _listener = listener;
+    _resolving = true;
+    stream.addListener(listener);
+    _resolving = false;
+  }
+
+  void _unsubscribe() {
+    final stream = _stream;
+    final listener = _listener;
+    if (stream != null && listener != null) {
+      stream.removeListener(listener);
+    }
+    _stream = null;
+    _listener = null;
+  }
+
+  void _handleImage(ImageInfo info, bool synchronousCall) {
+    final oldInfo = _imageInfo;
+    if (oldInfo != null && identical(oldInfo.image, info.image)) {
+      info.dispose();
+      return;
+    }
+    void apply() {
+      _shaderHolder.dispose();
+      _imageInfo = info;
+      _failed = false;
+      oldInfo?.dispose();
+    }
+
+    if (_resolving || synchronousCall) {
+      apply();
+    } else if (mounted) {
+      setState(apply);
+    } else {
+      info.dispose();
+    }
+  }
+
+  void _handleError(Object exception, StackTrace? stackTrace) {
+    void apply() {
+      _shaderHolder.dispose();
+      _imageInfo?.dispose();
+      _imageInfo = null;
+      _failed = true;
+    }
+
+    if (_resolving) {
+      apply();
+    } else if (mounted) {
+      setState(apply);
+    }
+  }
+
+  @override
+  void dispose() {
+    _unsubscribe();
+    _shaderHolder.dispose();
+    _imageInfo?.dispose();
+    _imageInfo = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) return widget.fallbackBuilder();
+    final image = _imageInfo?.image;
+    final painted = CustomPaint(
+      painter: _RoundedCoverPainter(
+        image: image,
+        shaderHolder: _shaderHolder,
+        hardcover: widget.hardcover,
+        borderRadius: widget.borderRadius,
+        filterQuality: widget.filterQuality,
+      ),
+    );
+    if (image != null) {
+      if (!widget.recordArrival ||
+          widget.disableAnims ||
+          CoverArrival.wasPresented(widget.identity) ||
+          CoverThumbnailCache.scrolling) {
+        if (widget.recordArrival) CoverArrival.markPresented(widget.identity);
+        return painted;
+      }
+    } else if (CoverThumbnailCache.scrolling) {
+      return painted;
+    }
+    final arrival = CoverArrival(
+      identity: widget.identity,
+      ready: image != null,
+      placeholder: ColoredBox(
+        color: widget.surfaceColor ?? Theme.of(context).colorScheme.surface,
+        child: const LoadingSkeleton(
+          layout: SkeletonLayout.cover,
+          label: '正在载入封面',
+        ),
+      ),
+      recordArrival: widget.recordArrival,
+      fade: widget.fadeIn,
+      child: painted,
+    );
+    return widget.hardcover
+        ? ClipRRect(borderRadius: widget.borderRadius, child: arrival)
+        : arrival;
+  }
+}
+
+class _RoundedCoverPainter extends CustomPainter {
+  const _RoundedCoverPainter({
+    required this.image,
+    required this.shaderHolder,
+    required this.hardcover,
+    required this.borderRadius,
+    required this.filterQuality,
+  });
+
+  final ui.Image? image;
+  final _CoverShaderHolder shaderHolder;
+  final bool hardcover;
+  final BorderRadius borderRadius;
+  final FilterQuality filterQuality;
+
+  static final _creasePaintCache = <int, Paint>{};
+
+  static Paint _creasePaintFor(double stripWidth) {
+    final key = (stripWidth * 2).round().clamp(1, 2000);
+    return _creasePaintCache.putIfAbsent(key, () {
+      if (_creasePaintCache.length >= 24) {
+        _creasePaintCache.remove(_creasePaintCache.keys.first);
+      }
+      return Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: NovelCover._spineCreaseColors,
+          stops: NovelCover._spineCreaseStops,
+        ).createShader(Rect.fromLTWH(0, 0, key / 2, 1));
+    });
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final rect = Offset.zero & size;
+    final img = image;
+    if (img != null && img.width > 0 && img.height > 0) {
+      final paint = shaderHolder.paintFor(img, size, filterQuality);
+      if (hardcover) {
+        canvas.drawRRect(borderRadius.toRRect(rect), paint);
+      } else {
+        canvas.drawRect(rect, paint);
+      }
+    }
+    if (hardcover) {
+      final stripW = size.width * 0.14;
+      if (stripW > 0) {
+        final creaseRect = Rect.fromLTWH(0, 0, stripW, size.height);
+        canvas.drawRRect(
+          RRect.fromRectAndCorners(
+            creaseRect,
+            topLeft: borderRadius.topLeft,
+            bottomLeft: borderRadius.bottomLeft,
+          ),
+          _creasePaintFor(stripW),
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RoundedCoverPainter oldDelegate) =>
+      !identical(oldDelegate.image, image) ||
+      oldDelegate.hardcover != hardcover ||
+      oldDelegate.borderRadius != borderRadius ||
+      oldDelegate.filterQuality != filterQuality;
+}
+
 /// Editorial right-to-left vertical Songti hardcover face for coverless books.
-class _HardcoverTypographicFace extends StatelessWidget {
+/// Renders live on its first frame (never blank) while asynchronously baking a
+/// GPU-backed `ui.Image` via `Picture.toImage` into a bounded LRU cache. Each
+/// mounted tile holds its own ref-counted `.clone()` so cache eviction or
+/// memory pressure can never dispose an image that is still on screen.
+class _HardcoverTypographicFace extends StatefulWidget {
   const _HardcoverTypographicFace({
     required this.title,
     required this.author,
@@ -2641,6 +3089,10 @@ class _HardcoverTypographicFace extends StatelessWidget {
     required this.height,
     required this.dark,
     this.borderRadius,
+    this.hardcover = true,
+    this.includeChrome = false,
+    this.pixelRatio = 2.0,
+    this.locale,
   });
 
   final String title;
@@ -2649,6 +3101,10 @@ class _HardcoverTypographicFace extends StatelessWidget {
   final double height;
   final bool dark;
   final BorderRadius? borderRadius;
+  final bool hardcover;
+  final bool includeChrome;
+  final double pixelRatio;
+  final Locale? locale;
 
   static const _serifFallback = <String>[
     'Noto Serif CJK SC',
@@ -2686,6 +3142,51 @@ class _HardcoverTypographicFace extends StatelessWidget {
 
   static const _maxRunsCache = 512;
   static final _runsCache = <String, List<String>>{};
+
+  static const _maxImageCache = 160;
+  static const _maxConcurrentBakes = 2;
+  static final _imageCache = <Object, ui.Image>{};
+  static final _pendingListeners = <Object, List<ValueChanged<ui.Image>>>{};
+  static final _bakeQueue = <({Object key, VoidCallback run})>[];
+  static int _activeBakes = 0;
+  static bool _memoryObserverAttached = false;
+
+  static void _ensureMemoryObserver() {
+    if (_memoryObserverAttached) return;
+    _memoryObserverAttached = true;
+    WidgetsBinding.instance.addObserver(_TypographicCacheObserver());
+  }
+
+  static ui.Image? _peekClone(Object key) {
+    final hit = _imageCache.remove(key);
+    if (hit == null) return null;
+    _imageCache[key] = hit;
+    return hit.clone();
+  }
+
+  static void clearImageCache() {
+    if (_imageCache.isEmpty) return;
+    final values = List<ui.Image>.of(_imageCache.values);
+    _imageCache.clear();
+    // Mounted widgets own independent .clone() handles, so releasing cache
+    // ownership is immediately safe.
+    for (final img in values) {
+      img.dispose();
+    }
+  }
+
+  static void _pumpBakes() {
+    while (_activeBakes < _maxConcurrentBakes && _bakeQueue.isNotEmpty) {
+      final job = _bakeQueue.removeLast();
+      final listeners = _pendingListeners[job.key];
+      if (listeners == null || listeners.isEmpty) {
+        _pendingListeners.remove(job.key);
+        continue;
+      }
+      _activeBakes++;
+      job.run();
+    }
+  }
 
   static String _verticalGlyph(String glyph) => switch (glyph) {
     '（' || '(' => '︵',
@@ -2776,23 +3277,35 @@ class _HardcoverTypographicFace extends StatelessWidget {
     return frozen;
   }
 
-  Widget _column(
+  static _VerticalColumnLayout _layoutColumn(
     List<String> runs,
     int start,
     int end,
-    TextStyle style, {
+    TextStyle style,
+    Locale locale, {
     bool ellipsize = false,
   }) {
-    final widgets = <Widget>[];
+    final pieces = <_VerticalPiece>[];
     final upright = StringBuffer();
+    final fontSize = style.fontSize ?? 12.0;
+
     void flushUpright() {
       if (upright.isEmpty) return;
-      widgets.add(
-        Text(
-          upright.toString(),
-          textScaler: TextScaler.noScaling,
-          textAlign: TextAlign.center,
-          style: style,
+      final painter = TextPainter(
+        text: TextSpan(text: upright.toString(), style: style),
+        textAlign: TextAlign.center,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: locale,
+      )..layout();
+      pieces.add(
+        _VerticalPiece(
+          painter: painter,
+          rotated: false,
+          padTop: 0,
+          padBottom: 0,
+          width: painter.width,
+          height: painter.height,
         ),
       );
       upright.clear();
@@ -2802,20 +3315,25 @@ class _HardcoverTypographicFace extends StatelessWidget {
       final run = runs[i];
       if (_isLatinRun(run)) {
         flushUpright();
-        widgets.add(
-          Padding(
-            padding: EdgeInsets.symmetric(
-              vertical: (style.fontSize ?? 12) * .08,
-            ),
-            child: RotatedBox(
-              quarterTurns: 1,
-              child: Text(
-                run.characters.length > 8 ? '${run.characters.take(7)}…' : run,
-                textScaler: TextScaler.noScaling,
-                maxLines: 1,
-                style: style.copyWith(height: 1.05),
-              ),
-            ),
+        final text = run.characters.length > 8
+            ? '${run.characters.take(7)}…'
+            : run;
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: style.copyWith(height: 1.05)),
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.noScaling,
+          locale: locale,
+          maxLines: 1,
+        )..layout();
+        final pad = fontSize * .08;
+        pieces.add(
+          _VerticalPiece(
+            painter: painter,
+            rotated: true,
+            padTop: pad,
+            padBottom: pad,
+            width: painter.height,
+            height: painter.width,
           ),
         );
       } else {
@@ -2825,36 +3343,94 @@ class _HardcoverTypographicFace extends StatelessWidget {
     }
     flushUpright();
     if (ellipsize) {
-      widgets.add(
-        Padding(
-          padding: EdgeInsets.only(top: (style.fontSize ?? 12) * .12),
-          child: RotatedBox(
-            quarterTurns: 1,
-            child: Text(
-              '…',
-              textScaler: TextScaler.noScaling,
-              maxLines: 1,
-              style: style.copyWith(height: 1.0),
-            ),
-          ),
+      final painter = TextPainter(
+        text: TextSpan(text: '…', style: style.copyWith(height: 1.0)),
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+        locale: locale,
+        maxLines: 1,
+      )..layout();
+      pieces.add(
+        _VerticalPiece(
+          painter: painter,
+          rotated: true,
+          padTop: fontSize * .12,
+          padBottom: 0,
+          width: painter.height,
+          height: painter.width,
         ),
       );
     }
-    if (widgets.length == 1) return widgets.first;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: widgets,
+
+    var colWidth = 0.0;
+    var colHeight = 0.0;
+    for (final p in pieces) {
+      if (p.width > colWidth) colWidth = p.width;
+      colHeight += p.padTop + p.height + p.padBottom;
+    }
+    return _VerticalColumnLayout(
+      pieces: pieces,
+      width: colWidth,
+      height: colHeight,
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final titleRuns = _verticalRuns(appText(context, title));
-    final subtitleText = author.trim();
+  static void _paintColumn(
+    Canvas canvas,
+    _VerticalColumnLayout col,
+    double left,
+    double top,
+  ) {
+    var y = top;
+    for (final p in col.pieces) {
+      y += p.padTop;
+      final cx = left + (col.width - p.width) * 0.5;
+      if (p.rotated) {
+        // quarterTurns: 1 rotates 90° clockwise around the piece box.
+        canvas.save();
+        canvas.translate(cx + p.width, y);
+        canvas.rotate(math.pi / 2);
+        p.painter.paint(canvas, Offset.zero);
+        canvas.restore();
+      } else {
+        p.painter.paint(canvas, Offset(cx, y));
+      }
+      y += p.height + p.padBottom;
+    }
+  }
+
+  /// Paints the typographic cover onto [canvas] and returns created
+  /// [TextPainter]s so callers can dispose them AFTER `endRecording()` or live
+  /// paint completes.
+  static List<TextPainter> _paintFace(
+    Canvas canvas, {
+    required double width,
+    required double height,
+    required bool dark,
+    required BorderRadius? borderRadius,
+    required bool hardcover,
+    required bool includeChrome,
+    required String displayTitle,
+    required String displayAuthor,
+    required Locale locale,
+  }) {
+    final painters = <TextPainter>[];
+    final rect = Rect.fromLTWH(0, 0, width, height);
+    final radius = borderRadius;
+    final bgPaint = Paint()
+      ..shader = (dark ? _darkGradient : _lightGradient).createShader(rect)
+      ..isAntiAlias = true;
+    if (radius != null && radius != BorderRadius.zero) {
+      canvas.drawRRect(radius.toRRect(rect), bgPaint);
+    } else {
+      canvas.drawRect(rect, bgPaint);
+    }
+
+    final titleRuns = _verticalRuns(displayTitle);
+    final subtitleText = displayAuthor.trim();
     final showSubtitle = width >= 58 && subtitleText.isNotEmpty;
     final subtitleRuns = showSubtitle
-        ? _verticalRuns(appText(context, subtitleText))
+        ? _verticalRuns(subtitleText)
         : const <String>[];
 
     final maxPerColumn = width < 68 ? 6 : 7;
@@ -2899,65 +3475,469 @@ class _HardcoverTypographicFace extends StatelessWidget {
     final colGap = (width * .040).clamp(2.5, 7.0);
     final subGap = (width * .055).clamp(3.5, 9.0);
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: borderRadius,
-        gradient: dark ? _darkGradient : _lightGradient,
-      ),
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          width * .16,
-          height * .11,
-          width * .135,
-          height * .12,
+    final columns = <({
+      _VerticalColumnLayout layout,
+      double topOffset,
+      double gapAfter,
+    })>[];
+    if (subtitleRuns.isNotEmpty) {
+      columns.add((
+        layout: _layoutColumn(
+          subtitleRuns,
+          0,
+          math.min(subtitleRuns.length, 8),
+          subtitleStyle,
+          locale,
+          ellipsize: subtitleRuns.length > 8,
         ),
-        child: Align(
-          alignment: Alignment.topRight,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.topRight,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (subtitleRuns.isNotEmpty) ...[
-                  Padding(
-                    padding: EdgeInsets.only(top: titleSize * .14),
-                    child: _column(
-                      subtitleRuns,
-                      0,
-                      math.min(subtitleRuns.length, 8),
-                      subtitleStyle,
-                      ellipsize: subtitleRuns.length > 8,
-                    ),
-                  ),
-                  SizedBox(width: subGap),
-                ],
-                if (secondEnd > firstEnd) ...[
-                  _column(
-                    titleRuns,
-                    firstEnd,
-                    secondEnd,
-                    titleStyle,
-                    ellipsize: overflowed,
-                  ),
-                  SizedBox(width: colGap),
-                ],
-                if (firstEnd > 0)
-                  _column(
-                    titleRuns,
-                    0,
-                    firstEnd,
-                    titleStyle,
-                    ellipsize: !allowTwoColumns && overflowed,
-                  ),
-              ],
+        topOffset: titleSize * .14,
+        gapAfter: subGap,
+      ));
+    }
+    if (secondEnd > firstEnd) {
+      columns.add((
+        layout: _layoutColumn(
+          titleRuns,
+          firstEnd,
+          secondEnd,
+          titleStyle,
+          locale,
+          ellipsize: overflowed,
+        ),
+        topOffset: 0,
+        gapAfter: colGap,
+      ));
+    }
+    if (firstEnd > 0) {
+      columns.add((
+        layout: _layoutColumn(
+          titleRuns,
+          0,
+          firstEnd,
+          titleStyle,
+          locale,
+          ellipsize: !allowTwoColumns && overflowed,
+        ),
+        topOffset: 0,
+        gapAfter: 0,
+      ));
+    }
+
+    if (columns.isNotEmpty) {
+      var rowW = 0.0;
+      var rowH = 0.0;
+      for (var i = 0; i < columns.length; i++) {
+        final col = columns[i];
+        rowW += col.layout.width;
+        if (i + 1 < columns.length) rowW += col.gapAfter;
+        final h = col.topOffset + col.layout.height;
+        if (h > rowH) rowH = h;
+      }
+
+      final padLeft = width * .16;
+      final padTop = height * .11;
+      final padRight = width * .135;
+      final padBottom = height * .12;
+      final availW = math.max(1.0, width - padLeft - padRight);
+      final availH = math.max(1.0, height - padTop - padBottom);
+      final scale = (rowW > 0 && rowH > 0)
+          ? math.min(1.0, math.min(availW / rowW, availH / rowH))
+          : 1.0;
+
+      canvas.save();
+      // Alignment.topRight inside padding box.
+      canvas.translate(width - padRight - rowW * scale, padTop);
+      if (scale != 1.0) canvas.scale(scale, scale);
+      var x = 0.0;
+      for (var i = 0; i < columns.length; i++) {
+        final col = columns[i];
+        _paintColumn(canvas, col.layout, x, col.topOffset);
+        x += col.layout.width;
+        if (i + 1 < columns.length) x += col.gapAfter;
+      }
+      canvas.restore();
+      for (final col in columns) {
+        for (final piece in col.layout.pieces) {
+          painters.add(piece.painter);
+        }
+      }
+    }
+
+    if (includeChrome && hardcover) {
+      final stripW = width * 0.14;
+      if (stripW > 0) {
+        final creaseRect = Rect.fromLTWH(0, 0, stripW, height);
+        final creasePaint = Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: NovelCover._spineCreaseColors,
+            stops: NovelCover._spineCreaseStops,
+          ).createShader(creaseRect);
+        if (radius != null && radius != BorderRadius.zero) {
+          canvas.drawRRect(
+            RRect.fromRectAndCorners(
+              creaseRect,
+              topLeft: radius.topLeft,
+              bottomLeft: radius.bottomLeft,
             ),
-          ),
-        ),
+            creasePaint,
+          );
+        } else {
+          canvas.drawRect(creaseRect, creasePaint);
+        }
+      }
+      final borderPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.65
+        ..color = Colors.white.withValues(alpha: dark ? .15 : .09)
+        ..isAntiAlias = true;
+      final insetRect = rect.deflate(0.325);
+      if (radius != null && radius != BorderRadius.zero) {
+        canvas.drawRRect(radius.toRRect(insetRect), borderPaint);
+      } else {
+        canvas.drawRect(insetRect, borderPaint);
+      }
+    }
+    return painters;
+  }
+
+  @override
+  State<_HardcoverTypographicFace> createState() =>
+      _HardcoverTypographicFaceState();
+}
+
+class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
+  ui.Image? _image;
+  Object? _activeKey;
+  ValueChanged<ui.Image>? _listener;
+  Locale _resolvedLocale = const Locale('zh', 'CN');
+  String _displayTitle = '';
+  String _displayAuthor = '';
+  bool _initialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _HardcoverTypographicFace._ensureMemoryObserver();
+    if (widget.locale != null) {
+      _resolvedLocale = widget.locale!;
+      _initialized = true;
+      _sync();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextLocale =
+        widget.locale ??
+        Localizations.maybeLocaleOf(context) ??
+        const Locale('zh', 'CN');
+    if (!_initialized || _resolvedLocale != nextLocale) {
+      _resolvedLocale = nextLocale;
+      _initialized = true;
+      _sync();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_HardcoverTypographicFace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.locale != null) _resolvedLocale = widget.locale!;
+    _sync();
+  }
+
+  void _detachListener() {
+    final key = _activeKey;
+    final listener = _listener;
+    if (key != null && listener != null) {
+      final list = _HardcoverTypographicFace._pendingListeners[key];
+      list?.remove(listener);
+      if (list != null && list.isEmpty) {
+        _HardcoverTypographicFace._pendingListeners.remove(key);
+      }
+    }
+    _listener = null;
+  }
+
+  void _sync() {
+    final displayTitle = ChineseText.convert(widget.title, _resolvedLocale);
+    final displayAuthor = ChineseText.convert(widget.author, _resolvedLocale);
+    final dpr = ((widget.pixelRatio.clamp(1.0, 2.25) * 4).round() / 4.0);
+    final qw = (widget.width * 2).round();
+    final qh = (widget.height * 2).round();
+    final key = (
+      displayTitle,
+      displayAuthor,
+      qw,
+      qh,
+      widget.dark,
+      widget.hardcover,
+      widget.includeChrome,
+      widget.borderRadius,
+      dpr,
+      _resolvedLocale.toLanguageTag(),
+    );
+    _displayTitle = displayTitle;
+    _displayAuthor = displayAuthor;
+    if (_activeKey == key && (_image != null || _listener != null)) return;
+
+    _detachListener();
+    _image?.dispose();
+    _image = null;
+    _activeKey = key;
+
+    final cached = _HardcoverTypographicFace._peekClone(key);
+    if (cached != null) {
+      _image = cached;
+      return;
+    }
+
+    // Queue an async Picture.toImage() bake after frame 0 paints live text so
+    // Impeller rasterizes CJK glyphs cleanly without toImageSync atlas races.
+    void onReady(ui.Image bakedClone) {
+      if (!mounted || _activeKey != key) {
+        bakedClone.dispose();
+        return;
+      }
+      _listener = null;
+      setState(() {
+        _image?.dispose();
+        _image = bakedClone;
+      });
+    }
+
+    _listener = onReady;
+    final listeners = _HardcoverTypographicFace._pendingListeners[key];
+    if (listeners != null) {
+      listeners.add(onReady);
+      return;
+    }
+    _HardcoverTypographicFace._pendingListeners[key] = [onReady];
+
+    final w = widget.width;
+    final h = widget.height;
+    final dark = widget.dark;
+    final borderRadius = widget.borderRadius;
+    final hardcover = widget.hardcover;
+    final includeChrome = widget.includeChrome;
+    final locale = _resolvedLocale;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final waiting = _HardcoverTypographicFace._pendingListeners[key];
+      if (waiting == null || waiting.isEmpty) return;
+      _HardcoverTypographicFace._bakeQueue.add((
+        key: key,
+        run: () {
+          unawaited(() async {
+            final pixelW = math.max(1, (w * dpr).round());
+            final pixelH = math.max(1, (h * dpr).round());
+            final recorder = ui.PictureRecorder();
+            final canvas = Canvas(
+              recorder,
+              Rect.fromLTWH(0, 0, pixelW.toDouble(), pixelH.toDouble()),
+            );
+            canvas.save();
+            canvas.scale(pixelW / w, pixelH / h);
+            final painters = _HardcoverTypographicFace._paintFace(
+              canvas,
+              width: w,
+              height: h,
+              dark: dark,
+              borderRadius: borderRadius,
+              hardcover: hardcover,
+              includeChrome: includeChrome,
+              displayTitle: displayTitle,
+              displayAuthor: displayAuthor,
+              locale: locale,
+            );
+            canvas.restore();
+            final picture = recorder.endRecording();
+            for (final painter in painters) {
+              painter.dispose();
+            }
+            ui.Image? baked;
+            try {
+              baked = await picture.toImage(pixelW, pixelH);
+            } catch (_) {
+              baked = null;
+            } finally {
+              picture.dispose();
+            }
+            try {
+              final callbacks =
+                  _HardcoverTypographicFace._pendingListeners.remove(key) ??
+                  const <ValueChanged<ui.Image>>[];
+              if (baked != null) {
+                final existing = _HardcoverTypographicFace._imageCache.remove(
+                  key,
+                );
+                existing?.dispose();
+                while (_HardcoverTypographicFace._imageCache.length >=
+                    _HardcoverTypographicFace._maxImageCache) {
+                  final oldestKey =
+                      _HardcoverTypographicFace._imageCache.keys.first;
+                  _HardcoverTypographicFace._imageCache
+                      .remove(oldestKey)
+                      ?.dispose();
+                }
+                _HardcoverTypographicFace._imageCache[key] = baked;
+                for (final cb in callbacks) {
+                  cb(baked.clone());
+                }
+              }
+            } finally {
+              _HardcoverTypographicFace._activeBakes--;
+              _HardcoverTypographicFace._pumpBakes();
+            }
+          }());
+        },
+      ));
+      _HardcoverTypographicFace._pumpBakes();
+    });
+  }
+
+  @override
+  void dispose() {
+    _detachListener();
+    _image?.dispose();
+    _image = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final image = _image;
+    if (image != null) {
+      return CustomPaint(painter: _TypographicCoverImagePainter(image));
+    }
+    return CustomPaint(
+      painter: _LiveTypographicCoverPainter(
+        width: widget.width,
+        height: widget.height,
+        dark: widget.dark,
+        borderRadius: widget.borderRadius,
+        hardcover: widget.hardcover,
+        includeChrome: widget.includeChrome,
+        displayTitle: _displayTitle,
+        displayAuthor: _displayAuthor,
+        locale: _resolvedLocale,
       ),
     );
   }
+}
+
+class _LiveTypographicCoverPainter extends CustomPainter {
+  const _LiveTypographicCoverPainter({
+    required this.width,
+    required this.height,
+    required this.dark,
+    required this.borderRadius,
+    required this.hardcover,
+    required this.includeChrome,
+    required this.displayTitle,
+    required this.displayAuthor,
+    required this.locale,
+  });
+
+  final double width;
+  final double height;
+  final bool dark;
+  final BorderRadius? borderRadius;
+  final bool hardcover;
+  final bool includeChrome;
+  final String displayTitle;
+  final String displayAuthor;
+  final Locale locale;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final painters = _HardcoverTypographicFace._paintFace(
+      canvas,
+      width: size.width,
+      height: size.height,
+      dark: dark,
+      borderRadius: borderRadius,
+      hardcover: hardcover,
+      includeChrome: includeChrome,
+      displayTitle: displayTitle,
+      displayAuthor: displayAuthor,
+      locale: locale,
+    );
+    for (final painter in painters) {
+      painter.dispose();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LiveTypographicCoverPainter oldDelegate) =>
+      oldDelegate.displayTitle != displayTitle ||
+      oldDelegate.displayAuthor != displayAuthor ||
+      oldDelegate.dark != dark ||
+      oldDelegate.hardcover != hardcover ||
+      oldDelegate.includeChrome != includeChrome ||
+      oldDelegate.borderRadius != borderRadius ||
+      oldDelegate.locale != locale;
+}
+
+class _TypographicCacheObserver with WidgetsBindingObserver {
+  @override
+  void didHaveMemoryPressure() => _HardcoverTypographicFace.clearImageCache();
+}
+
+class _VerticalPiece {
+  const _VerticalPiece({
+    required this.painter,
+    required this.rotated,
+    required this.padTop,
+    required this.padBottom,
+    required this.width,
+    required this.height,
+  });
+
+  final TextPainter painter;
+  final bool rotated;
+  final double padTop;
+  final double padBottom;
+  final double width;
+  final double height;
+}
+
+class _VerticalColumnLayout {
+  const _VerticalColumnLayout({
+    required this.pieces,
+    required this.width,
+    required this.height,
+  });
+
+  final List<_VerticalPiece> pieces;
+  final double width;
+  final double height;
+}
+
+class _TypographicCoverImagePainter extends CustomPainter {
+  const _TypographicCoverImagePainter(this.image);
+
+  final ui.Image image;
+
+  static final _paint = Paint()..filterQuality = FilterQuality.low;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    canvas.drawImageRect(
+      image,
+      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+      Offset.zero & size,
+      _paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_TypographicCoverImagePainter oldDelegate) =>
+      !identical(oldDelegate.image, image);
 }
 
 /// Extends grayscale cover luminance behind floating controls.

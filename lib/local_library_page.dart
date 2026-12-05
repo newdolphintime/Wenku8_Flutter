@@ -9,6 +9,7 @@ import 'app_search_field.dart';
 import 'archive_carousel.dart';
 import 'book_collection_layout.dart';
 import 'book_collection_grid.dart';
+import 'book_scroll_anchor.dart';
 import 'book_collection_view_options.dart';
 import 'book_collection_region_toolbar.dart';
 import 'book_shelf_content_preferences.dart';
@@ -150,6 +151,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   BookSync? _sync;
   LocalLibraryPreferences? _organization;
   final _gridViewport = ValueNotifier<BookGridViewport?>(null);
+  final _scrollAnchor = BookScrollAnchor(
+    storageKey: 'local_library_scroll_anchor_v1',
+  );
+  bool _pendingResumeScan = false;
   String? _error;
   bool _importing = false;
   (int, int)? _importProgress;
@@ -332,8 +337,18 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      _importer.scanOnEntry(context, resumed: true);
+    if (!mounted) return;
+    final scroll = PrimaryScrollController.maybeOf(context);
+    _scrollAnchor.onLifecycleState(state, controller: scroll);
+    if (state == AppLifecycleState.resumed) {
+      // Defer resume folder scanning while scrolled down so returning from
+      // multitasking never flashes an import banner or shifts visible books.
+      if (_scrollAnchor.currentPixels > 48) {
+        _pendingResumeScan = true;
+      } else {
+        _pendingResumeScan = false;
+        _importer.scanOnEntry(context, resumed: true);
+      }
     }
   }
 
@@ -409,6 +424,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
+      unawaited(_scrollAnchor.loadPersisted(prefs));
       final organization = widget.state.organization;
       if (_organization != organization) {
         _organization?.removeListener(_invalidateBooks);
@@ -827,6 +843,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     if (widget.cloudSettings == null) _cloudSources.dispose();
     _search.dispose();
     _gridViewport.dispose();
+    _scrollAnchor.dispose();
     _searchFocus.dispose();
     super.dispose();
   }
@@ -858,6 +875,18 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               // A carousel is a featured view, not a replacement for the index.
               // Every filtered book remains reachable in the same complete list.
               final rows = books;
+              final primaryScroll = PrimaryScrollController.maybeOf(context);
+              _scrollAnchor.updateList(
+                [for (final b in rows) b.id],
+                scopeKey: (
+                  organization?.selected,
+                  organization?.readingFilter,
+                  organization?.sort,
+                  _search.text,
+                  grid,
+                ),
+                controller: primaryScroll,
+              );
               return LoadedContentSequence(
                 generation: (
                   organization?.selected,
@@ -868,7 +897,23 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                   shelf,
                   grid,
                 ),
-                child: CustomScrollView(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    _scrollAnchor.handleScrollNotification(
+                      notification,
+                      controller: primaryScroll,
+                    );
+                    if (_pendingResumeScan &&
+                        notification is ScrollEndNotification &&
+                        notification.depth == 0 &&
+                        notification.metrics.axis == Axis.vertical &&
+                        notification.metrics.pixels <= 24) {
+                      _pendingResumeScan = false;
+                      _importer.scanOnEntry(context, resumed: true);
+                    }
+                    return false;
+                  },
+                  child: CustomScrollView(
                   key: const PageStorageKey('local-library'),
                   clipBehavior: LibraryReflowScope.clipOf(context),
                   cacheExtent: BookCollectionLayout.cacheExtentFor(
@@ -1051,6 +1096,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                             ? MediaQuery.paddingOf(context).bottom + 32
                             : DockLayout.scrollPaddingOf(context),
                         onGridViewport: (v) => _gridViewport.value = v,
+                        onCollectionMetrics: (m) => _scrollAnchor.updateMetrics(
+                          m,
+                          controller: primaryScroll,
+                        ),
                         itemCount: rows.length,
                         itemBuilder: (context, index) {
                           final book = rows[index],
@@ -1068,14 +1117,29 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                                     coverHeroTag: tag,
                                     onTap: () => _open(book, tag),
                                     progress: _gridProgress(book),
-                                    trailing: GlassIconButton.custom(
+                                    trailing: Semantics(
+                                      button: true,
                                       label: '整理 ${book.title}',
-                                      onPressed: () => _bookMenu(book),
-                                      liveGlass: false,
-                                      transparent: true,
-                                      child: const ArchiveIcon(
-                                        CupertinoIcons.ellipsis,
-                                        size: 18,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          AppHaptics.play(
+                                            context,
+                                            HapticCue.action,
+                                          );
+                                          _bookMenu(book);
+                                        },
+                                        child: const SizedBox(
+                                          width: 38,
+                                          height: 32,
+                                          child: Align(
+                                            alignment: Alignment.centerRight,
+                                            child: ArchiveIcon(
+                                              CupertinoIcons.ellipsis,
+                                              size: 18,
+                                            ),
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   )
@@ -1103,6 +1167,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                     ),
                   ],
                 ),
+              ),
               );
             },
           ),

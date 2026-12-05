@@ -35,6 +35,10 @@ class LocalBookImportWarningCover extends StatelessWidget {
   final double width;
   final Widget child;
 
+  static bool hasWarning(int bookId) =>
+      isLocalBook(bookId) &&
+      (LocalBookMedia.importWarnings?.hasImportIssues(bookId) ?? false);
+
   @override
   Widget build(BuildContext context) {
     if (!isLocalBook(book.id)) return child;

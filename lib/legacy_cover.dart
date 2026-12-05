@@ -17,8 +17,8 @@ abstract final class LegacyCover {
 class LegacyCoverCache {
   LegacyCoverCache({
     required this.request,
-    this.maxBytes = 16 * 1024 * 1024,
-    this.maxEntries = 256,
+    this.maxBytes = 32 * 1024 * 1024,
+    this.maxEntries = 512,
     this.retryDelay = const Duration(seconds: 30),
     DateTime Function()? now,
   }) : now = now ?? DateTime.now,

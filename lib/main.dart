@@ -11,6 +11,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_ui.dart';
+import 'cover_thumbnail_cache.dart';
 import 'app_interactions.dart';
 import 'app_window_insets.dart';
 import 'app_licenses.dart';
@@ -57,6 +58,7 @@ import 'reading_moments_ui.dart';
 
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
+  unawaited(CoverThumbnailCache.warmGlowColors());
   if (kProfileMode) {
     developer.registerExtension('ext.wenku.gridLayout', (method, params) async {
       BookCollectionLayout.optimizedGrid.value = params['enabled'] != 'false';
