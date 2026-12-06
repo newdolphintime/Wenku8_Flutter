@@ -104,12 +104,25 @@ class BookGridTile extends StatelessWidget {
     BuildContext context, {
     double? height,
     Locale? locale,
+    bool? needsTraditional,
     Color? mutedColor,
+    TextStyle? footerStyle,
   }) {
     final effectiveLocale =
         locale ?? Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
-    final effectiveMuted =
-        mutedColor ?? Theme.of(context).colorScheme.onSurfaceVariant;
+    final effectiveStyle =
+        footerStyle ??
+        TextStyle(
+          fontSize: 11.5,
+          height: 1.4,
+          fontWeight: FontWeight.w400,
+          color: mutedColor ?? Theme.of(context).colorScheme.onSurfaceVariant,
+        );
+    final progressText = progress == null
+        ? null
+        : (needsTraditional ?? true)
+        ? ChineseText.convert(progress!, effectiveLocale)
+        : progress!;
     return SizedBox(
       key: ValueKey('grid-metadata-${book.id}'),
       height: height,
@@ -119,24 +132,16 @@ class BookGridTile extends StatelessWidget {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () => _handleOpenTap(context),
-              child: SizedBox(
-                height: height,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: progress == null
-                      ? const SizedBox.shrink()
-                      : Text(
-                          ChineseText.convert(progress!, effectiveLocale),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            height: 1.4,
-                            fontWeight: FontWeight.w400,
-                            color: effectiveMuted,
-                          ),
-                        ),
-                ),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: progressText == null
+                    ? const SizedBox.shrink()
+                    : Text(
+                        progressText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: effectiveStyle,
+                      ),
               ),
             ),
           ),
@@ -147,8 +152,8 @@ class BookGridTile extends StatelessWidget {
     );
   }
 
-  Widget _title(Locale locale) => Text(
-    ChineseText.convert(book.title, locale),
+  Widget _title(Locale locale, {bool needsTraditional = true}) => Text(
+    needsTraditional ? ChineseText.convert(book.title, locale) : book.title,
     maxLines: 2,
     overflow: TextOverflow.ellipsis,
     style: _titleStyle,
@@ -161,19 +166,30 @@ class BookGridTile extends StatelessWidget {
     required double rowHeight,
     required double titleHeight,
     required double footerHeight,
+    bool? dark,
+    Color? surfaceColor,
+    Color? mutedColor,
+    TextStyle? footerStyle,
+    Locale? locale,
+    bool? needsTraditional,
+    bool? disableAnimations,
+    double? devicePixelRatio,
   }) {
-    // Hoist shared InheritedWidget lookups once per card instead of repeating
-    // them across cover, glow, title, and footer subtrees.
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final colors = theme.colorScheme;
-    final locale =
-        Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    final decodePixelRatio = novelCoverEffectivePixelRatio(
-      width,
-      MediaQuery.devicePixelRatioOf(context),
-    );
+    // Reuse hoisted per-grid values when provided by BookCollectionSliver;
+    // fall back to local InheritedWidget lookups for standalone callers.
+    final resolvedDark =
+        dark ?? Theme.of(context).brightness == Brightness.dark;
+    final resolvedSurface =
+        surfaceColor ?? Theme.of(context).colorScheme.surface;
+    final resolvedMuted =
+        mutedColor ?? Theme.of(context).colorScheme.onSurfaceVariant;
+    final resolvedLocale =
+        locale ?? Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
+    final resolvedDisableAnims =
+        disableAnimations ?? MediaQuery.disableAnimationsOf(context);
+    final resolvedDpr =
+        devicePixelRatio ?? MediaQuery.devicePixelRatioOf(context);
+    final decodePixelRatio = novelCoverEffectivePixelRatio(width, resolvedDpr);
     final openHeight = coverHeight + 10 + titleHeight;
     return SizedBox(
       height: rowHeight,
@@ -201,11 +217,11 @@ class BookGridTile extends StatelessWidget {
                       context,
                       width,
                       coverHeight,
-                      dark: dark,
-                      surfaceColor: colors.surface,
-                      disableAnimations: disableAnimations,
+                      dark: resolvedDark,
+                      surfaceColor: resolvedSurface,
+                      disableAnimations: resolvedDisableAnims,
                       decodePixelRatio: decodePixelRatio,
-                      locale: locale,
+                      locale: resolvedLocale,
                       flat: true,
                     ),
                   ),
@@ -214,7 +230,10 @@ class BookGridTile extends StatelessWidget {
                     right: 0,
                     top: coverHeight + 10,
                     height: titleHeight,
-                    child: _title(locale),
+                    child: _title(
+                      resolvedLocale,
+                      needsTraditional: needsTraditional ?? true,
+                    ),
                   ),
                 ],
               ),
@@ -228,8 +247,10 @@ class BookGridTile extends StatelessWidget {
             child: _metadata(
               context,
               height: footerHeight,
-              locale: locale,
-              mutedColor: colors.onSurfaceVariant,
+              locale: resolvedLocale,
+              needsTraditional: needsTraditional,
+              mutedColor: resolvedMuted,
+              footerStyle: footerStyle,
             ),
           ),
         ],
@@ -274,6 +295,27 @@ class BookGridTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (BookCollectionLayout.optimizedGrid.value) {
+      final resolved = BookCollectionLayout.resolvedTileOf(context);
+      if (resolved != null) {
+        return _fixedTile(
+          context,
+          width: resolved.width,
+          coverHeight: resolved.coverHeight,
+          rowHeight: resolved.rowHeight,
+          titleHeight: resolved.titleHeight,
+          footerHeight: resolved.footerHeight,
+          dark: resolved.dark,
+          surfaceColor: resolved.surfaceColor,
+          mutedColor: resolved.mutedColor,
+          footerStyle: resolved.footerStyle,
+          locale: resolved.locale,
+          needsTraditional: resolved.needsTraditional,
+          disableAnimations: resolved.disableAnimations,
+          devicePixelRatio: resolved.devicePixelRatio,
+        );
+      }
+    }
     final geometry = BookGridScope.of(context);
     if (geometry?.fixed == true) {
       if (BookCollectionLayout.optimizedGrid.value) {

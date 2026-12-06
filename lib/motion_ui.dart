@@ -1185,6 +1185,13 @@ class LoadedContentSequence extends StatefulWidget {
   final int firstIndex;
   final Widget child;
 
+  /// Subscribes once at a container/list level so child [LoadedContentItem]s
+  /// can receive [animation] directly without registering an InheritedWidget
+  /// dependency per scrolling tile.
+  static Animation<double>? animationOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_LoadedSequenceScope>()
+      ?.animation;
+
   @override
   State<LoadedContentSequence> createState() => _LoadedContentSequenceState();
 }

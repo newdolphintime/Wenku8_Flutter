@@ -44,6 +44,7 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
   final bool _previousEnabled;
   final Duration _previousOffset;
   final Set<int> _touches = {};
+  bool _highRefresh = false;
   bool? _pendingResampling;
   Duration? _pendingOffset;
   bool _disposed = false;
@@ -53,6 +54,7 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
     final refreshHz = view?.display.refreshRate ?? 60.0;
     final useResampling = shouldEnableFlutterTouchResampling(refreshHz);
     final offset = touchSamplingOffset(refreshHz);
+    _highRefresh = !useResampling;
     // A refresh-mode change during contact must not shift the sampling time
     // underneath a finger. Apply it once all touch contacts have ended.
     if (_touches.isEmpty) {
@@ -69,7 +71,13 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
   void _pointer(PointerEvent event) {
     if (event.kind != PointerDeviceKind.touch) return;
     if (event is PointerDownEvent) {
+      final firstTouch = _touches.isEmpty;
       _touches.add(event.pointer);
+      if (firstTouch && _highRefresh) {
+        // Wake VSYNC and LTPO refresh ramp on touch-down before the finger
+        // crosses kTouchSlop so the first drag frame lands at full rate.
+        binding.scheduleFrame();
+      }
     } else if (event is PointerUpEvent || event is PointerCancelEvent) {
       _touches.remove(event.pointer);
       if (_touches.isEmpty) {
@@ -109,4 +117,65 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
     binding.resamplingEnabled = _previousEnabled;
     binding.samplingOffset = _previousOffset;
   }
+}
+
+/// Keeps active touch drags across the app aligned to 90–120+ Hz VSYNC cadence
+/// on Android by reserving the next vsync while drag deltas are arriving.
+/// Expires automatically after a single frame once the finger pauses or lifts.
+class HighRefreshDragPacer extends StatefulWidget {
+  const HighRefreshDragPacer({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<HighRefreshDragPacer> createState() => _HighRefreshDragPacerState();
+}
+
+class _HighRefreshDragPacerState extends State<HighRefreshDragPacer> {
+  static final _isAndroid =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  int? _nextDragFrame;
+
+  void _cancelPending() {
+    final pending = _nextDragFrame;
+    if (pending != null) {
+      WidgetsBinding.instance.cancelFrameCallbackWithId(pending);
+      _nextDragFrame = null;
+    }
+  }
+
+  bool _handleScroll(ScrollNotification event) {
+    if (!_isAndroid) return false;
+    final binding = WidgetsBinding.instance;
+    final refreshHz =
+        binding.platformDispatcher.implicitView?.display.refreshRate ?? 60.0;
+    if (refreshHz < 75.0) {
+      _cancelPending();
+      return false;
+    }
+    if (event is ScrollUpdateNotification) {
+      if (event.dragDetails != null && (event.scrollDelta ?? 0) != 0) {
+        _nextDragFrame ??= binding.scheduleFrameCallback((_) {
+          _nextDragFrame = null;
+          if (mounted) binding.scheduleFrame();
+        });
+      } else if (event.dragDetails == null) {
+        _cancelPending();
+      }
+    } else if (event is ScrollEndNotification) {
+      _cancelPending();
+    }
+    return false;
+  }
+
+  @override
+  void dispose() {
+    _cancelPending();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => NotificationListener<ScrollNotification>(
+    onNotification: _handleScroll,
+    child: widget.child,
+  );
 }

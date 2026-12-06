@@ -68,7 +68,6 @@ Future<void> main() async {
   if (imageCache.maximumSizeBytes < targetCacheBytes) {
     imageCache.maximumSizeBytes = targetCacheBytes;
   }
-  unawaited(CoverThumbnailCache.warmGlowColors());
   if (kProfileMode) {
     developer.registerExtension('ext.wenku.gridLayout', (method, params) async {
       BookCollectionLayout.optimizedGrid.value = params['enabled'] != 'false';
@@ -77,7 +76,8 @@ Future<void> main() async {
       );
     });
   }
-  // Stage 1: run independent cold-start I/O in parallel before first frame.
+  // Stage 1: run independent cold-start I/O in parallel before first frame,
+  // including the disk thumbnail index so frame-0 covers hit WebP immediately.
   final network = NetworkStatus();
   const remote = LegacyWenkuRepository();
   final (
@@ -85,6 +85,7 @@ Future<void> main() async {
     state,
     prefs,
     repository,
+    _,
     _,
   ) = await (
     lgw.LiquidGlassWidgets.initialize(),
@@ -94,6 +95,10 @@ Future<void> main() async {
         ? openApplicationLibrary(remote: remote, network: network)
         : Future<NovelRepository>.value(const DemoNovelRepository()),
     network.start(),
+    CoverThumbnailCache.warmGlowColors().timeout(
+      const Duration(milliseconds: 500),
+      onTimeout: () {},
+    ),
   ).wait;
 
   registerAppLicenses();
@@ -835,7 +840,7 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
                                     onContinue: _continueNearbyBook,
                                     reduceMotion: state.effectiveReduceMotion,
                                     noticeWrapper: _nearbyNotice,
-                                    child: child!,
+                                    child: HighRefreshDragPacer(child: child!),
                                   ),
                                 ),
                               ),

@@ -62,7 +62,7 @@ internal class HighRefreshRateController(
             submitted.size != live.size -> "pending"
             else -> "submitted"
         }
-        val viewRate = if (Build.VERSION.SDK_INT >= 36) {
+        val viewRate = if (Build.VERSION.SDK_INT >= 35) {
             viewRates.keys.filter { it.isAttachedToWindow }.map { it.requestedFrameRate }.distinct().singleOrNull()
         } else null
         val attrs = activity.window.attributes
@@ -99,7 +99,7 @@ internal class HighRefreshRateController(
         if (root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnGlobalLayoutListener(this)
         surfaces.values.forEach { it.close() }
         surfaces.clear()
-        if (Build.VERSION.SDK_INT >= 36) {
+        if (Build.VERSION.SDK_INT >= 35) {
             viewRates.forEach { (view, previous) -> view.requestedFrameRate = previous }
         }
         viewRates.clear()
@@ -140,7 +140,7 @@ internal class HighRefreshRateController(
                 liveViews.add(view)
                 // ViewGroup votes are not inherited. Vendor-defined HIGH can
                 // mean only 90 Hz on a 120 Hz device, so use the actual number.
-                if (Build.VERSION.SDK_INT >= 36) {
+                if (Build.VERSION.SDK_INT >= 35) {
                     if (!viewRates.containsKey(view)) viewRates[view] = view.requestedFrameRate
                     val vote = if (rate == 0f) viewRates[view]!! else rate
                     if (view.requestedFrameRate != vote) view.requestedFrameRate = vote
@@ -158,7 +158,7 @@ internal class HighRefreshRateController(
         surfaces.keys.filter { it !in liveSurfaces }.forEach { surfaces.remove(it)?.close() }
         viewRates.keys.filter { it !in liveViews }.forEach { view ->
             val previous = viewRates.remove(view)!!
-            if (Build.VERSION.SDK_INT >= 36) view.requestedFrameRate = previous
+            if (Build.VERSION.SDK_INT >= 35) view.requestedFrameRate = previous
         }
         publishStatus()
     }
@@ -201,7 +201,20 @@ internal class HighRefreshRateController(
         fun close() { view.holder.removeCallback(this); applyRate(0f) }
     }
 
-    override fun onGlobalLayout() { if (active) preference?.let { bindRenderingViews(it.rate) } }
+    override fun onGlobalLayout() {
+        if (!active) return
+        val targetRate = preference?.rate ?: return
+        if (surfaces.isNotEmpty() &&
+            surfaces.entries.all { (view, binding) ->
+                view.isAttachedToWindow && binding.isValid && binding.submittedRate == targetRate
+            } &&
+            (Build.VERSION.SDK_INT < 35 ||
+                (viewRates.isNotEmpty() && viewRates.keys.all { it.isAttachedToWindow }))
+        ) {
+            return
+        }
+        bindRenderingViews(targetRate)
+    }
     override fun onSharedPreferenceChanged(preferences: android.content.SharedPreferences?, key: String?) { if (key == "target") refresh() }
     override fun onDisplayAdded(displayId: Int) = refresh()
     override fun onDisplayRemoved(displayId: Int) = refresh()

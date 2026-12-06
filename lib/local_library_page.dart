@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'app_interactions.dart';
 import 'app_ui.dart';
@@ -124,6 +123,7 @@ class LocalLibraryPage extends StatefulWidget {
   final BookDocuments? documents;
   final CloudSourceSettings? cloudSettings;
   final VoidCallback? onSearch;
+
   Widget buildHeader(BuildContext context) =>
       _localLibraryHeader(context, controller, back: showHeader);
 
@@ -151,9 +151,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   BookSync? _sync;
   LocalLibraryPreferences? _organization;
   final _gridViewport = ValueNotifier<BookGridViewport?>(null);
-  final _scrollAnchor = BookScrollAnchor(
-    storageKey: 'local_library_scroll_anchor_v1',
-  );
+  final _scrollAnchor = BookScrollAnchor();
   bool _pendingResumeScan = false;
   String? _error;
   bool _importing = false;
@@ -167,6 +165,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   ]);
   Listenable? _viewChanges;
   List<Novel>? _visibleBooks;
+  List<int>? _visibleBookIds;
   String? _visibleQuery;
   List<Novel>? _membershipBooks;
   List<Novel>? _shelfBooks;
@@ -174,6 +173,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
 
   void _invalidateBooks() {
     _visibleBooks = null;
+    _visibleBookIds = null;
     _membershipBooks = null;
     _shelfBooks = null;
     _shelfCategories = null;
@@ -276,6 +276,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     final query = _search.text;
     if (_visibleBooks != null && _visibleQuery == query) return _visibleBooks!;
     _visibleQuery = query;
+    _visibleBookIds = null;
     final addedTimes = <int, int>{};
     final readTimes = <int, int>{};
     // A combined volume may derive its import date from hundreds of originals.
@@ -424,7 +425,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     try {
       final organization = widget.state.organization;
       final prefs = organization.preferences;
-      unawaited(_scrollAnchor.loadPersisted(prefs));
       if (_organization != organization) {
         _organization?.removeListener(_invalidateBooks);
         organization.addListener(_invalidateBooks);
@@ -820,25 +820,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     }
   }
 
-  int? _nextDragFrame;
-
-  void _paceGridDrag(ScrollNotification event) {
-    final binding = WidgetsBinding.instance;
-    if (event is ScrollUpdateNotification &&
-        event.dragDetails != null &&
-        (event.scrollDelta ?? 0) != 0) {
-      // Reserve the next vsync while this drag is delivering deltas. If the
-      // finger stops, the reservation expires after a single extra frame.
-      _nextDragFrame ??= binding.scheduleFrameCallback((_) {
-        _nextDragFrame = null;
-        if (mounted) binding.scheduleFrame();
-      });
-    } else if (_nextDragFrame != null) {
-      binding.cancelFrameCallbackWithId(_nextDragFrame!);
-      _nextDragFrame = null;
-    }
-  }
-
   String _gridProgress(Novel book) => !widget.state.hasRead(book.id)
       ? '未读'
       : widget.state.finishedReading(book)
@@ -849,10 +830,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
 
   @override
   void dispose() {
-    final pendingFrame = _nextDragFrame;
-    if (pendingFrame != null) {
-      WidgetsBinding.instance.cancelFrameCallbackWithId(pendingFrame);
-    }
     WidgetsBinding.instance.removeObserver(this);
     if (_controller.importMenu == _importMenuCallback) {
       _controller.importMenu = null;
@@ -898,19 +875,18 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               final shelf = organization?.showsShelf(featured.length) == true;
               final mixed = organization?.viewMode.hasShelf == true;
               final grid = organization?.viewMode.isGrid == true;
-              final paceDrag = grid &&
-                  !kIsWeb &&
-                  defaultTargetPlatform == TargetPlatform.android &&
-                  View.of(context).display.refreshRate >= 75;
               final independent =
                   organization?.viewMode.hasShelf == true &&
                   organization?.shelfContent.followCollection == false;
               // A carousel is a featured view, not a replacement for the index.
               // Every filtered book remains reachable in the same complete list.
               final rows = books;
+              final rowIds = _visibleBookIds ??= [
+                for (final b in rows) b.id,
+              ];
               final primaryScroll = PrimaryScrollController.maybeOf(context);
               _scrollAnchor.updateList(
-                [for (final b in rows) b.id],
+                rowIds,
                 scopeKey: (
                   organization?.selected,
                   organization?.readingFilter,
@@ -930,13 +906,12 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                   shelf,
                   grid,
                 ),
-                child: NotificationListener<ScrollNotification>(
+                child: Builder(
+                  builder: (seqContext) {
+                    final sequenceAnimation =
+                        LoadedContentSequence.animationOf(seqContext);
+                    return NotificationListener<ScrollNotification>(
                   onNotification: (notification) {
-                    if (paceDrag &&
-                        notification.depth == 0 &&
-                        notification.metrics.axis == Axis.vertical) {
-                      _paceGridDrag(notification);
-                    }
                     _scrollAnchor.handleScrollNotification(
                       notification,
                       controller: primaryScroll,
@@ -1145,6 +1120,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                           return LoadedContentItem(
                             key: ValueKey(book.id),
                             index: index,
+                            animation: sequenceAnimation,
                             placeholder: grid
                                 ? const BookGridSkeleton()
                                 : const BookRowSkeleton(),
@@ -1205,7 +1181,9 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                     ),
                   ],
                 ),
-              ),
+              );
+                  },
+                ),
               );
             },
           ),

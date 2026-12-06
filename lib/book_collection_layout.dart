@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'app_language.dart' show chineseLocale;
 import 'book_scroll_anchor.dart';
 import 'library_reflow.dart';
 import 'grid_tile_retention.dart';
@@ -53,6 +54,10 @@ abstract final class BookCollectionLayout {
   static BookGridAutoMetrics? autoMetricsOf(BuildContext context) => context
       .dependOnInheritedWidgetOfExactType<_BookGridAutoMetricsScope>()
       ?.metrics;
+
+  static BookGridTileResolved? resolvedTileOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_BookGridTileScope>()
+      ?.resolved;
 }
 
 typedef BookGridAutoMetrics = ({
@@ -61,6 +66,46 @@ typedef BookGridAutoMetrics = ({
   double titleHeight,
   double footerHeight,
 });
+
+/// Pre-resolved per-grid tile geometry and inherited visual context, hoisted
+/// once in [BookCollectionSliver] so scrolling [BookGridTile]s perform 1
+/// InheritedWidget lookup instead of 6 and reuse a single footer [TextStyle].
+typedef BookGridTileResolved = ({
+  double width,
+  double coverHeight,
+  double rowHeight,
+  double titleHeight,
+  double footerHeight,
+  bool dark,
+  Color surfaceColor,
+  Color mutedColor,
+  TextStyle footerStyle,
+  Locale locale,
+  bool needsTraditional,
+  bool disableAnimations,
+  double devicePixelRatio,
+});
+
+typedef _TileAppearance = ({
+  bool dark,
+  Color surfaceColor,
+  Color mutedColor,
+  Locale locale,
+  bool disableAnimations,
+  double devicePixelRatio,
+});
+
+class _BookGridTileScope extends InheritedWidget {
+  const _BookGridTileScope({
+    required this.resolved,
+    required super.child,
+  });
+  final BookGridTileResolved resolved;
+
+  @override
+  bool updateShouldNotify(_BookGridTileScope oldWidget) =>
+      oldWidget.resolved != resolved;
+}
 
 class _BookGridAutoMetricsScope extends InheritedWidget {
   const _BookGridAutoMetricsScope({
@@ -112,6 +157,7 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
   double? _lastCrossAxis, _lastViewportMainAxis, _lastPrecedingExtent;
   TextScaler? _lastTextScaler;
   bool? _lastReflowActive;
+  _TileAppearance? _lastTileAppearance;
   BookGridGeometry? _geometry;
 
   @override
@@ -175,7 +221,28 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
 
   @override
   Widget build(BuildContext context) {
-    final rows = _buildRows();
+    final _TileAppearance? appearance;
+    if (widget.grid) {
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
+      appearance = (
+        dark: theme.brightness == Brightness.dark,
+        surfaceColor: colors.surface,
+        mutedColor: colors.onSurfaceVariant,
+        locale:
+            Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN'),
+        disableAnimations: MediaQuery.disableAnimationsOf(context),
+        devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+      );
+      if (_lastTileAppearance != appearance) {
+        _lastTileAppearance = appearance;
+        _rows = null;
+      }
+    } else {
+      appearance = null;
+      _lastTileAppearance = null;
+    }
+    final rows = _buildRows(appearance);
     if (!widget.shareRowGlass || !BookCollectionLayout.rowGlassSharingEnabled) {
       return rows;
     }
@@ -196,7 +263,7 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
     _retention.focus = (scrollOffset / rowExtent).floor() * (_columns ?? 2);
   }
 
-  Widget _buildRows() => _GeometrySliverLayoutBuilder(
+  Widget _buildRows(_TileAppearance? appearance) => _GeometrySliverLayoutBuilder(
     onScrollOffset: BookCollectionLayout.retainGridTiles.value
         ? _onRetainedScrollOffset
         : null,
@@ -263,7 +330,12 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
       } else {
         autoMetrics = null;
       }
-      final gridLayoutKey = (_geometry?.layoutKey, autoMetrics, reflowActive);
+      final gridLayoutKey = (
+        _geometry?.layoutKey,
+        autoMetrics,
+        reflowActive,
+        appearance,
+      );
       if (_rows != null &&
           _columns == columns &&
           _gridLayoutKey == gridLayoutKey) {
@@ -370,17 +442,65 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
                 itemBuilder: buildRow,
               );
       }
+      BookGridTileResolved? resolvedTile;
+      if (widget.grid && appearance != null) {
+        final footerStyle = TextStyle(
+          fontSize: 11.5,
+          height: 1.4,
+          fontWeight: FontWeight.w400,
+          color: appearance.mutedColor,
+        );
+        final needsTraditional =
+            chineseLocale(appearance.locale).countryCode != 'CN';
+        if (_geometry?.fixed == true) {
+          resolvedTile = (
+            width: _geometry!.coverWidth,
+            coverHeight: _geometry!.coverHeight,
+            rowHeight: _geometry!.rowHeight,
+            titleHeight: _geometry!.viewport.titleHeight,
+            footerHeight: _geometry!.viewport.footerHeight,
+            dark: appearance.dark,
+            surfaceColor: appearance.surfaceColor,
+            mutedColor: appearance.mutedColor,
+            footerStyle: footerStyle,
+            locale: appearance.locale,
+            needsTraditional: needsTraditional,
+            disableAnimations: appearance.disableAnimations,
+            devicePixelRatio: appearance.devicePixelRatio,
+          );
+        } else if (autoMetrics != null) {
+          resolvedTile = (
+            width: autoMetrics.cellWidth,
+            coverHeight:
+                autoMetrics.cellWidth / BookCollectionLayout.gridCoverAspectRatio,
+            rowHeight: autoMetrics.rowHeight,
+            titleHeight: autoMetrics.titleHeight,
+            footerHeight: autoMetrics.footerHeight,
+            dark: appearance.dark,
+            surfaceColor: appearance.surfaceColor,
+            mutedColor: appearance.mutedColor,
+            footerStyle: footerStyle,
+            locale: appearance.locale,
+            needsTraditional: needsTraditional,
+            disableAnimations: appearance.disableAnimations,
+            devicePixelRatio: appearance.devicePixelRatio,
+          );
+        }
+      }
+      final Widget tileScopedRows = resolvedTile != null
+          ? _BookGridTileScope(resolved: resolvedTile, child: rows)
+          : rows;
       if (autoMetrics != null) {
         return _rows = _BookGridAutoMetricsScope(
           metrics: autoMetrics,
-          child: rows,
+          child: tileScopedRows,
         );
       }
       if (widget.grid && !widget.gridDensity.automatic) {
         return _rows = BookGridScope(
           geometry: _geometry!,
           child: widget.gridDensity.size != null
-              ? rows
+              ? tileScopedRows
               : SliverMainAxisGroup(
                   slivers: [
                     SliverToBoxAdapter(
@@ -393,19 +513,20 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
                           style: TextStyle(
                             fontSize: 12,
                             height: 1.4,
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.onSurfaceVariant,
+                            color: appearance?.mutedColor ??
+                                Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ),
                     ),
-                    rows,
+                    tileScopedRows,
                   ],
                 ),
         );
       }
-      return _rows = rows;
+      return _rows = tileScopedRows;
     },
   );
 }

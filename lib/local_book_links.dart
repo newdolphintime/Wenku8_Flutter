@@ -240,6 +240,7 @@ extension LocalLinkedBooks on LocalBookStore {
   }
 
   Future<void> _replaceLinkedSource(int id, Map<String, dynamic> source) async {
+    await _invalidateIndexCache();
     final target = File('${directory.path}/$id/book.json');
     final record =
         jsonDecode(await target.readAsString()) as Map<String, dynamic>;
@@ -268,6 +269,7 @@ extension LocalLinkedBooks on LocalBookStore {
     _linkedIndices.remove(id);
     LocalBookMedia.evict(id);
     PlatformLocalDocumentAccess.closePooledLeases();
+    _scheduleIndexFlush();
     if (!_disposed) notifyListeners();
   }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -1865,6 +1866,10 @@ List<String> _readImageSizing(_ImageSizingJob job) {
   }
 }
 
+const _libraryIndexFileName = 'library-index-v1.json';
+const _maxLibraryIndexBytes = 16 * 1024 * 1024;
+const _bookScanConcurrency = 16;
+
 class _LocalLibrarySnapshot {
   const _LocalLibrarySnapshot(
     this.books,
@@ -1875,6 +1880,7 @@ class _LocalLibrarySnapshot {
     this.coverError,
     this.epubLayouts = const {},
     this.epubLayoutError,
+    this.indexNeedsWrite = false,
   });
   final Map<int, Novel> books;
   final Map<int, Map<String, dynamic>> sources;
@@ -1884,6 +1890,84 @@ class _LocalLibrarySnapshot {
   final String? coverError;
   final Map<int, bool> epubLayouts;
   final String? epubLayoutError;
+  final bool indexNeedsWrite;
+}
+
+Map<String, dynamic> _encodeBookIndexEntry(
+  Novel novel,
+  Map<String, dynamic> source,
+) => <String, dynamic>{
+  'novel': novel.toSnapshot(),
+  'chapters': [
+    for (final c in novel.chapters)
+      <String, dynamic>{
+        'id': c.id,
+        'title': c.title,
+        'volumeId': c.volumeId,
+        'volumeTitle': c.volumeTitle,
+      },
+  ],
+  'source': source,
+};
+
+({Novel novel, Map<String, dynamic> source})? _decodeBookRecord(
+  int id,
+  Object? raw,
+) {
+  if (raw is! Map) return null;
+  try {
+    final map = Map<String, dynamic>.from(raw);
+    final novel = Novel.fromSnapshot(Map<String, dynamic>.from(map['novel']));
+    if (novel.id != id) return null;
+    final chapters = (map['chapters'] as List)
+        .map(
+          (c) => NovelChapter(
+            c['title'],
+            '',
+            id: c['id'],
+            volumeId: c['volumeId'] ?? 0,
+            volumeTitle: c['volumeTitle'] ?? '',
+          ),
+        )
+        .toList();
+    if (chapters.isEmpty || chapters.any((c) => c.id <= 0)) return null;
+    final source = Map<String, dynamic>.from(map['source']);
+    return (novel: novel.withChapters(chapters), source: source);
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<({int id, Novel novel, Map<String, dynamic> source})?> _readBookMetadata(
+  String rootPath,
+  int id,
+) async {
+  try {
+    final metadata = File('$rootPath/$id/book.json');
+    if (await metadata.length() > 4 * 1024 * 1024) return null;
+    final raw = jsonDecode(await metadata.readAsString());
+    final decoded = _decodeBookRecord(id, raw);
+    if (decoded == null) return null;
+    return (id: id, novel: decoded.novel, source: decoded.source);
+  } catch (_) {
+    /* An interrupted staged import is never shown as a book. */
+    return null;
+  }
+}
+
+Future<void> _writeLibraryIndexFile(
+  ({String path, Map<String, dynamic> payload}) job,
+) async {
+  final encoded = jsonEncode(job.payload);
+  if (utf8.encode(encoded).length > _maxLibraryIndexBytes) return;
+  final target = File('${job.path}/$_libraryIndexFileName');
+  final next = File('${target.path}.next');
+  try {
+    await next.writeAsString(encoded, flush: true);
+    await next.rename(target.path);
+  } finally {
+    if (await next.exists()) await next.delete();
+  }
 }
 
 // Metadata can contain thousands of chapters per book. Read, decode and build
@@ -1892,100 +1976,147 @@ class _LocalLibrarySnapshot {
 Future<_LocalLibrarySnapshot> _loadLocalLibrary(String path) async {
   final directory = Directory(path);
   await directory.create(recursive: true);
+
+  final (
+    dirIds,
+    cachedRaw,
+    seriesResult,
+    coversResult,
+    epubLayoutsResult,
+  ) = await (
+    () async {
+      final ids = <int>{};
+      await for (final entity in directory.list()) {
+        if (entity is! Directory) continue;
+        final id = int.tryParse(
+          entity.uri.pathSegments.where((p) => p.isNotEmpty).last,
+        );
+        if (id != null && isLocalBook(id)) ids.add(id);
+      }
+      return ids;
+    }(),
+    () async {
+      try {
+        final indexFile = File('$path/$_libraryIndexFileName');
+        if (!await indexFile.exists()) return null;
+        if (await indexFile.length() > _maxLibraryIndexBytes) return null;
+        final decoded = jsonDecode(await indexFile.readAsString());
+        if (decoded is! Map || decoded['v'] != 1 || decoded['books'] is! Map) {
+          return null;
+        }
+        return decoded['books'] as Map;
+      } catch (_) {
+        return null;
+      }
+    }(),
+    () async {
+      final series = <int, LocalBookSeries>{};
+      String? seriesError;
+      final seriesFile = File('${directory.path}/series.json');
+      if (await seriesFile.exists()) {
+        try {
+          if (await seriesFile.length() > 4 * 1024 * 1024) {
+            throw const FormatException('分卷记录过大');
+          }
+          for (final entry in decodeLocalSeries(
+            jsonDecode(await seriesFile.readAsString()),
+          )) {
+            series[entry.id] = entry;
+          }
+        } catch (_) {
+          seriesError = '分卷记录读取失败，独立原书仍可阅读，请恢复同步副本';
+        }
+      }
+      return (series: series, error: seriesError);
+    }(),
+    () async {
+      var covers = <int, String>{};
+      String? coverError;
+      try {
+        covers = await _loadLocalCovers(path);
+      } catch (_) {
+        coverError = '自定义封面记录读取失败，原书封面与正文仍保留';
+      }
+      return (covers: covers, error: coverError);
+    }(),
+    () async {
+      var epubLayouts = <int, bool>{};
+      String? epubLayoutError;
+      try {
+        final file = File('$path/epub-layouts.json');
+        if (await file.exists()) {
+          if (await file.length() > 1024 * 1024) {
+            throw const FormatException('目录兼容记录过大');
+          }
+          final raw = jsonDecode(await file.readAsString());
+          if (raw is! Map || raw.length > 10000) {
+            throw const FormatException('目录兼容记录格式有误');
+          }
+          for (final entry in raw.entries) {
+            final id = int.tryParse('${entry.key}');
+            if (id == null ||
+                !isLocalBook(id) ||
+                id > 0x7fffffff ||
+                entry.value is! bool) {
+              throw const FormatException('目录兼容记录格式有误');
+            }
+            epubLayouts[id] = entry.value;
+          }
+        }
+      } catch (_) {
+        epubLayouts = {};
+        epubLayoutError = '已保存的 EPUB 目录记录读取失败；现有原书仍可阅读，已停止重新导入以保护阅读位置';
+      }
+      return (epubLayouts: epubLayouts, error: epubLayoutError);
+    }(),
+  ).wait;
+
   final books = <int, Novel>{};
   final sources = <int, Map<String, dynamic>>{};
-  await for (final entity in directory.list()) {
-    if (entity is! Directory) continue;
-    final id = int.tryParse(
-      entity.uri.pathSegments.where((p) => p.isNotEmpty).last,
-    );
-    if (id == null || !isLocalBook(id)) continue;
-    try {
-      final metadata = File('${entity.path}/book.json');
-      if (await metadata.length() > 4 * 1024 * 1024) continue;
-      final map =
-          jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
-      final novel = Novel.fromSnapshot(Map<String, dynamic>.from(map['novel']));
-      if (novel.id != id) continue;
-      final chapters = (map['chapters'] as List)
-          .map(
-            (c) => NovelChapter(
-              c['title'],
-              '',
-              id: c['id'],
-              volumeId: c['volumeId'] ?? 0,
-              volumeTitle: c['volumeTitle'] ?? '',
-            ),
-          )
-          .toList();
-      if (chapters.isEmpty || chapters.any((c) => c.id <= 0)) continue;
-      final source = Map<String, dynamic>.from(map['source']);
-      books[id] = novel.withChapters(chapters);
-      sources[id] = source;
-    } catch (_) {
-      /* An interrupted staged import is never shown as a book. */
+  final missingIds = <int>[];
+  var indexNeedsWrite = cachedRaw == null;
+
+  if (cachedRaw != null) {
+    if (cachedRaw.length != dirIds.length) {
+      indexNeedsWrite = true;
     }
-  }
-  final series = <int, LocalBookSeries>{};
-  String? seriesError;
-  final seriesFile = File('${directory.path}/series.json');
-  if (await seriesFile.exists()) {
-    try {
-      if (await seriesFile.length() > 4 * 1024 * 1024) {
-        throw const FormatException('分卷记录过大');
-      }
-      for (final entry in decodeLocalSeries(
-        jsonDecode(await seriesFile.readAsString()),
-      )) {
-        series[entry.id] = entry;
-      }
-    } catch (_) {
-      seriesError = '分卷记录读取失败，独立原书仍可阅读，请恢复同步副本';
-    }
-  }
-  var covers = <int, String>{};
-  String? coverError;
-  try {
-    covers = await _loadLocalCovers(path);
-  } catch (_) {
-    coverError = '自定义封面记录读取失败，原书封面与正文仍保留';
-  }
-  var epubLayouts = <int, bool>{};
-  String? epubLayoutError;
-  try {
-    final file = File('$path/epub-layouts.json');
-    if (await file.exists()) {
-      if (await file.length() > 1024 * 1024) {
-        throw const FormatException('目录兼容记录过大');
-      }
-      final raw = jsonDecode(await file.readAsString());
-      if (raw is! Map || raw.length > 10000) {
-        throw const FormatException('目录兼容记录格式有误');
-      }
-      for (final entry in raw.entries) {
-        final id = int.tryParse('${entry.key}');
-        if (id == null ||
-            !isLocalBook(id) ||
-            id > 0x7fffffff ||
-            entry.value is! bool) {
-          throw const FormatException('目录兼容记录格式有误');
-        }
-        epubLayouts[id] = entry.value;
+    for (final id in dirIds) {
+      final entry = cachedRaw['$id'];
+      final decoded = entry != null ? _decodeBookRecord(id, entry) : null;
+      if (decoded != null) {
+        books[id] = decoded.novel;
+        sources[id] = decoded.source;
+      } else {
+        missingIds.add(id);
+        indexNeedsWrite = true;
       }
     }
-  } catch (_) {
-    epubLayouts = {};
-    epubLayoutError = '已保存的 EPUB 目录记录读取失败；现有原书仍可阅读，已停止重新导入以保护阅读位置';
+  } else {
+    missingIds.addAll(dirIds);
   }
+
+  for (var i = 0; i < missingIds.length; i += _bookScanConcurrency) {
+    final end = (i + _bookScanConcurrency).clamp(0, missingIds.length);
+    final batch = await Future.wait([
+      for (var j = i; j < end; j++) _readBookMetadata(path, missingIds[j]),
+    ]);
+    for (final record in batch) {
+      if (record == null) continue;
+      books[record.id] = record.novel;
+      sources[record.id] = record.source;
+    }
+  }
+
   return _LocalLibrarySnapshot(
     books,
     sources,
-    series,
-    seriesError,
-    covers: covers,
-    coverError: coverError,
-    epubLayouts: epubLayouts,
-    epubLayoutError: epubLayoutError,
+    seriesResult.series,
+    seriesResult.error,
+    covers: coversResult.covers,
+    coverError: coversResult.error,
+    epubLayouts: epubLayoutsResult.epubLayouts,
+    epubLayoutError: epubLayoutsResult.error,
+    indexNeedsWrite: indexNeedsWrite,
   );
 }
 
@@ -2042,7 +2173,74 @@ class LocalBookStore extends ChangeNotifier
   Future<void> _writes = Future.value();
   final _imageUpgrades = <int, Future<void>>{};
   bool _disposed = false;
+  Timer? _indexWriteTimer;
+  bool _indexWriting = false;
+  bool _indexWritePending = false;
+  int _indexEpoch = 0;
   List<Novel>? _visibleBooks;
+
+  Future<void> _invalidateIndexCache() async {
+    _indexWriteTimer?.cancel();
+    _indexWriteTimer = null;
+    _indexEpoch++;
+    try {
+      final file = File('${directory.path}/$_libraryIndexFileName');
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // Disposable acceleration cache; ignore transient unlink failures.
+    }
+  }
+
+  void _scheduleIndexFlush({Duration delay = const Duration(milliseconds: 600)}) {
+    if (_disposed) return;
+    _indexWriteTimer?.cancel();
+    _indexWriteTimer = Timer(delay, () {
+      _indexWriteTimer = null;
+      unawaited(_flushIndexCache());
+    });
+  }
+
+  Future<void> _flushIndexCache() async {
+    if (_disposed) return;
+    if (_indexWriting) {
+      _indexWritePending = true;
+      return;
+    }
+    _indexWriting = true;
+    final epoch = _indexEpoch;
+    final payload = <String, dynamic>{
+      'v': 1,
+      'books': <String, dynamic>{
+        for (final entry in _books.entries)
+          if (_sources[entry.key] case final source?)
+            '${entry.key}': _encodeBookIndexEntry(entry.value, source),
+      },
+    };
+    try {
+      await compute(
+        _writeLibraryIndexFile,
+        (path: directory.path, payload: payload),
+        debugLabel: 'local-library-index-write',
+      );
+      if (epoch != _indexEpoch) {
+        // A mutation occurred while writing; discard the stale snapshot and
+        // immediately queue a fresh rebuild.
+        try {
+          final file = File('${directory.path}/$_libraryIndexFileName');
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+        _indexWritePending = true;
+      }
+    } catch (_) {
+      // Disposable acceleration cache; ignore transient write failures.
+    } finally {
+      _indexWriting = false;
+      if (!_disposed && _indexWritePending) {
+        _indexWritePending = false;
+        _scheduleIndexFlush();
+      }
+    }
+  }
   @override
   void notifyListeners() {
     _visibleBooks = null;
@@ -2508,7 +2706,12 @@ class LocalBookStore extends ChangeNotifier
       ..addAll(loaded.covers);
     coverError = loaded.coverError;
     await _refreshSeries();
-    if (!_disposed) notifyListeners();
+    if (!_disposed) {
+      if (loaded.indexNeedsWrite) {
+        _scheduleIndexFlush(delay: const Duration(milliseconds: 800));
+      }
+      notifyListeners();
+    }
   }
 
   Future<Novel> import(
@@ -2638,10 +2841,12 @@ class LocalBookStore extends ChangeNotifier
         );
       }
       if (imported.novel != null) {
+        await _invalidateIndexCache();
         _books[imported.id] = imported.novel!;
         _sources[imported.id] = imported.source!;
         await _refreshSeries(originals: {imported.id});
         _prewarmCoverThumbnail(book(imported.id));
+        _scheduleIndexFlush();
         if (!_disposed) notifyListeners();
       } else if (renewOriginalReference &&
           selectedOriginal != null &&
@@ -2795,6 +3000,7 @@ class LocalBookStore extends ChangeNotifier
           if (await next.exists()) await next.delete();
         }
       }
+      await _invalidateIndexCache();
       final target = File('${directory.path}/$id/book.json');
       final record =
           jsonDecode(await target.readAsString()) as Map<String, dynamic>;
@@ -2808,6 +3014,7 @@ class LocalBookStore extends ChangeNotifier
         if (await next.exists()) await next.delete();
       }
       _sources[id] = changedSource;
+      _scheduleIndexFlush();
     });
     _writes = work;
     await work;
@@ -3120,6 +3327,7 @@ class LocalBookStore extends ChangeNotifier
         'genre': localBookGenre((metadata['tags'] as List).cast<String>()),
     }).withChapters(current.chapters);
     final source = {..._sources[id]!, 'userMetadata': metadata};
+    await _invalidateIndexCache();
     final target = File('${directory.path}/$id/book.json');
     final json =
         jsonDecode(await target.readAsString()) as Map<String, dynamic>;
@@ -3134,6 +3342,7 @@ class LocalBookStore extends ChangeNotifier
     }
     _sources[id] = source;
     _books[id] = changed;
+    _scheduleIndexFlush();
   }
 
   /// Omitting [tags] preserves existing tags; an empty iterable clears them.
@@ -3334,6 +3543,7 @@ class LocalBookStore extends ChangeNotifier
           {..._coverOverrides}..removeWhere((key, _) => ids.contains(key)),
         );
       }
+      if (ids.isNotEmpty) await _invalidateIndexCache();
       for (final value in ids) {
         final reference = isLinkedText(value)
             ? _linkedIndex(value).source.reference
@@ -3348,6 +3558,7 @@ class LocalBookStore extends ChangeNotifier
         LocalBookMedia.evict(value);
       }
       await _refreshSeries();
+      _scheduleIndexFlush();
       if (!_disposed) notifyListeners();
     });
     _writes = work;
@@ -3357,6 +3568,8 @@ class LocalBookStore extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _indexWriteTimer?.cancel();
+    _indexWriteTimer = null;
     if (identical(LocalBookMedia.importWarnings, this)) {
       LocalBookMedia.importWarnings = null;
     }

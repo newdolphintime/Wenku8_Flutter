@@ -1967,7 +1967,7 @@ class _ShelfPageState extends State<ShelfPage>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _modeTransition;
   final _gridViewport = ValueNotifier<BookGridViewport?>(null);
-  final _scrollAnchor = BookScrollAnchor(storageKey: 'shelf_scroll_anchor_v1');
+  final _scrollAnchor = BookScrollAnchor();
   late bool _lastCacheOnly;
   final _cacheAvailability = ValueNotifier(0);
   Set<int> _availableIds = const {};
@@ -2007,7 +2007,6 @@ class _ShelfPageState extends State<ShelfPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_scrollAnchor.loadPersisted());
     _bookIndex = {for (final book in widget.books) book.id: book};
     _changes.addListener(_invalidateProjection);
     _modeTransition = AnimationController(

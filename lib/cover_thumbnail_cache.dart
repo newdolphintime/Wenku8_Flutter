@@ -27,7 +27,7 @@ class _PendingThumbJob {
 abstract final class CoverThumbnailCache {
   static const _channel = MethodChannel('org.mewx.wenku8/cover_thumbnail');
   static const _maxGlowEntries = 512;
-  static const _maxThumbEntries = 600;
+  static const _maxThumbEntries = 1000;
   static const _maxPendingThumbJobs = 128;
   static const _maxPendingThumbBytes = 12 * 1024 * 1024;
   static const _maxInlineThumbSourceBytes = 4 * 1024 * 1024;
@@ -212,24 +212,68 @@ abstract final class CoverThumbnailCache {
 
   // ---- Disk thumbnail cache ----
 
-  /// O(1) synchronous memory lookup for an already-generated WebP thumbnail.
-  static String? peekThumbnailPath(int bookId, String url, int revision) {
+  /// O(1) synchronous check for whether a raw thumbnail key is indexed.
+  static bool hasRawThumbnail(String rawKey) => _thumbs.containsKey(rawKey);
+
+  /// O(1) synchronous memory lookup for an already-generated WebP thumbnail
+  /// stored under an arbitrary cache key (e.g. baked typographic covers).
+  static String? peekRawThumbnailPath(String rawKey) {
     final dirPath = _thumbDirPath;
     if (dirPath == null) return null;
-    final key = _entryKey(bookId, url, revision);
-    final name = _thumbs.remove(key);
+    final name = _thumbs.remove(rawKey);
     if (name == null) return null;
-    _thumbs[key] = name;
+    _thumbs[rawKey] = name;
     return '$dirPath/$name';
   }
 
-  /// Drops an evicted or missing thumbnail file from the in-memory index.
-  static void forgetThumbnail(int bookId, String url, int revision) {
-    final key = _entryKey(bookId, url, revision);
-    if (_thumbs.remove(key) != null) {
+  /// O(1) synchronous memory lookup for an already-generated WebP thumbnail.
+  static String? peekThumbnailPath(int bookId, String url, int revision) =>
+      peekRawThumbnailPath(_entryKey(bookId, url, revision));
+
+  /// Drops an evicted or missing raw-key thumbnail file from the index.
+  static void forgetRawThumbnail(String rawKey) {
+    if (_thumbs.remove(rawKey) != null) {
       _thumbDirty = true;
       _scheduleThumbFlush();
     }
+  }
+
+  /// Drops an evicted or missing thumbnail file from the in-memory index.
+  static void forgetThumbnail(int bookId, String url, int revision) =>
+      forgetRawThumbnail(_entryKey(bookId, url, revision));
+
+  static void _enqueuePendingThumb(String key, _PendingThumbJob job) {
+    final bytesLen = job.sourceBytes?.length ?? 0;
+    // Refresh recency so recently viewed items encode first when idle.
+    final previous = _pendingThumbs.remove(key);
+    if (previous != null) _pendingThumbBytes -= previous.sourceBytes?.length ?? 0;
+    while (_pendingThumbs.isNotEmpty &&
+        (_pendingThumbs.length >= _maxPendingThumbJobs ||
+            _pendingThumbBytes + bytesLen > _maxPendingThumbBytes)) {
+      final oldest = _pendingThumbs.remove(_pendingThumbs.keys.first);
+      if (oldest != null) _pendingThumbBytes -= oldest.sourceBytes?.length ?? 0;
+    }
+    _pendingThumbs[key] = job;
+    _pendingThumbBytes += bytesLen;
+    if (!scrolling) _scheduleThumbEncode(_idleEncodeDelay);
+  }
+
+  /// Queues pre-rendered inline image bytes (e.g. baked typographic cover PNG)
+  /// for idle background WebP persistence under [rawKey].
+  static void scheduleRawThumbnail({
+    required String rawKey,
+    required Uint8List sourceBytes,
+  }) {
+    if (_encoderUnavailable ||
+        sourceBytes.isEmpty ||
+        sourceBytes.length > _maxInlineThumbSourceBytes ||
+        _thumbs.containsKey(rawKey)) {
+      return;
+    }
+    _enqueuePendingThumb(
+      rawKey,
+      _PendingThumbJob(key: rawKey, sourceBytes: sourceBytes),
+    );
   }
 
   /// Queues a cover for idle background WebP downscaling. Never executes while
@@ -253,26 +297,17 @@ abstract final class CoverThumbnailCache {
         resolveSourcePath == null) {
       return;
     }
-    final bytesLen = inlineBytes?.length ?? 0;
     final key = _entryKey(bookId, url, revision);
     if (_thumbs.containsKey(key)) return;
-    // Refresh recency so recently viewed books encode first when idle.
-    final previous = _pendingThumbs.remove(key);
-    if (previous != null) _pendingThumbBytes -= previous.sourceBytes?.length ?? 0;
-    while (_pendingThumbs.isNotEmpty &&
-        (_pendingThumbs.length >= _maxPendingThumbJobs ||
-            _pendingThumbBytes + bytesLen > _maxPendingThumbBytes)) {
-      final oldest = _pendingThumbs.remove(_pendingThumbs.keys.first);
-      if (oldest != null) _pendingThumbBytes -= oldest.sourceBytes?.length ?? 0;
-    }
-    _pendingThumbs[key] = _PendingThumbJob(
-      key: key,
-      sourcePath: sourcePath,
-      sourceBytes: inlineBytes,
-      resolveSourcePath: sourcePath == null ? resolveSourcePath : null,
+    _enqueuePendingThumb(
+      key,
+      _PendingThumbJob(
+        key: key,
+        sourcePath: sourcePath,
+        sourceBytes: inlineBytes,
+        resolveSourcePath: sourcePath == null ? resolveSourcePath : null,
+      ),
     );
-    _pendingThumbBytes += bytesLen;
-    if (!scrolling) _scheduleThumbEncode(_idleEncodeDelay);
   }
 
   static void scrollActivity(Object owner, bool active) {

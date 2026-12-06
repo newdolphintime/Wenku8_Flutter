@@ -2645,6 +2645,52 @@ class NovelCover extends StatelessWidget {
             shuttleDpr,
             isDetailCover: isDetailCover,
           );
+          final detailDecodeRatio = novelCoverEffectivePixelRatio(
+            flightWidth,
+            shuttleDpr,
+            isDetailCover: true,
+          );
+          // Prefer an already-resident cover image in ImageCache so the Hero
+          // flight launches synchronously on frame 0 without blocking on a cold
+          // multi-MB original decode; detail pages still decode full-res once
+          // mounted.
+          ImageProvider<Object>? shuttleProvider;
+          final highResProvider = novelCoverImageProvider(
+            novel,
+            width: flightWidth,
+            pixelRatio: detailDecodeRatio,
+            isDetailCover: true,
+            allowThumbnail: false,
+          );
+          if (highResProvider != null) {
+            final cache = PaintingBinding.instance.imageCache;
+            final highStatus = cache.statusForKey(highResProvider);
+            if (highStatus.keepAlive || highStatus.live) {
+              shuttleProvider = highResProvider;
+            } else {
+              final fastProvider = novelCoverImageProvider(
+                novel,
+                width: width,
+                pixelRatio: shuttleDecodeRatio,
+                isDetailCover: isDetailCover,
+              );
+              if (fastProvider != null) {
+                final fastStatus = cache.statusForKey(fastProvider);
+                if (fastStatus.keepAlive || fastStatus.live) {
+                  shuttleProvider = fastProvider;
+                } else {
+                  shuttleProvider = novelCoverImageProvider(
+                    novel,
+                    width: width,
+                    pixelRatio: shuttleDecodeRatio,
+                    allowThumbnail: true,
+                  );
+                }
+              } else {
+                shuttleProvider = highResProvider;
+              }
+            }
+          }
           return PaperCoverFlight(
             key: ValueKey('cover-flight-${novel.id}'),
             animation:
@@ -2652,12 +2698,7 @@ class NovelCover extends StatelessWidget {
                   direction == HeroFlightDirection.push ? to : from,
                 )?.animation ??
                 animation,
-            imageProvider: novelCoverImageProvider(
-              novel,
-              width: flightWidth,
-              pixelRatio: shuttleDpr,
-              allowThumbnail: false,
-            ),
+            imageProvider: shuttleProvider,
             faceSize: Size(width, height),
             beginPlane: PaperCoverPlane.fromHero(pushing ? from : to),
             endPlane: PaperCoverPlane.fromHero(pushing ? to : from),
@@ -2711,12 +2752,16 @@ class NovelCover extends StatelessWidget {
     1.0,
   ];
 
-  // On pure-black dark backgrounds, a dark drop shadow is invisible yet still
-  // costs a per-cover Gaussian blur pass on Impeller every scroll frame.
+  // Compact grid/row covers avoid per-cover Gaussian blur passes on Impeller
+  // (12-15 covers/frame during flings); detail covers retain full soft shadows.
   static const _compactDarkShadows = <BoxShadow>[];
   static const _compactLightShadows = <BoxShadow>[
-    BoxShadow(color: Color(0x2218263E), blurRadius: 12, offset: Offset(0, 5)),
+    BoxShadow(color: Color(0x1618263E), blurRadius: 0, offset: Offset(0, 1.5)),
+    BoxShadow(color: Color(0x0A18263E), blurRadius: 0, offset: Offset(0, 3)),
   ];
+  static const _compactLightBorder = Border.fromBorderSide(
+    BorderSide(color: Color(0x1418263E), width: 0.5),
+  );
   static const _detailDarkShadows = <BoxShadow>[
     BoxShadow(color: Color(0x66000000), blurRadius: 16, offset: Offset(0, 7)),
     BoxShadow(color: Color(0x40000000), blurRadius: 4, offset: Offset(0, 2)),
@@ -2796,6 +2841,9 @@ class NovelCover extends StatelessWidget {
             ? noCoverBg
             : (dark ? const Color(0xFF1A1B1E) : Colors.white),
         borderRadius: radius,
+        border: showShadow && compactShadow && !dark
+            ? _compactLightBorder
+            : null,
         boxShadow: showShadow
             ? (compactShadow
                   ? (dark ? _compactDarkShadows : _compactLightShadows)
@@ -3176,9 +3224,12 @@ class _HardcoverTypographicFace extends StatefulWidget {
   static int _imageBytes(ui.Image image) => image.width * image.height * 4;
   static const _maxConcurrentBakes = 1;
   static const _bakeIdleDelay = Duration(milliseconds: 650);
+  static const _maxDiskThumbHeight = 1024;
   static final _imageCache = <Object, ui.Image>{};
-  static final _pendingListeners = <Object, List<ValueChanged<ui.Image>>>{};
+  static final _pendingListeners = <Object, List<ValueChanged<ui.Image?>>>{};
   static final _pendingPictures = <Object, _SharedTypographicPicture>{};
+  static final _pendingDiskLoads =
+      <Object, ({Object id, CoverReadToken token})>{};
   static final _bakeQueue = <({Object key, VoidCallback run, VoidCallback cancel})>[];
   static int _activeBakes = 0;
   static Timer? _bakeIdleTimer;
@@ -3217,6 +3268,81 @@ class _HardcoverTypographicFace extends StatefulWidget {
     if (hit == null) return null;
     _imageCache[key] = hit;
     return hit.clone();
+  }
+
+  static bool _putInImageCache(Object key, ui.Image image) {
+    final bytes = _imageBytes(image);
+    if (bytes > _maxImageCacheBytes) return false;
+    final existing = _imageCache.remove(key);
+    if (existing != null) {
+      _imageCacheBytes -= _imageBytes(existing);
+      existing.dispose();
+    }
+    while (_imageCache.isNotEmpty &&
+        (_imageCache.length >= _maxImageCache ||
+            _imageCacheBytes + bytes > _maxImageCacheBytes)) {
+      final oldest = _imageCache.remove(_imageCache.keys.first)!;
+      _imageCacheBytes -= _imageBytes(oldest);
+      oldest.dispose();
+    }
+    _imageCache[key] = image;
+    _imageCacheBytes += bytes;
+    return true;
+  }
+
+  static String _diskKey(
+    String displayTitle,
+    String displayAuthor,
+    int qw,
+    int qh,
+    bool dark,
+    bool hardcover,
+    bool includeChrome,
+    BorderRadius? borderRadius,
+    double dpr,
+    String localeTag,
+  ) {
+    final br = borderRadius == null
+        ? 'none'
+        : '${borderRadius.topLeft.x.toStringAsFixed(1)},'
+          '${borderRadius.topLeft.y.toStringAsFixed(1)},'
+          '${borderRadius.topRight.x.toStringAsFixed(1)},'
+          '${borderRadius.topRight.y.toStringAsFixed(1)},'
+          '${borderRadius.bottomRight.x.toStringAsFixed(1)},'
+          '${borderRadius.bottomRight.y.toStringAsFixed(1)},'
+          '${borderRadius.bottomLeft.x.toStringAsFixed(1)},'
+          '${borderRadius.bottomLeft.y.toStringAsFixed(1)}';
+    return 'typo_v1|${displayTitle.length}:$displayTitle|'
+        '${displayAuthor.length}:$displayAuthor|$qw|$qh|'
+        '${dark ? 1 : 0}|${hardcover ? 1 : 0}|${includeChrome ? 1 : 0}|'
+        '$br|${dpr.toStringAsFixed(2)}|$localeTag';
+  }
+
+  static Future<void> _persistBakedToDisk(
+    String diskKey,
+    ui.Image clone,
+  ) async {
+    try {
+      if (CoverThumbnailCache.scrolling ||
+          CoverThumbnailCache.hasRawThumbnail(diskKey)) {
+        return;
+      }
+      final byteData = await clone.toByteData(format: ImageByteFormat.png);
+      if (byteData == null || CoverThumbnailCache.hasRawThumbnail(diskKey)) {
+        return;
+      }
+      CoverThumbnailCache.scheduleRawThumbnail(
+        rawKey: diskKey,
+        sourceBytes: byteData.buffer.asUint8List(
+          byteData.offsetInBytes,
+          byteData.lengthInBytes,
+        ),
+      );
+    } catch (_) {
+      // Disposable cache; ignore transient GPU readback failures.
+    } finally {
+      clone.dispose();
+    }
   }
 
   static void clearImageCache() {
@@ -3679,9 +3805,10 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
   ui.Image? _image;
   _SharedTypographicPicture? _sharedPicture;
   Object? _activeKey;
-  ValueChanged<ui.Image>? _listener;
+  ValueChanged<ui.Image?>? _listener;
   Locale _resolvedLocale = const Locale('zh', 'CN');
   bool _initialized = false;
+  bool _loadingDiskThumb = false;
 
   @override
   void initState() {
@@ -3724,6 +3851,10 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
       if (list != null && list.isEmpty) {
         _HardcoverTypographicFace._pendingListeners.remove(key);
         _HardcoverTypographicFace._pendingPictures.remove(key);
+        _HardcoverTypographicFace._pendingDiskLoads
+            .remove(key)
+            ?.token
+            .cancelPending();
         for (var i = _HardcoverTypographicFace._bakeQueue.length - 1;
             i >= 0;
             i--) {
@@ -3736,55 +3867,16 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
     _listener = null;
   }
 
-  void _sync() {
-    final displayTitle = ChineseText.convert(widget.title, _resolvedLocale);
-    final displayAuthor = ChineseText.convert(widget.author, _resolvedLocale);
-    final dpr = ((widget.pixelRatio.clamp(1.0, 2.25) * 4).round() / 4.0);
-    final qw = (widget.width * 2).round();
-    final qh = (widget.height * 2).round();
-    final key = (
-      displayTitle,
-      displayAuthor,
-      qw,
-      qh,
-      widget.dark,
-      widget.hardcover,
-      widget.includeChrome,
-      widget.borderRadius,
-      dpr,
-      _resolvedLocale.toLanguageTag(),
-    );
-    if (_activeKey == key && (_image != null || _sharedPicture != null)) return;
-
-    _detachListener();
-    _image?.dispose();
-    _image = null;
-    _sharedPicture?.release();
-    _sharedPicture = null;
-    _activeKey = key;
-
-    final cached = _HardcoverTypographicFace._peekClone(key);
-    if (cached != null) {
-      _image = cached;
-      return;
-    }
-
-    // Queue an async Picture.toImage() bake after frame 0 paints the recorded
-    // logical ui.Picture so _paintFace() runs only once per cover.
-    void onReady(ui.Image bakedClone) {
-      if (!mounted || _activeKey != key) {
-        bakedClone.dispose();
-        return;
-      }
-      _listener = null;
-      setState(() {
-        _image?.dispose();
-        _image = bakedClone;
-        _sharedPicture?.release();
-        _sharedPicture = null;
-      });
-    }
-
+  void _startLivePictureAndBake({
+    required Object key,
+    required String diskKey,
+    required String displayTitle,
+    required String displayAuthor,
+    required double dpr,
+    required Locale locale,
+    required _HardcoverTypographicFace face,
+    required ValueChanged<ui.Image?> onReady,
+  }) {
     _listener = onReady;
     final listeners = _HardcoverTypographicFace._pendingListeners[key];
     final existingPicture = _HardcoverTypographicFace._pendingPictures[key];
@@ -3795,10 +3887,8 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
       return;
     }
 
-    final w = widget.width;
-    final h = widget.height;
-    final face = widget;
-    final locale = _resolvedLocale;
+    final w = face.width;
+    final h = face.height;
     final shared = _SharedTypographicPicture(w, h, () {
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder, Offset.zero & Size(w, h));
@@ -3868,36 +3958,32 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
             }
             try {
               // A tile can leave and re-enter with the same key during toImage().
-              if (!identical(_HardcoverTypographicFace._pendingPictures[key], shared)) {
+              if (!identical(
+                _HardcoverTypographicFace._pendingPictures[key],
+                shared,
+              )) {
                 baked?.dispose();
                 return;
               }
               final callbacks =
                   _HardcoverTypographicFace._pendingListeners.remove(key) ??
-                  const <ValueChanged<ui.Image>>[];
+                  const <ValueChanged<ui.Image?>>[];
               _HardcoverTypographicFace._pendingPictures.remove(key);
               if (baked != null) {
-                final bakedBytes = _HardcoverTypographicFace._imageBytes(baked);
-                final cache = _HardcoverTypographicFace._imageCache;
-                final keep = bakedBytes <= _HardcoverTypographicFace._maxImageCacheBytes;
-                if (keep) {
-                  final existing = cache.remove(key);
-                  if (existing != null) {
-                    _HardcoverTypographicFace._imageCacheBytes -=
-                        _HardcoverTypographicFace._imageBytes(existing);
-                    existing.dispose();
-                  }
-                  while (cache.isNotEmpty &&
-                      (cache.length >= _HardcoverTypographicFace._maxImageCache ||
-                          _HardcoverTypographicFace._imageCacheBytes + bakedBytes >
-                              _HardcoverTypographicFace._maxImageCacheBytes)) {
-                    final oldest = cache.remove(cache.keys.first)!;
-                    _HardcoverTypographicFace._imageCacheBytes -=
-                        _HardcoverTypographicFace._imageBytes(oldest);
-                    oldest.dispose();
-                  }
-                  cache[key] = baked;
-                  _HardcoverTypographicFace._imageCacheBytes += bakedBytes;
+                final keep = _HardcoverTypographicFace._putInImageCache(
+                  key,
+                  baked,
+                );
+                if (baked.width <= CoverThumbnailCache.thumbMaxWidth &&
+                    baked.height <=
+                        _HardcoverTypographicFace._maxDiskThumbHeight &&
+                    !CoverThumbnailCache.hasRawThumbnail(diskKey)) {
+                  unawaited(
+                    _HardcoverTypographicFace._persistBakedToDisk(
+                      diskKey,
+                      baked.clone(),
+                    ),
+                  );
                 }
                 for (final cb in callbacks) {
                   cb(baked.clone());
@@ -3915,8 +4001,196 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
     });
   }
 
+  void _sync() {
+    final displayTitle = ChineseText.convert(widget.title, _resolvedLocale);
+    final displayAuthor = ChineseText.convert(widget.author, _resolvedLocale);
+    final dpr = ((widget.pixelRatio.clamp(1.0, 2.25) * 4).round() / 4.0);
+    final qw = (widget.width * 2).round();
+    final qh = (widget.height * 2).round();
+    final localeTag = _resolvedLocale.toLanguageTag();
+    final key = (
+      displayTitle,
+      displayAuthor,
+      qw,
+      qh,
+      widget.dark,
+      widget.hardcover,
+      widget.includeChrome,
+      widget.borderRadius,
+      dpr,
+      localeTag,
+    );
+    if (_activeKey == key &&
+        (_image != null || _sharedPicture != null || _loadingDiskThumb)) {
+      return;
+    }
+
+    _detachListener();
+    _image?.dispose();
+    _image = null;
+    _sharedPicture?.release();
+    _sharedPicture = null;
+    _loadingDiskThumb = false;
+    _activeKey = key;
+
+    final cached = _HardcoverTypographicFace._peekClone(key);
+    if (cached != null) {
+      _image = cached;
+      return;
+    }
+
+    final face = widget;
+    final locale = _resolvedLocale;
+    final diskKey = _HardcoverTypographicFace._diskKey(
+      displayTitle,
+      displayAuthor,
+      qw,
+      qh,
+      face.dark,
+      face.hardcover,
+      face.includeChrome,
+      face.borderRadius,
+      dpr,
+      localeTag,
+    );
+
+    void onReady(ui.Image? bakedClone) {
+      if (!mounted || _activeKey != key) {
+        bakedClone?.dispose();
+        return;
+      }
+      _listener = null;
+      if (bakedClone == null) {
+        // Cached WebP was missing/corrupt or interrupted; fall back cleanly to
+        // live vertical Songti painting + idle GPU bake.
+        setState(() {
+          _loadingDiskThumb = false;
+          _startLivePictureAndBake(
+            key: key,
+            diskKey: diskKey,
+            displayTitle: displayTitle,
+            displayAuthor: displayAuthor,
+            dpr: dpr,
+            locale: locale,
+            face: face,
+            onReady: onReady,
+          );
+        });
+        return;
+      }
+      setState(() {
+        _loadingDiskThumb = false;
+        _image?.dispose();
+        _image = bakedClone;
+        _sharedPicture?.release();
+        _sharedPicture = null;
+      });
+    }
+
+    final listeners = _HardcoverTypographicFace._pendingListeners[key];
+    if (listeners != null &&
+        _HardcoverTypographicFace._pendingDiskLoads.containsKey(key)) {
+      _listener = onReady;
+      _loadingDiskThumb = true;
+      listeners.add(onReady);
+      return;
+    }
+    final existingPicture = _HardcoverTypographicFace._pendingPictures[key];
+    if (listeners != null && existingPicture != null) {
+      _listener = onReady;
+      existingPicture.retain();
+      _sharedPicture = existingPicture;
+      listeners.add(onReady);
+      return;
+    }
+
+    final pixelW = math.max(1, (face.width * dpr).round());
+    final pixelH = math.max(1, (face.height * dpr).round());
+    final thumbPath =
+        pixelW <= CoverThumbnailCache.thumbMaxWidth &&
+            pixelH <= _HardcoverTypographicFace._maxDiskThumbHeight
+        ? CoverThumbnailCache.peekRawThumbnailPath(diskKey)
+        : null;
+    if (thumbPath != null) {
+      final loadId = Object();
+      final readToken = CoverReadToken();
+      _listener = onReady;
+      _loadingDiskThumb = true;
+      _HardcoverTypographicFace._pendingDiskLoads[key] = (
+        id: loadId,
+        token: readToken,
+      );
+      _HardcoverTypographicFace._pendingListeners[key] = [onReady];
+      unawaited(() async {
+        ui.Image? decoded;
+        try {
+          decoded = await LocalBookMedia.withCoverReadSlot<ui.Image?>(
+            diskKey,
+            () async {
+              ImmutableBuffer? buf;
+              Codec? codec;
+              try {
+                buf = await ImmutableBuffer.fromFilePath(thumbPath);
+                codec = await instantiateImageCodecFromBuffer(buf);
+                return (await codec.getNextFrame()).image;
+              } catch (_) {
+                CoverThumbnailCache.forgetRawThumbnail(diskKey);
+                return null;
+              } finally {
+                codec?.dispose();
+                buf?.dispose();
+              }
+            },
+            token: readToken,
+            fast: true,
+          );
+        } catch (_) {
+          // e.g. LocalBookMedia.root reload cancelled queued slot; keep index.
+          decoded = null;
+        }
+        if (!identical(
+          _HardcoverTypographicFace._pendingDiskLoads[key]?.id,
+          loadId,
+        )) {
+          decoded?.dispose();
+          return;
+        }
+        _HardcoverTypographicFace._pendingDiskLoads.remove(key);
+        final callbacks =
+            _HardcoverTypographicFace._pendingListeners.remove(key) ??
+            const <ValueChanged<ui.Image?>>[];
+        if (decoded != null) {
+          final keep = _HardcoverTypographicFace._putInImageCache(key, decoded);
+          for (final cb in callbacks) {
+            cb(decoded.clone());
+          }
+          if (!keep) decoded.dispose();
+        } else {
+          for (final cb in callbacks) {
+            cb(null);
+          }
+        }
+      }());
+      return;
+    }
+
+    // Queue an async Picture.toImage() bake after frame 0 paints the recorded
+    // logical ui.Picture so _paintFace() runs only once per cover.
+    _startLivePictureAndBake(
+      key: key,
+      diskKey: diskKey,
+      displayTitle: displayTitle,
+      displayAuthor: displayAuthor,
+      dpr: dpr,
+      locale: locale,
+      face: face,
+      onReady: onReady,
+    );
+  }
+
   @override
   void dispose() {
+    _loadingDiskThumb = false;
     _detachListener();
     _image?.dispose();
     _image = null;
@@ -3934,6 +4208,16 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
     final shared = _sharedPicture;
     if (shared != null) {
       return CustomPaint(painter: _PictureTypographicCoverPainter(shared));
+    }
+    if (_loadingDiskThumb) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: widget.dark
+              ? _HardcoverTypographicFace._darkGradient
+              : _HardcoverTypographicFace._lightGradient,
+          borderRadius: widget.borderRadius,
+        ),
+      );
     }
     return const SizedBox.shrink();
   }
