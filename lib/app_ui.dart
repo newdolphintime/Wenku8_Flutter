@@ -670,8 +670,39 @@ class NovelAndroidScrollPhysics extends ScrollPhysics {
     ScrollMetrics metrics,
     BuildContext context,
   ) {
-    final threshold = (metrics.viewportDimension * 2.0).clamp(1200.0, 2200.0);
+    final threshold = (metrics.viewportDimension * 1.4).clamp(900.0, 1500.0);
     return velocity.abs() > threshold;
+  }
+}
+
+/// Paces deferred cover wake-ups across frames (max 1 per frame while still
+/// scrolling, max 2 per frame once settled) so 12-15 deferred tiles never wake
+/// up in a single thundering-herd frame during fling deceleration.
+abstract final class _DeferredCoverWakeQueue {
+  static final _pending = <VoidCallback>[];
+  static bool _scheduled = false;
+
+  static void enqueue(VoidCallback wake) {
+    _pending.add(wake);
+    if (_scheduled) return;
+    _scheduled = true;
+    SchedulerBinding.instance.scheduleFrameCallback(_drain);
+  }
+
+  static void _drain(Duration _) {
+    _scheduled = false;
+    final budget = CoverThumbnailCache.scrolling ? 1 : 2;
+    var ran = 0;
+    while (_pending.isNotEmpty && ran < budget) {
+      // LIFO: wake the most recently mounted / visible covers first.
+      final task = _pending.removeLast();
+      task();
+      ran++;
+    }
+    if (_pending.isNotEmpty) {
+      _scheduled = true;
+      SchedulerBinding.instance.scheduleFrameCallback(_drain);
+    }
   }
 }
 
@@ -3255,9 +3286,14 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
           return;
         }
         _deferred = false;
-        // Called from a frame callback (not initState/didUpdateWidget), so
-        // synchronous ImageCache deliveries MUST trigger setState to repaint.
-        _resolve(widget.provider, inBuildPhase: false);
+        // Pace deferred wake-ups across frames so deceleration never triggers
+        // a 15-cover thundering-herd decode + setState spike in a single frame.
+        _DeferredCoverWakeQueue.enqueue(() {
+          if (!mounted || _deferEpoch != epoch) return;
+          // Called from a frame callback (not initState/didUpdateWidget), so
+          // synchronous ImageCache deliveries MUST trigger setState to repaint.
+          _resolve(widget.provider, inBuildPhase: false);
+        });
       }
 
       SchedulerBinding.instance.scheduleFrameCallback(poll);
@@ -4969,9 +5005,12 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
           SchedulerBinding.instance.scheduleFrameCallback(poll);
           return;
         }
-        setState(() {
-          _deferred = false;
-          _sync();
+        _DeferredCoverWakeQueue.enqueue(() {
+          if (!mounted || _deferEpoch != epoch) return;
+          setState(() {
+            _deferred = false;
+            _sync();
+          });
         });
       }
 

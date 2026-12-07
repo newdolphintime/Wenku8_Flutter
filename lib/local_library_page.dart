@@ -190,6 +190,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   (int, int)? _importProgress;
   bool? _routeCurrent;
   bool _scanActive = false;
+  int? _activeHeroBookId;
   Timer? _coverPrewarmTimer;
   int _coverPrewarmEpoch = 0;
   bool _coverPrewarmRunning = false;
@@ -217,7 +218,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   }
 
   void _scheduleCoverPrewarm({
-    Duration delay = const Duration(milliseconds: 350),
+    Duration delay = const Duration(milliseconds: 150),
   }) {
     _coverPrewarmTimer?.cancel();
     _coverPrewarmTimer = Timer(delay, _startCoverPrewarm);
@@ -234,7 +235,11 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     final books = _filteredBooks(organization);
     if (books.isEmpty) return;
     final grid = organization.viewMode.isGrid;
-    final dark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final fontFamily = DefaultTextStyle.of(context).style.fontFamily;
+    final textScaler = MediaQuery.textScalerOf(context);
     final locale =
         Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
     final dpr = MediaQuery.devicePixelRatioOf(context);
@@ -271,7 +276,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       coverHeight = 76.0;
     }
     final decodeRatio = novelCoverEffectivePixelRatio(coverWidth, dpr);
-    final candidates = books.take(36).toList(growable: false);
+    final candidates = books.take(48).toList(growable: false);
     final epoch = ++_coverPrewarmEpoch;
     _coverPrewarmRunning = true;
     unawaited(() async {
@@ -281,6 +286,20 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               _coverPrewarmEpoch != epoch ||
               CoverThumbnailCache.scrolling) {
             return;
+          }
+          // Pre-shape title & progress ui.Paragraphs during idle so first
+          // cold scroll never runs HarfBuzz layout on the critical 8.33ms frame.
+          if (grid) {
+            BookGridTile.prewarmMeta(
+              title: book.title,
+              progress: _gridProgress(book),
+              width: coverWidth,
+              textColor: colors.onSurface,
+              mutedColor: colors.onSurfaceVariant,
+              fontFamily: fontFamily,
+              textScaler: textScaler,
+              locale: locale,
+            );
           }
           final url = book.coverUrl;
           if (url == null) {
@@ -298,7 +317,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                 CoverThumbnailCache.scrolling) {
               return;
             }
-            await Future<void>.delayed(const Duration(milliseconds: 22));
+            await Future<void>.delayed(const Duration(milliseconds: 18));
             continue;
           }
           final provider = novelCoverImageProvider(
@@ -324,7 +343,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               CoverThumbnailCache.scrolling) {
             return;
           }
-          await Future<void>.delayed(const Duration(milliseconds: 18));
+          await Future<void>.delayed(const Duration(milliseconds: 14));
         }
       } finally {
         if (_coverPrewarmEpoch == epoch) {
@@ -973,6 +992,9 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
 
   void _open(Novel book, Object tag) {
     if (widget.onOpenWithCover case final open?) {
+      if (_activeHeroBookId != book.id) {
+        setState(() => _activeHeroBookId = book.id);
+      }
       open(context, book, tag);
     } else {
       widget.onOpen(context, book);
@@ -1288,8 +1310,37 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                         ),
                         itemCount: rows.length,
                         itemBuilder: (context, index) {
-                          final book = rows[index],
-                              tag = ValueKey('local-cover-${rows[index].id}');
+                          final book = rows[index];
+                          final tag = ValueKey('local-cover-${book.id}');
+                          final heroTag = _activeHeroBookId == book.id
+                              ? tag
+                              : null;
+                          final tile = grid
+                              ? BookGridTile(
+                                  key: ValueKey('local-grid-book-${book.id}'),
+                                  book: book,
+                                  coverHeroTag: heroTag,
+                                  onTap: () => _open(book, tag),
+                                  onMenu: () => _bookMenu(book),
+                                  menuLabel: '整理 ${book.title}',
+                                  progress: _gridProgress(book),
+                                )
+                              : NovelRow(
+                                  key: ValueKey('local-list-book-${book.id}'),
+                                  novel: book,
+                                  coverHeroTag: heroTag,
+                                  onTap: () => _open(book, tag),
+                                  trailing: GlassIconButton(
+                                    icon: CupertinoIcons.ellipsis,
+                                    label: '整理 ${book.title}',
+                                    onPressed: () => _bookMenu(book),
+                                    liveGlass: _localRowGlassAction,
+                                  ),
+                                );
+                          final sequenceDone =
+                              sequenceAnimation == null ||
+                              sequenceAnimation.value >= 1.0;
+                          if (sequenceDone) return tile;
                           return LoadedContentItem(
                             key: ValueKey(book.id),
                             index: index,
@@ -1297,50 +1348,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                             placeholder: grid
                                 ? const BookGridSkeleton()
                                 : const BookRowSkeleton(),
-                            child: grid
-                                ? BookGridTile(
-                                    key: ValueKey('local-grid-book-${book.id}'),
-                                    book: book,
-                                    coverHeroTag: tag,
-                                    onTap: () => _open(book, tag),
-                                    progress: _gridProgress(book),
-                                    trailing: Semantics(
-                                      button: true,
-                                      label: '整理 ${book.title}',
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () {
-                                          AppHaptics.play(
-                                            context,
-                                            HapticCue.action,
-                                          );
-                                          _bookMenu(book);
-                                        },
-                                        child: const SizedBox(
-                                          width: 38,
-                                          height: 32,
-                                          child: Align(
-                                            alignment: Alignment.centerRight,
-                                            child: ArchiveIcon(
-                                              CupertinoIcons.ellipsis,
-                                              size: 18,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  )
-                                : NovelRow(
-                                    novel: book,
-                                    coverHeroTag: tag,
-                                    onTap: () => _open(book, tag),
-                                    trailing: GlassIconButton(
-                                      icon: CupertinoIcons.ellipsis,
-                                      label: '整理 ${book.title}',
-                                      onPressed: () => _bookMenu(book),
-                                      liveGlass: _localRowGlassAction,
-                                    ),
-                                  ),
+                            child: tile,
                           );
                         },
                       ),
