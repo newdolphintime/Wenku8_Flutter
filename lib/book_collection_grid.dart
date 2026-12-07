@@ -668,7 +668,7 @@ typedef _GridParagraphKey = (
 /// labels, eliminating per-tile RenderParagraph inflation & HarfBuzz shaping
 /// on first scroll.
 abstract final class _GridMetaParagraphCache {
-  static const _maxEntries = 320;
+  static const _maxEntries = 480;
   static final _cache = <_GridParagraphKey, ui.Paragraph>{};
   static final _styleCache = <Object, (ui.ParagraphStyle, ui.TextStyle)>{};
   static bool _observerAttached = false;

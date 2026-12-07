@@ -41,7 +41,7 @@ abstract final class CoverThumbnailCache {
   static const thumbMaxWidth = 272;
   static const _thumbQuality = 85;
   static const _idleEncodeDelay = Duration(milliseconds: 1200);
-  static const _nextEncodeDelay = Duration(milliseconds: 80);
+  static const _nextEncodeDelay = Duration(milliseconds: 90);
 
   static Future<Directory>? _rootDirFuture;
   static String? _thumbDirPath;
@@ -94,12 +94,13 @@ abstract final class CoverThumbnailCache {
     late final Future<Directory> future;
     future = () async {
       try {
-        final root = await getTemporaryDirectory();
+        final support = await getApplicationSupportDirectory();
         final dir = await Directory(
-          '${root.path}/grid-covers-v2',
+          '${support.path}/grid-covers-v3',
         ).create(recursive: true);
         final thumbs = Directory('${dir.path}/thumbs_v3');
         await thumbs.create(recursive: true);
+        await _migrateTempCacheIfNeeded(dir, thumbs);
         _thumbDirPath = thumbs.path;
         return dir;
       } catch (_) {
@@ -111,6 +112,71 @@ abstract final class CoverThumbnailCache {
     }();
     _rootDirFuture = future;
     return future;
+  }
+
+  /// One-time migration from the old temp cache (`cache/grid-covers-v2`) to
+  /// persistent app support storage so OS/OEM cache cleaners do not wipe
+  /// baked cover thumbnails between launches.
+  static Future<void> _migrateTempCacheIfNeeded(
+    Directory targetDir,
+    Directory targetThumbs,
+  ) async {
+    try {
+      final temp = await getTemporaryDirectory();
+      final legacyRoot = Directory('${temp.path}/grid-covers-v2');
+      if (!await legacyRoot.exists()) return;
+      final targetIndex = File('${targetDir.path}/thumbs_index_v3.json');
+      final legacyIndex = File('${legacyRoot.path}/thumbs_index_v3.json');
+      if (!await targetIndex.exists() && await legacyIndex.exists()) {
+        final legacyThumbs = Directory('${legacyRoot.path}/thumbs_v3');
+        if (await legacyThumbs.exists()) {
+          var movedDir = false;
+          try {
+            if (await targetThumbs.exists() &&
+                await targetThumbs.list().isEmpty) {
+              await targetThumbs.delete();
+              await legacyThumbs.rename(targetThumbs.path);
+              movedDir = true;
+            }
+          } catch (_) {
+            if (!await targetThumbs.exists()) {
+              await targetThumbs.create(recursive: true);
+            }
+          }
+          if (!movedDir) {
+            await for (final entity in legacyThumbs.list()) {
+              if (entity is! File) continue;
+              final name = entity.uri.pathSegments.last;
+              final dest = File('${targetThumbs.path}/$name');
+              if (!await dest.exists()) {
+                try {
+                  await entity.rename(dest.path);
+                } catch (_) {
+                  await entity.copy(dest.path);
+                }
+              }
+            }
+          }
+        }
+        try {
+          await legacyIndex.rename(targetIndex.path);
+        } catch (_) {
+          await legacyIndex.copy(targetIndex.path);
+        }
+      }
+      final targetGlow = File('${targetDir.path}/glow_colors.json');
+      final legacyGlow = File('${legacyRoot.path}/glow_colors.json');
+      if (!await targetGlow.exists() && await legacyGlow.exists()) {
+        try {
+          await legacyGlow.rename(targetGlow.path);
+        } catch (_) {
+          await legacyGlow.copy(targetGlow.path);
+        }
+      }
+      unawaited(legacyRoot.delete(recursive: true).catchError((Object _) => legacyRoot));
+    } catch (_) {
+      // Disposable cache; ignore best-effort migration failures.
+    }
   }
 
   /// Loads persisted thumbnail and glow-color indexes into memory once at
@@ -455,14 +521,24 @@ abstract final class CoverThumbnailCache {
 
       final filename = _thumbFilename(key);
       final targetPath = '$dirPath/$filename';
-      final ok = await _channel.invokeMethod<bool>('encodeThumbnail', {
-        'sourcePath': sourcePath,
-        'sourceBytes': sourceBytes,
-        'targetPath': targetPath,
-        'maxWidth': thumbMaxWidth,
-        'quality': _thumbQuality,
-      });
-      if (ok == true) {
+      final targetFile = File(targetPath);
+      final bool ok;
+      if (await targetFile.exists() && await targetFile.length() > 0) {
+        // Recover already-written WebP files whose index update didn't flush
+        // before the previous process exited.
+        ok = true;
+      } else {
+        ok =
+            await _channel.invokeMethod<bool>('encodeThumbnail', {
+              'sourcePath': sourcePath,
+              'sourceBytes': sourceBytes,
+              'targetPath': targetPath,
+              'maxWidth': thumbMaxWidth,
+              'quality': _thumbQuality,
+            }) ??
+            false;
+      }
+      if (ok) {
         _thumbs.remove(key);
         while (_thumbs.length >= _maxThumbEntries) {
           final oldestKey = _thumbs.keys.first;
@@ -492,6 +568,19 @@ abstract final class CoverThumbnailCache {
     }
   }
 
+  /// Persists any pending thumbnail/glow indexes immediately (e.g. on app
+  /// background/lifecycle pause) so encoded WebP files stay indexed across launches.
+  static Future<void> flushPendingWrites() async {
+    _glowTimer?.cancel();
+    _glowTimer = null;
+    _thumbFlushTimer?.cancel();
+    _thumbFlushTimer = null;
+    await Future.wait([
+      _flushGlow(force: true),
+      _flushThumbs(force: true),
+    ]);
+  }
+
   static void _scheduleGlowFlush() {
     _glowTimer?.cancel();
     if (!scrolling && _glowDirty) {
@@ -499,8 +588,8 @@ abstract final class CoverThumbnailCache {
     }
   }
 
-  static Future<void> _flushGlow() async {
-    if (_glowWriting || !_glowDirty || scrolling) return;
+  static Future<void> _flushGlow({bool force = false}) async {
+    if (_glowWriting || !_glowDirty || (!force && scrolling)) return;
     _glowWriting = true;
     _glowDirty = false;
     final snapshot = Map<String, int>.of(_glowColors);
@@ -525,8 +614,8 @@ abstract final class CoverThumbnailCache {
     }
   }
 
-  static Future<void> _flushThumbs() async {
-    if (_thumbWriting || scrolling) return;
+  static Future<void> _flushThumbs({bool force = false}) async {
+    if (_thumbWriting || (!force && scrolling)) return;
     if (!_thumbDirty && _staleThumbFiles.isEmpty) return;
     _thumbWriting = true;
     final writeIndex = _thumbDirty;

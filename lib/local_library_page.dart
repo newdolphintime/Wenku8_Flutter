@@ -194,6 +194,11 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   Timer? _coverPrewarmTimer;
   int _coverPrewarmEpoch = 0;
   bool _coverPrewarmRunning = false;
+  Object? _lastPrewarmGeometryKey;
+  Object? _prewarmSessionKey;
+  Object? _prewarmCompletedKey;
+  int _prewarmMetaCursor = 0;
+  int _prewarmCoverCursor = 0;
   final _prewarmedCoverKeys = <Object>{};
   late final _bookChanges = Listenable.merge([
     widget.books,
@@ -214,11 +219,12 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _membershipBooks = null;
     _shelfBooks = null;
     _shelfCategories = null;
+    _prewarmCompletedKey = null;
     _scheduleCoverPrewarm();
   }
 
   void _scheduleCoverPrewarm({
-    Duration delay = const Duration(milliseconds: 150),
+    Duration delay = const Duration(milliseconds: 250),
   }) {
     _coverPrewarmTimer?.cancel();
     _coverPrewarmTimer = Timer(delay, _startCoverPrewarm);
@@ -276,20 +282,52 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       coverHeight = 76.0;
     }
     final decodeRatio = novelCoverEffectivePixelRatio(coverWidth, dpr);
-    final candidates = books.take(48).toList(growable: false);
+    final geometryKey = (
+      grid,
+      (coverWidth * 2).round(),
+      (coverHeight * 2).round(),
+      dark,
+      locale.toLanguageTag(),
+      organization.gridDensity.value,
+    );
+    final sessionKey = (
+      geometryKey,
+      books.length,
+      books.first.id,
+      books.last.id,
+    );
+    _lastPrewarmGeometryKey = geometryKey;
+    if (_prewarmCompletedKey == sessionKey) return;
+    if (_prewarmSessionKey != sessionKey) {
+      _prewarmSessionKey = sessionKey;
+      _prewarmMetaCursor = 0;
+      _prewarmCoverCursor = 0;
+    }
+    final metaCandidates = books.take(72).toList(growable: false);
+    final coverCandidates = books.take(36).toList(growable: false);
     final epoch = ++_coverPrewarmEpoch;
     _coverPrewarmRunning = true;
     unawaited(() async {
       try {
-        for (final book in candidates) {
-          if (!mounted ||
-              _coverPrewarmEpoch != epoch ||
-              CoverThumbnailCache.scrolling) {
-            return;
-          }
-          // Pre-shape title & progress ui.Paragraphs during idle so first
-          // cold scroll never runs HarfBuzz layout on the critical 8.33ms frame.
-          if (grid) {
+        // Ensure persisted WebP thumbnail & glow indexes finished loading
+        // before checking disk hits so cold starts never re-bake existing
+        // TXT covers.
+        await CoverThumbnailCache.warmGlowColors().catchError((Object _) {});
+        if (!mounted ||
+            _coverPrewarmEpoch != epoch ||
+            CoverThumbnailCache.scrolling) {
+          return;
+        }
+        // Phase 1: pre-shape title & progress ui.Paragraphs for the initial
+        // shelf viewport + next few screens in tiny frame-friendly chunks.
+        if (grid) {
+          for (var i = _prewarmMetaCursor; i < metaCandidates.length; i++) {
+            if (!mounted ||
+                _coverPrewarmEpoch != epoch ||
+                CoverThumbnailCache.scrolling) {
+              return;
+            }
+            final book = metaCandidates[i];
             BookGridTile.prewarmMeta(
               title: book.title,
               progress: _gridProgress(book),
@@ -300,7 +338,29 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               textScaler: textScaler,
               locale: locale,
             );
+            _prewarmMetaCursor = i + 1;
+            if ((i + 1) % 6 == 0) {
+              await Future<void>.delayed(const Duration(milliseconds: 16));
+            }
           }
+        }
+        // Phase 2: gently pre-decode up to 36 head-of-shelf covers within a
+        // conservative 64 MiB RAM guardrail so we never trigger OS memory
+        // pressure or evict tiles from lower down the shelf.
+        const maxWarmCacheBytes = 64 * 1024 * 1024;
+        for (var i = _prewarmCoverCursor; i < coverCandidates.length; i++) {
+          if (!mounted ||
+              _coverPrewarmEpoch != epoch ||
+              CoverThumbnailCache.scrolling) {
+            return;
+          }
+          if (PaintingBinding.instance.imageCache.currentSizeBytes >=
+              maxWarmCacheBytes) {
+            _prewarmCompletedKey = sessionKey;
+            return;
+          }
+          final book = coverCandidates[i];
+          _prewarmCoverCursor = i + 1;
           final url = book.coverUrl;
           if (url == null) {
             final warmed = await NovelCover.prewarmTypographicCover(
@@ -317,7 +377,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                 CoverThumbnailCache.scrolling) {
               return;
             }
-            await Future<void>.delayed(const Duration(milliseconds: 18));
+            await Future<void>.delayed(const Duration(milliseconds: 24));
             continue;
           }
           final provider = novelCoverImageProvider(
@@ -343,7 +403,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
               CoverThumbnailCache.scrolling) {
             return;
           }
-          await Future<void>.delayed(const Duration(milliseconds: 14));
+          await Future<void>.delayed(const Duration(milliseconds: 24));
+        }
+        if (mounted && _coverPrewarmEpoch == epoch) {
+          _prewarmCompletedKey = sessionKey;
         }
       } finally {
         if (_coverPrewarmEpoch == epoch) {
@@ -1106,9 +1169,12 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                       _coverPrewarmTimer?.cancel();
                       _coverPrewarmRunning = false;
                     } else if (notification is ScrollEndNotification &&
-                        notification.metrics.axis == Axis.vertical) {
+                        notification.depth == 0 &&
+                        notification.metrics.axis == Axis.vertical &&
+                        _prewarmCompletedKey == null &&
+                        notification.metrics.pixels <= 200) {
                       _scheduleCoverPrewarm(
-                        delay: const Duration(milliseconds: 280),
+                        delay: const Duration(milliseconds: 650),
                       );
                     }
                     if (_pendingResumeScan &&
@@ -1303,7 +1369,18 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                         gridBottomInset: widget.showHeader
                             ? MediaQuery.paddingOf(context).bottom + 32
                             : DockLayout.scrollPaddingOf(context),
-                        onGridViewport: (v) => _gridViewport.value = v,
+                        onGridViewport: (v) {
+                          final changed = _gridViewport.value?.layoutKey != v.layoutKey;
+                          _gridViewport.value = v;
+                          if (changed && _lastPrewarmGeometryKey != null) {
+                            _coverPrewarmEpoch++;
+                            _coverPrewarmRunning = false;
+                            _prewarmCompletedKey = null;
+                            _scheduleCoverPrewarm(
+                              delay: const Duration(milliseconds: 250),
+                            );
+                          }
+                        },
                         onCollectionMetrics: (m) => _scrollAnchor.updateMetrics(
                           m,
                           controller: primaryScroll,

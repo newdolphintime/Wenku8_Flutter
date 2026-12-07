@@ -679,19 +679,20 @@ class NovelAndroidScrollPhysics extends ScrollPhysics {
     ScrollMetrics metrics,
     BuildContext context,
   ) {
-    final threshold = (metrics.viewportDimension * 1.4).clamp(900.0, 1500.0);
+    final threshold = (metrics.viewportDimension * 2.0).clamp(1200.0, 2200.0);
     return velocity.abs() > threshold;
   }
 }
 
-/// Paces deferred cover wake-ups across frames (max 1 per frame while still
-/// scrolling, max 2 per frame once settled) so 12-15 deferred tiles never wake
-/// up in a single thundering-herd frame during fling deceleration.
+/// Paces deferred cover wake-ups across frames (max 3 per frame while still
+/// scrolling, max 6 per frame once settled) so deferred tiles never wake up in
+/// a single thundering-herd frame during fling deceleration, while skipping
+/// disposed/stale tiles in O(1) without burning frame budget.
 abstract final class _DeferredCoverWakeQueue {
-  static final _pending = <VoidCallback>[];
+  static final _pending = <bool Function()>[];
   static bool _scheduled = false;
 
-  static void enqueue(VoidCallback wake) {
+  static void enqueue(bool Function() wake) {
     _pending.add(wake);
     if (_scheduled) return;
     _scheduled = true;
@@ -700,13 +701,12 @@ abstract final class _DeferredCoverWakeQueue {
 
   static void _drain(Duration _) {
     _scheduled = false;
-    final budget = CoverThumbnailCache.scrolling ? 1 : 2;
+    final budget = CoverThumbnailCache.scrolling ? 3 : 6;
     var ran = 0;
     while (_pending.isNotEmpty && ran < budget) {
       // LIFO: wake the most recently mounted / visible covers first.
       final task = _pending.removeLast();
-      task();
-      ran++;
+      if (task()) ran++;
     }
     if (_pending.isNotEmpty) {
       _scheduled = true;
@@ -3298,10 +3298,11 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
         // Pace deferred wake-ups across frames so deceleration never triggers
         // a 15-cover thundering-herd decode + setState spike in a single frame.
         _DeferredCoverWakeQueue.enqueue(() {
-          if (!mounted || _deferEpoch != epoch) return;
+          if (!mounted || _deferEpoch != epoch) return false;
           // Called from a frame callback (not initState/didUpdateWidget), so
           // synchronous ImageCache deliveries MUST trigger setState to repaint.
           _resolve(widget.provider, inBuildPhase: false);
+          return true;
         });
       }
 
@@ -3584,12 +3585,15 @@ class _HardcoverTypographicFace extends StatefulWidget {
   static final _creasePaintCache = <(int, int), Paint>{};
   static final _borderPaintCache = <bool, Paint>{};
 
-  static const _maxImageCache = 160;
-  static const _maxImageCacheBytes = 36 * 1024 * 1024;
+  static const _maxImageCache = 200;
+  static const _maxImageCacheBytes = 48 * 1024 * 1024;
   static int _imageCacheBytes = 0;
   static int _imageBytes(ui.Image image) => image.width * image.height * 4;
   static const _maxConcurrentBakes = 1;
   static const _bakeIdleDelay = Duration(milliseconds: 650);
+  static const _persistIdleDelay = Duration(milliseconds: 1000);
+  static const _persistStepDelay = Duration(milliseconds: 80);
+  static const _maxPendingPersists = 24;
   static const _maxDiskThumbWidth = 420;
   static const _maxDiskThumbHeight = 1024;
   static final _imageCache = <Object, ui.Image>{};
@@ -3598,9 +3602,13 @@ class _HardcoverTypographicFace extends StatefulWidget {
   static final _pendingDiskLoads =
       <Object, ({Object id, CoverReadToken token})>{};
   static final _bakeQueue = <({Object key, VoidCallback run, VoidCallback cancel})>[];
+  static final _persistQueue = <String, ui.Image>{};
   static int _activeBakes = 0;
+  static bool _persistRunning = false;
   static Timer? _bakeIdleTimer;
+  static Timer? _persistTimer;
   static DateTime? _bakeReadyAt;
+  static DateTime? _persistReadyAt;
   static bool _memoryObserverAttached = false;
 
   static void _ensureMemoryObserver() {
@@ -3615,11 +3623,19 @@ class _HardcoverTypographicFace extends StatefulWidget {
       _bakeIdleTimer?.cancel();
       _bakeIdleTimer = null;
       _bakeReadyAt = null;
+      _persistTimer?.cancel();
+      _persistTimer = null;
+      _persistReadyAt = null;
       return;
     }
     _bakeReadyAt = DateTime.now().add(_bakeIdleDelay);
-    if (_bakeQueue.isEmpty) return;
-    _scheduleBakePump(_bakeIdleDelay);
+    if (_bakeQueue.isNotEmpty) {
+      _scheduleBakePump(_bakeIdleDelay);
+    }
+    _persistReadyAt = DateTime.now().add(_persistIdleDelay);
+    if (_persistQueue.isNotEmpty) {
+      _schedulePersistPump(_persistIdleDelay, reset: true);
+    }
   }
 
   static void _scheduleBakePump(Duration delay) {
@@ -3770,7 +3786,7 @@ class _HardcoverTypographicFace extends StatefulWidget {
       if (baked.width <= _maxDiskThumbWidth &&
           baked.height <= _maxDiskThumbHeight &&
           !CoverThumbnailCache.hasRawThumbnail(diskKey)) {
-        unawaited(_persistBakedToDisk(diskKey, baked.clone()));
+        _persistBakedToDisk(diskKey, baked.clone());
       }
       if (!keep) baked.dispose();
     } else {
@@ -3827,10 +3843,65 @@ class _HardcoverTypographicFace extends StatefulWidget {
         '$br|${dpr.toStringAsFixed(2)}|$localeTag';
   }
 
-  static Future<void> _persistBakedToDisk(
-    String diskKey,
-    ui.Image clone,
-  ) async {
+  static void _persistBakedToDisk(String diskKey, ui.Image clone) {
+    if (CoverThumbnailCache.hasRawThumbnail(diskKey)) {
+      clone.dispose();
+      return;
+    }
+    final existing = _persistQueue.remove(diskKey);
+    existing?.dispose();
+    while (_persistQueue.length >= _maxPendingPersists) {
+      final oldest = _persistQueue.remove(_persistQueue.keys.first);
+      oldest?.dispose();
+    }
+    _persistQueue[diskKey] = clone;
+    if (!CoverThumbnailCache.scrolling) {
+      _schedulePersistPump(_persistIdleDelay);
+    }
+  }
+
+  static void _schedulePersistPump(Duration delay, {bool reset = false}) {
+    if (_persistRunning ||
+        CoverThumbnailCache.scrolling ||
+        _persistQueue.isEmpty) {
+      return;
+    }
+    var effective = delay;
+    final readyAt = _persistReadyAt;
+    if (readyAt != null) {
+      final remaining = readyAt.difference(DateTime.now());
+      if (remaining > Duration.zero) {
+        if (remaining > effective) effective = remaining;
+      } else {
+        _persistReadyAt = null;
+      }
+    }
+    if (!reset && _persistTimer?.isActive == true) return;
+    _persistTimer?.cancel();
+    _persistTimer = Timer(effective, () {
+      _persistTimer = null;
+      unawaited(_pumpPersistQueue());
+    });
+  }
+
+  static Future<void> _pumpPersistQueue() async {
+    if (_persistRunning ||
+        CoverThumbnailCache.scrolling ||
+        _persistQueue.isEmpty) {
+      return;
+    }
+    final readyAt = _persistReadyAt;
+    if (readyAt != null) {
+      final remaining = readyAt.difference(DateTime.now());
+      if (remaining > Duration.zero) {
+        _schedulePersistPump(remaining, reset: true);
+        return;
+      }
+      _persistReadyAt = null;
+    }
+    _persistRunning = true;
+    final diskKey = _persistQueue.keys.last;
+    final clone = _persistQueue.remove(diskKey)!;
     try {
       if (CoverThumbnailCache.scrolling ||
           CoverThumbnailCache.hasRawThumbnail(diskKey)) {
@@ -3851,10 +3922,23 @@ class _HardcoverTypographicFace extends StatefulWidget {
       // Disposable cache; ignore transient GPU readback failures.
     } finally {
       clone.dispose();
+      _persistRunning = false;
+      if (!CoverThumbnailCache.scrolling && _persistQueue.isNotEmpty) {
+        _schedulePersistPump(_persistStepDelay, reset: true);
+      }
     }
   }
 
   static void clearImageCache() {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    if (_persistQueue.isNotEmpty) {
+      final pending = List<ui.Image>.of(_persistQueue.values);
+      _persistQueue.clear();
+      for (final img in pending) {
+        img.dispose();
+      }
+    }
     if (_pieceParagraphCache.isNotEmpty) {
       final oldParas = List<ui.Paragraph>.of(_pieceParagraphCache.values);
       _pieceParagraphCache.clear();
@@ -5068,11 +5152,9 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
                     baked.height <=
                         _HardcoverTypographicFace._maxDiskThumbHeight &&
                     !CoverThumbnailCache.hasRawThumbnail(diskKey)) {
-                  unawaited(
-                    _HardcoverTypographicFace._persistBakedToDisk(
-                      diskKey,
-                      baked.clone(),
-                    ),
+                  _HardcoverTypographicFace._persistBakedToDisk(
+                    diskKey,
+                    baked.clone(),
                   );
                 }
                 for (final cb in callbacks) {
@@ -5213,11 +5295,12 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
           return;
         }
         _DeferredCoverWakeQueue.enqueue(() {
-          if (!mounted || _deferEpoch != epoch) return;
+          if (!mounted || _deferEpoch != epoch) return false;
           setState(() {
             _deferred = false;
             _sync();
           });
+          return true;
         });
       }
 
