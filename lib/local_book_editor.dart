@@ -1,9 +1,11 @@
+import 'dart:ui' as ui show Image;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'app_ui.dart';
 import 'app_interactions.dart' show pushNovelPage, showNovelFeedback;
 import 'catalog.dart';
+import 'glass_choices.dart';
 import 'library_state.dart';
 import 'local_books.dart';
 import 'local_library_preferences.dart';
@@ -15,6 +17,7 @@ import 'local_book_edit_widgets.dart';
 import 'local_book_tags_editor.dart';
 import 'book_tag_catalog.dart';
 import 'local_book_import_warning.dart';
+import 'personal_images.dart' show decodePersonalCoverImage;
 import 'feature_pages.dart' show FeatureEntry, FeatureError, featurePadding;
 
 enum LocalBookEditResult { saved, hidden, deleted, regrouped }
@@ -84,6 +87,56 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
     }
   }
 
+  Future<
+    ({
+      bool overlay,
+      bool useLightInk,
+      bool textShadow,
+      bool showAuthor,
+      String displayTitle,
+    })?
+  >
+  _previewCustomCover({
+    required ui.Image image,
+    required bool autoLightInk,
+    required bool defaultOverlay,
+    required String initialTitle,
+    required String displayAuthor,
+    required Locale locale,
+  }) {
+    // Hand the sheet route its own ref-counted clone so the closing transition
+    // can keep painting safely after the caller disposes its handle.
+    final sheetImage = image.clone();
+    var sheetMounted = false;
+    return showJellySheet<
+      ({
+        bool overlay,
+        bool useLightInk,
+        bool textShadow,
+        bool showAuthor,
+        String displayTitle,
+      })
+    >(
+      context: context,
+      reduceMotion: widget.library.reduceMotion,
+      heightFactor: .88,
+      maxWidth: 520,
+      builder: (sheet) {
+        sheetMounted = true;
+        return _CustomCoverComposerSheet(
+          image: sheetImage,
+          autoLightInk: autoLightInk,
+          defaultOverlay: defaultOverlay,
+          initialTitle: initialTitle,
+          displayAuthor: displayAuthor,
+          locale: locale,
+        );
+      },
+    ).whenComplete(() {
+      if (!sheetMounted) sheetImage.dispose();
+    });
+  }
+
   Future<void> _cover({bool restore = false, int? volume}) async {
     if (_busy) return;
     setState(() {
@@ -91,17 +144,57 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
       _error = null;
     });
     final documents = widget.documents ?? BookDocuments();
+    late final String feedback;
     try {
       if (restore) {
         await widget.books.restoreCover(widget.book.id);
+        feedback = '已恢复默认封面';
       } else if (volume != null) {
         await widget.books.setVolumeCover(widget.book.id, volume);
+        feedback = '已更换为分卷封面';
       } else {
         final selected = await documents.pickImage();
         if (selected == null) return;
+        ui.Image? decoded;
         try {
-          await widget.books.setCover(widget.book.id, selected.path!);
+          decoded = await decodePersonalCoverImage(selected.path!);
+          final autoLightInk = await detectLightCoverTypographyInk(decoded);
+          if (!mounted) return;
+          final currentBook = widget.books.book(widget.book.id) ?? widget.book;
+          final locale =
+              Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
+          final rawTitle = _title.text.trim().isEmpty
+              ? currentBook.title
+              : _title.text.trim();
+          final rawAuthor = _author.text.trim();
+          final displayAuthor = ChineseText.convert(rawAuthor, locale);
+          final defaultOverlay = !widget.books.hasOriginalCover(widget.book.id);
+          final choice = await _previewCustomCover(
+            image: decoded,
+            autoLightInk: autoLightInk,
+            defaultOverlay: defaultOverlay,
+            initialTitle: rawTitle,
+            displayAuthor: displayAuthor,
+            locale: locale,
+          );
+          if (choice == null || !mounted) return;
+          if (choice.overlay) {
+            final baked = await bakeCustomCoverWithTypography(
+              image: decoded,
+              useLightInk: choice.useLightInk,
+              textShadow: choice.textShadow,
+              displayTitle: choice.displayTitle,
+              displayAuthor: choice.showAuthor ? displayAuthor : '',
+              locale: locale,
+            );
+            await widget.books.setCoverBytes(widget.book.id, baked);
+            feedback = '已生成并固化封面';
+          } else {
+            await widget.books.setCover(widget.book.id, selected.path!);
+            feedback = '封面已更新';
+          }
         } finally {
+          decoded?.dispose();
           await documents.releaseBooks([selected]);
         }
       }
@@ -112,6 +205,9 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
         widget.library.contains(book.id),
         novel: book,
       );
+      if (mounted) {
+        showNovelFeedback(context, feedback);
+      }
     } catch (e) {
       if (mounted) {
         final message = e is FormatException ? e.message : '封面保存未完成，请重试';
@@ -627,6 +723,180 @@ class _LinkedOriginalPathViewState extends State<_LinkedOriginalPathView> {
           ),
         );
       },
+    );
+  }
+}
+
+class _CustomCoverComposerSheet extends StatefulWidget {
+  const _CustomCoverComposerSheet({
+    required this.image,
+    required this.autoLightInk,
+    required this.defaultOverlay,
+    required this.initialTitle,
+    required this.displayAuthor,
+    required this.locale,
+  });
+
+  final ui.Image image;
+  final bool autoLightInk;
+  final bool defaultOverlay;
+  final String initialTitle;
+  final String displayAuthor;
+  final Locale locale;
+
+  @override
+  State<_CustomCoverComposerSheet> createState() =>
+      _CustomCoverComposerSheetState();
+}
+
+class _CustomCoverComposerSheetState extends State<_CustomCoverComposerSheet> {
+  late bool _overlay = widget.defaultOverlay;
+  CoverOverlayInkMode _inkMode = CoverOverlayInkMode.auto;
+  bool _textShadow = true;
+  late bool _showAuthor = widget.displayAuthor.trim().isNotEmpty;
+  late final _titleController = TextEditingController(
+    text: widget.initialTitle,
+  );
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    widget.image.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasAuthor = widget.displayAuthor.trim().isNotEmpty;
+    final useLightInk = switch (_inkMode) {
+      CoverOverlayInkMode.auto => widget.autoLightInk,
+      CoverOverlayInkMode.light => true,
+      CoverOverlayInkMode.dark => false,
+    };
+    final previewTitle = ChineseText.convert(
+      _titleController.text.trim(),
+      widget.locale,
+    );
+    final previewAuthor = _showAuthor ? widget.displayAuthor : '';
+    final hintColor = Theme.of(context).colorScheme.onSurfaceVariant;
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    return ListView(
+      padding: EdgeInsets.fromLTRB(24, 8, 24, 24 + keyboardInset),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      children: [
+        const ArchiveSection(title: '自定义封面预览', code: 'LOCAL / COVER'),
+        const SizedBox(height: 16),
+        Center(
+          child: CustomCoverPreview(
+            image: widget.image,
+            overlayTypography: _overlay,
+            useLightInk: useLightInk,
+            textShadow: _textShadow,
+            displayTitle: previewTitle,
+            displayAuthor: previewAuthor,
+            locale: widget.locale,
+            width: 150,
+            height: 205,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Center(
+          child: AppText(
+            _overlay ? '按 30:41 比例裁切并固化为本地封面，滑动零额外开销' : '直接使用原图，不叠加竖排书名',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11.5, color: hintColor),
+          ),
+        ),
+        const SizedBox(height: 4),
+        GlassChoiceGroup<bool>(
+          name: 'custom-cover-style',
+          label: '封面样式',
+          value: _overlay,
+          options: const {true: '叠加竖排书名', false: '仅使用原图'},
+          onChanged: (value) => setState(() => _overlay = value),
+        ),
+        AnimatedOptionSection(
+          expanded: _overlay,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 16),
+              LocalBookEditField(
+                label: '封面展示书名（仅影响封面，不修改原书名）',
+                controller: _titleController,
+                inputKey: const ValueKey('local-cover-compose-title'),
+                placeholder: '输入封面显示的竖排书名',
+                maxLength: 80,
+                onChanged: (_) => setState(() {}),
+              ),
+              GlassChoiceGroup<CoverOverlayInkMode>(
+                name: 'custom-cover-ink',
+                label: '文字颜色',
+                value: _inkMode,
+                options: {
+                  CoverOverlayInkMode.auto: widget.autoLightInk
+                      ? '自动（浅色字）'
+                      : '自动（深色字）',
+                  CoverOverlayInkMode.light: '浅色字',
+                  CoverOverlayInkMode.dark: '深色字',
+                },
+                onChanged: (value) => setState(() => _inkMode = value),
+              ),
+              GlassChoiceGroup<bool>(
+                name: 'custom-cover-shadow',
+                label: '文字阴影与护底',
+                value: _textShadow,
+                options: const {true: '柔和阴影', false: '无阴影'},
+                onChanged: (value) => setState(() => _textShadow = value),
+              ),
+              if (hasAuthor)
+                GlassChoiceGroup<bool>(
+                  name: 'custom-cover-author',
+                  label: '副标题（作者）',
+                  value: _showAuthor,
+                  options: const {true: '显示', false: '隐藏'},
+                  onChanged: (value) => setState(() => _showAuthor = value),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 22),
+        Row(
+          children: [
+            Expanded(
+              child: GlassTextButton(
+                key: const ValueKey('local-cover-compose-cancel'),
+                capsule: true,
+                onPressed: () {
+                  FocusManager.instance.primaryFocus?.unfocus();
+                  Navigator.pop(context);
+                },
+                child: const AppText('取消'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 2,
+              child: GlassTextButton(
+                key: const ValueKey('local-cover-compose-confirm'),
+                capsule: true,
+                selected: true,
+                onPressed: () {
+                  FocusManager.instance.primaryFocus?.unfocus();
+                  Navigator.pop(context, (
+                    overlay: _overlay,
+                    useLightInk: useLightInk,
+                    textShadow: _textShadow,
+                    showAuthor: _showAuthor,
+                    displayTitle: previewTitle,
+                  ));
+                },
+                child: AppText(_overlay ? '生成并保存' : '保存原图封面'),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

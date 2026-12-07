@@ -2347,6 +2347,13 @@ class LocalBookStore extends ChangeNotifier
 
   bool hasCustomCover(int id) => _coverOverrides.containsKey(id);
 
+  /// Whether the book (or combined series) originally shipped with a cover
+  /// image before any user-supplied custom cover override.
+  bool hasOriginalCover(int id) {
+    final source = _seriesBooks[id] ?? _books[id];
+    return source?.coverUrl != null;
+  }
+
   Future<void> _writeCovers(Map<int, String> covers) async {
     if (coverError != null) throw FormatException(coverError!);
     await directory.create(recursive: true);
@@ -2367,6 +2374,15 @@ class LocalBookStore extends ChangeNotifier
 
   Future<Novel> setCover(int id, String path) async {
     final bytes = await preparePersonalImage(path, cover: true);
+    return _setCoverBytes(id, bytes);
+  }
+
+  /// Stores pre-encoded PNG bytes (e.g. a custom cover baked with vertical
+  /// typography) as the book's durable custom cover and prewarms its WebP thumb.
+  Future<Novel> setCoverBytes(int id, Uint8List bytes) {
+    if (bytes.isEmpty || bytes.length > 16 * 1024 * 1024) {
+      throw const FormatException('图片处理未完成，请选择较小的图片');
+    }
     return _setCoverBytes(id, bytes);
   }
 

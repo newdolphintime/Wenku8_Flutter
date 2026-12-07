@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data' show Float64List;
+import 'dart:typed_data' show Float64List, Uint8List;
 import 'dart:ui' as ui show Image, Picture, PictureRecorder;
 
 import 'library_reflow.dart';
@@ -3620,6 +3620,71 @@ class _HardcoverTypographicFace extends StatefulWidget {
       canvas.drawRect(rect, bgPaint);
     }
 
+    painters.addAll(
+      _paintTypography(
+        canvas,
+        width: width,
+        height: height,
+        displayTitle: displayTitle,
+        displayAuthor: displayAuthor,
+        locale: locale,
+        titleColor: const Color(0xFFF0F2F6),
+        subtitleColor: const Color(0x75FFFFFF),
+      ),
+    );
+
+    if (includeChrome && hardcover) {
+      final stripW = width * 0.14;
+      if (stripW > 0) {
+        final creaseRect = Rect.fromLTWH(0, 0, stripW, height);
+        final creasePaint = Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: NovelCover._spineCreaseColors,
+            stops: NovelCover._spineCreaseStops,
+          ).createShader(creaseRect);
+        if (radius != null && radius != BorderRadius.zero) {
+          canvas.drawRRect(
+            RRect.fromRectAndCorners(
+              creaseRect,
+              topLeft: radius.topLeft,
+              bottomLeft: radius.bottomLeft,
+            ),
+            creasePaint,
+          );
+        } else {
+          canvas.drawRect(creaseRect, creasePaint);
+        }
+      }
+      final borderPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.65
+        ..color = Colors.white.withValues(alpha: dark ? .15 : .09)
+        ..isAntiAlias = true;
+      final insetRect = rect.deflate(0.325);
+      if (radius != null && radius != BorderRadius.zero) {
+        canvas.drawRRect(radius.toRRect(insetRect), borderPaint);
+      } else {
+        canvas.drawRect(insetRect, borderPaint);
+      }
+    }
+    return painters;
+  }
+
+  static List<TextPainter> _paintTypography(
+    Canvas canvas, {
+    required double width,
+    required double height,
+    required String displayTitle,
+    required String displayAuthor,
+    required Locale locale,
+    required Color titleColor,
+    required Color subtitleColor,
+    List<Shadow>? titleShadows,
+    List<Shadow>? subtitleShadows,
+  }) {
+    final painters = <TextPainter>[];
     final titleRuns = _verticalRuns(displayTitle);
     final subtitleText = displayAuthor.trim();
     final showSubtitle = width >= 58 && subtitleText.isNotEmpty;
@@ -3653,7 +3718,8 @@ class _HardcoverTypographicFace extends StatefulWidget {
       fontWeight: FontWeight.w400,
       fontFamily: 'serif',
       fontFamilyFallback: _serifFallback,
-      color: const Color(0xFFF0F2F6),
+      color: titleColor,
+      shadows: titleShadows,
       decoration: TextDecoration.none,
     );
     final subtitleStyle = TextStyle(
@@ -3662,7 +3728,8 @@ class _HardcoverTypographicFace extends StatefulWidget {
       fontWeight: FontWeight.w400,
       fontFamily: 'serif',
       fontFamilyFallback: _serifFallback,
-      color: const Color(0x75FFFFFF),
+      color: subtitleColor,
+      shadows: subtitleShadows,
       decoration: TextDecoration.none,
     );
 
@@ -3756,49 +3823,370 @@ class _HardcoverTypographicFace extends StatefulWidget {
         }
       }
     }
-
-    if (includeChrome && hardcover) {
-      final stripW = width * 0.14;
-      if (stripW > 0) {
-        final creaseRect = Rect.fromLTWH(0, 0, stripW, height);
-        final creasePaint = Paint()
-          ..shader = const LinearGradient(
-            begin: Alignment.centerLeft,
-            end: Alignment.centerRight,
-            colors: NovelCover._spineCreaseColors,
-            stops: NovelCover._spineCreaseStops,
-          ).createShader(creaseRect);
-        if (radius != null && radius != BorderRadius.zero) {
-          canvas.drawRRect(
-            RRect.fromRectAndCorners(
-              creaseRect,
-              topLeft: radius.topLeft,
-              bottomLeft: radius.bottomLeft,
-            ),
-            creasePaint,
-          );
-        } else {
-          canvas.drawRect(creaseRect, creasePaint);
-        }
-      }
-      final borderPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.65
-        ..color = Colors.white.withValues(alpha: dark ? .15 : .09)
-        ..isAntiAlias = true;
-      final insetRect = rect.deflate(0.325);
-      if (radius != null && radius != BorderRadius.zero) {
-        canvas.drawRRect(radius.toRRect(insetRect), borderPaint);
-      } else {
-        canvas.drawRect(insetRect, borderPaint);
-      }
-    }
     return painters;
   }
 
   @override
   State<_HardcoverTypographicFace> createState() =>
       _HardcoverTypographicFaceState();
+}
+
+/// Ink tone choice when baking vertical Songti title typography onto a custom
+/// cover image.
+enum CoverOverlayInkMode { auto, light, dark }
+
+const _kBakedCoverWidth = 900;
+const _kBakedCoverHeight = 1230; // Exact 30:41 hardcover ratio.
+const _kBakedLogicalWidth = 120.0;
+const _kBakedLogicalHeight = 164.0;
+
+const _kLightOverlayTitleShadows = <Shadow>[
+  Shadow(color: Color(0x6E000000), offset: Offset(0, 0.7), blurRadius: 2.0),
+  Shadow(color: Color(0x3D000000), offset: Offset(0, 1.8), blurRadius: 5.5),
+];
+const _kLightOverlaySubShadows = <Shadow>[
+  Shadow(color: Color(0x66000000), offset: Offset(0, 0.5), blurRadius: 1.6),
+  Shadow(color: Color(0x33000000), offset: Offset(0, 1.2), blurRadius: 3.8),
+];
+const _kDarkOverlayTitleShadows = <Shadow>[
+  Shadow(color: Color(0x75FFFFFF), offset: Offset(0, 0.6), blurRadius: 1.8),
+  Shadow(color: Color(0x47FFFFFF), offset: Offset(0, 1.5), blurRadius: 4.8),
+];
+const _kDarkOverlaySubShadows = <Shadow>[
+  Shadow(color: Color(0x66FFFFFF), offset: Offset(0, 0.4), blurRadius: 1.4),
+  Shadow(color: Color(0x38FFFFFF), offset: Offset(0, 1.0), blurRadius: 3.4),
+];
+
+Rect _centerCoverSourceRect(ui.Image image, Size targetSize) {
+  final imageSize = Size(image.width.toDouble(), image.height.toDouble());
+  final fitted = applyBoxFit(BoxFit.cover, imageSize, targetSize);
+  return Alignment.center.inscribe(fitted.source, Offset.zero & imageSize);
+}
+
+List<TextPainter> _paintCustomCoverCanvas(
+  Canvas canvas,
+  Size size, {
+  required ui.Image image,
+  required bool overlayTypography,
+  required bool useLightInk,
+  bool textShadow = true,
+  required String displayTitle,
+  required String displayAuthor,
+  required Locale locale,
+  bool includeHardcoverChrome = false,
+  bool darkTheme = false,
+}) {
+  if (size.isEmpty) return const <TextPainter>[];
+  final rect = Offset.zero & size;
+  final painters = <TextPainter>[];
+  if (includeHardcoverChrome) {
+    canvas.save();
+    canvas.clipRRect(NovelCover._hardcoverRadius.toRRect(rect));
+  }
+  final src = _centerCoverSourceRect(image, size);
+  canvas.drawImageRect(
+    image,
+    src,
+    rect,
+    Paint()
+      ..filterQuality = FilterQuality.high
+      ..isAntiAlias = true,
+  );
+  if (overlayTypography) {
+    if (textShadow) {
+      // Ultra-restrained top-right radial veil behind the vertical Songti stack
+      // so delicate serif strokes remain readable without muting the photo.
+      final veil = RadialGradient(
+        center: const Alignment(0.76, -0.58),
+        radius: 0.98,
+        colors: useLightInk
+            ? const [Color(0x52080A0F), Color(0x26080A0F), Color(0x00080A0F)]
+            : const [Color(0x56F5F7FA), Color(0x28F5F7FA), Color(0x00F5F7FA)],
+        stops: const [0.0, 0.48, 1.0],
+      );
+      canvas.drawRect(rect, Paint()..shader = veil.createShader(rect));
+    }
+
+    final scaleX = size.width / _kBakedLogicalWidth;
+    final logicalHeight = _kBakedLogicalWidth * (size.height / size.width);
+    canvas.save();
+    canvas.scale(scaleX, size.height / logicalHeight);
+    painters.addAll(
+      _HardcoverTypographicFace._paintTypography(
+        canvas,
+        width: _kBakedLogicalWidth,
+        height: logicalHeight,
+        displayTitle: displayTitle,
+        displayAuthor: displayAuthor,
+        locale: locale,
+        titleColor: useLightInk
+            ? const Color(0xFFF6F7FA)
+            : const Color(0xFF16181D),
+        subtitleColor: useLightInk
+            ? const Color(0xC7F6F7FA)
+            : const Color(0xB816181D),
+        titleShadows: textShadow
+            ? (useLightInk
+                  ? _kLightOverlayTitleShadows
+                  : _kDarkOverlayTitleShadows)
+            : null,
+        subtitleShadows: textShadow
+            ? (useLightInk ? _kLightOverlaySubShadows : _kDarkOverlaySubShadows)
+            : null,
+      ),
+    );
+    canvas.restore();
+  }
+  if (includeHardcoverChrome) {
+    final stripW = size.width * 0.14;
+    if (stripW > 0) {
+      final creaseRect = Rect.fromLTWH(0, 0, stripW, size.height);
+      canvas.drawRect(
+        creaseRect,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: NovelCover._spineCreaseColors,
+            stops: NovelCover._spineCreaseStops,
+          ).createShader(creaseRect),
+      );
+    }
+    canvas.restore();
+    final insetRect = rect.deflate(0.325);
+    canvas.drawRRect(
+      NovelCover._hardcoverRadius.toRRect(insetRect),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.65
+        ..color = Colors.white.withValues(alpha: darkTheme ? .16 : .10)
+        ..isAntiAlias = true,
+    );
+  }
+  return painters;
+}
+
+/// Samples the upper-right vertical-title region of the center-cropped `30:41`
+/// cover image and returns `true` when light ivory typography reads better than
+/// dark ink typography.
+Future<bool> detectLightCoverTypographyInk(ui.Image image) async {
+  const sampleW = 18;
+  const sampleH = 24;
+  final fullSrc = _centerCoverSourceRect(
+    image,
+    const Size(_kBakedLogicalWidth, _kBakedLogicalHeight),
+  );
+  final titleSrc = Rect.fromLTRB(
+    fullSrc.left + fullSrc.width * 0.46,
+    fullSrc.top + fullSrc.height * 0.06,
+    fullSrc.left + fullSrc.width * 0.92,
+    fullSrc.top + fullSrc.height * 0.78,
+  );
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  canvas.drawRect(
+    Rect.fromLTWH(0, 0, sampleW.toDouble(), sampleH.toDouble()),
+    Paint()..color = const Color(0xFF1E2025),
+  );
+  canvas.drawImageRect(
+    image,
+    titleSrc,
+    Rect.fromLTWH(0, 0, sampleW.toDouble(), sampleH.toDouble()),
+    Paint()..filterQuality = FilterQuality.low,
+  );
+  final picture = recorder.endRecording();
+  ui.Image? sample;
+  try {
+    sample = await picture.toImage(sampleW, sampleH);
+    final data = await sample.toByteData(format: ImageByteFormat.rawRgba);
+    if (data == null) return true;
+    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    double sumLuma = 0;
+    double sumWeight = 0;
+    double linearize(double c) => c <= 0.03928
+        ? c / 12.92
+        : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+    for (var y = 0; y < sampleH; y++) {
+      // Weight upper half slightly higher where short book titles sit.
+      final wy = y < sampleH * 0.6 ? 1.4 : 0.85;
+      for (var x = 0; x < sampleW; x++) {
+        // Weight rightmost column highest (primary vertical title column).
+        final wx = x >= sampleW * 0.45 ? 1.5 : 0.75;
+        final w = wx * wy;
+        final i = (y * sampleW + x) * 4;
+        final luma =
+            0.2126 * linearize(bytes[i] / 255.0) +
+            0.7152 * linearize(bytes[i + 1] / 255.0) +
+            0.0722 * linearize(bytes[i + 2] / 255.0);
+        sumLuma += luma * w;
+        sumWeight += w;
+      }
+    }
+    if (sumWeight <= 0) return true;
+    final avgLuma = sumLuma / sumWeight;
+    final lightContrast = (1.0 + 0.05) / (avgLuma + 0.05);
+    final darkContrast = (avgLuma + 0.05) / (0.015 + 0.05);
+    // Slight editorial bias toward ivory ink over medium-dark moody artwork.
+    return darkContrast <= lightContrast * 1.15;
+  } catch (_) {
+    return true;
+  } finally {
+    sample?.dispose();
+    picture.dispose();
+  }
+}
+
+/// Bakes a center-cropped `30:41` (`900x1230`) custom cover image with the
+/// editorial vertical Songti title/author permanently flattened into PNG bytes
+/// so shelf scrolling incurs zero runtime text-overlay cost.
+Future<Uint8List> bakeCustomCoverWithTypography({
+  required ui.Image image,
+  required bool useLightInk,
+  bool textShadow = true,
+  required String displayTitle,
+  required String displayAuthor,
+  required Locale locale,
+}) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  const size = Size(900, 1230);
+  final painters = _paintCustomCoverCanvas(
+    canvas,
+    size,
+    image: image,
+    overlayTypography: true,
+    useLightInk: useLightInk,
+    textShadow: textShadow,
+    displayTitle: displayTitle,
+    displayAuthor: displayAuthor,
+    locale: locale,
+    includeHardcoverChrome: false,
+  );
+  final picture = recorder.endRecording();
+  ui.Image? baked;
+  try {
+    baked = await picture.toImage(_kBakedCoverWidth, _kBakedCoverHeight);
+    final data = await baked.toByteData(format: ImageByteFormat.png);
+    if (data == null || data.lengthInBytes > 16 * 1024 * 1024) {
+      throw const FormatException('封面生成未完成，请选择较小的图片');
+    }
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  } finally {
+    baked?.dispose();
+    picture.dispose();
+    for (final painter in painters) {
+      painter.dispose();
+    }
+  }
+}
+
+/// Pixel-exact live hardcover preview sharing the exact same canvas renderer as
+/// [bakeCustomCoverWithTypography].
+class CustomCoverPreview extends StatelessWidget {
+  const CustomCoverPreview({
+    super.key,
+    required this.image,
+    required this.overlayTypography,
+    required this.useLightInk,
+    this.textShadow = true,
+    required this.displayTitle,
+    required this.displayAuthor,
+    required this.locale,
+    this.width = 150,
+    this.height = 205,
+  });
+
+  final ui.Image image;
+  final bool overlayTypography;
+  final bool useLightInk;
+  final bool textShadow;
+  final String displayTitle;
+  final String displayAuthor;
+  final Locale locale;
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: NovelCover._hardcoverRadius,
+        boxShadow: dark
+            ? NovelCover._detailDarkShadows
+            : NovelCover._detailLightShadows,
+      ),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: CustomPaint(
+          painter: _CustomCoverPreviewPainter(
+            image: image,
+            overlayTypography: overlayTypography,
+            useLightInk: useLightInk,
+            textShadow: textShadow,
+            displayTitle: displayTitle,
+            displayAuthor: displayAuthor,
+            locale: locale,
+            darkTheme: dark,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CustomCoverPreviewPainter extends CustomPainter {
+  const _CustomCoverPreviewPainter({
+    required this.image,
+    required this.overlayTypography,
+    required this.useLightInk,
+    required this.textShadow,
+    required this.displayTitle,
+    required this.displayAuthor,
+    required this.locale,
+    required this.darkTheme,
+  });
+
+  final ui.Image image;
+  final bool overlayTypography;
+  final bool useLightInk;
+  final bool textShadow;
+  final String displayTitle;
+  final String displayAuthor;
+  final Locale locale;
+  final bool darkTheme;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final painters = _paintCustomCoverCanvas(
+      canvas,
+      size,
+      image: image,
+      overlayTypography: overlayTypography,
+      useLightInk: useLightInk,
+      textShadow: textShadow,
+      displayTitle: displayTitle,
+      displayAuthor: displayAuthor,
+      locale: locale,
+      includeHardcoverChrome: true,
+      darkTheme: darkTheme,
+    );
+    for (final painter in painters) {
+      painter.dispose();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CustomCoverPreviewPainter oldDelegate) =>
+      !identical(oldDelegate.image, image) ||
+      oldDelegate.overlayTypography != overlayTypography ||
+      oldDelegate.useLightInk != useLightInk ||
+      oldDelegate.textShadow != textShadow ||
+      oldDelegate.displayTitle != displayTitle ||
+      oldDelegate.displayAuthor != displayAuthor ||
+      oldDelegate.locale != locale ||
+      oldDelegate.darkTheme != darkTheme;
 }
 
 class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {

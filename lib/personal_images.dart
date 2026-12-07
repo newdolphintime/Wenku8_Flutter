@@ -19,6 +19,41 @@ Future<Uint8List> preparePersonalImage(
   return _prepareImageBuffer(buffer, cover: cover);
 }
 
+/// Decodes a validated user-selected image into a bounded GPU image for live
+/// cover preview and off-screen baking. Callers own and must dispose the image.
+Future<ui.Image> decodePersonalCoverImage(String path) async {
+  final file = File(path);
+  final bytes = await file.length();
+  if (bytes == 0 || bytes > 20 * 1024 * 1024) {
+    throw const FormatException('请选择 20 MiB 以内的图片');
+  }
+  final buffer = await ui.ImmutableBuffer.fromFilePath(path);
+  ui.ImageDescriptor? descriptor;
+  ui.Codec? codec;
+  try {
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final width = descriptor.width, height = descriptor.height;
+    if (width <= 0 || height <= 0 || width * height > 80000000) {
+      throw const FormatException('图片尺寸过大，请先缩小图片');
+    }
+    const limit = 1440;
+    final scale = (limit / (width > height ? width : height)).clamp(0.0, 1.0);
+    codec = await descriptor.instantiateCodec(
+      targetWidth: (width * scale).round().clamp(1, limit),
+      targetHeight: (height * scale).round().clamp(1, limit),
+    );
+    return (await codec.getNextFrame()).image;
+  } on FormatException {
+    rethrow;
+  } catch (_) {
+    throw const FormatException('无法读取这张图片，请选择 PNG、JPEG 或 WebP 图片');
+  } finally {
+    codec?.dispose();
+    descriptor?.dispose();
+    buffer.dispose();
+  }
+}
+
 Future<Uint8List> preparePersonalImageBytes(
   Uint8List bytes, {
   bool cover = false,
