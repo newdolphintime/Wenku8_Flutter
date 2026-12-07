@@ -1,7 +1,16 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data' show Float64List, Uint8List;
-import 'dart:ui' as ui show Image, Picture, PictureRecorder;
+import 'dart:ui' as ui
+    show
+        Image,
+        Paragraph,
+        ParagraphBuilder,
+        ParagraphConstraints,
+        ParagraphStyle,
+        Picture,
+        PictureRecorder,
+        TextStyle;
 
 import 'library_reflow.dart';
 
@@ -3567,6 +3576,13 @@ class _HardcoverTypographicFace extends StatefulWidget {
 
   static const _maxRunsCache = 512;
   static final _runsCache = <String, List<String>>{};
+  static const _maxPieceParagraphs = 256;
+  static final _pieceParagraphCache = <Object, ui.Paragraph>{};
+  static final _verticalStyleCache =
+      <Object, (ui.ParagraphStyle, ui.TextStyle)>{};
+  static final _bgPaintCache = <(int, int, bool), Paint>{};
+  static final _creasePaintCache = <(int, int), Paint>{};
+  static final _borderPaintCache = <bool, Paint>{};
 
   static const _maxImageCache = 160;
   static const _maxImageCacheBytes = 36 * 1024 * 1024;
@@ -3737,8 +3753,8 @@ class _HardcoverTypographicFace extends StatefulWidget {
       locale: locale,
     );
     final picture = recorder.endRecording();
-    for (final painter in painters) {
-      painter.dispose();
+    for (final p in painters) {
+      p.dispose();
     }
     ui.Image? baked;
     try {
@@ -3839,6 +3855,15 @@ class _HardcoverTypographicFace extends StatefulWidget {
   }
 
   static void clearImageCache() {
+    if (_pieceParagraphCache.isNotEmpty) {
+      final oldParas = List<ui.Paragraph>.of(_pieceParagraphCache.values);
+      _pieceParagraphCache.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final p in oldParas) {
+          p.dispose();
+        }
+      });
+    }
     if (_imageCache.isEmpty) return;
     final values = List<ui.Image>.of(_imageCache.values);
     _imageCache.clear();
@@ -3922,12 +3947,29 @@ class _HardcoverTypographicFace extends StatefulWidget {
     return true;
   }
 
+  static bool _isSimpleBmp(String s) {
+    for (var i = 0; i < s.length; i++) {
+      final c = s.codeUnitAt(i);
+      if ((c >= 0xD800 && c <= 0xDFFF) ||
+          (c >= 0x0300 && c <= 0x036F) ||
+          c == 0x200D ||
+          (c >= 0xFE00 && c <= 0xFE0F)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static List<String> _verticalRuns(String text) {
     final trimmedInput = text.trim();
     if (trimmedInput.isEmpty) return const <String>[];
-    final cached = _runsCache.remove(trimmedInput);
+    final cached = _runsCache.length >= _maxRunsCache
+        ? _runsCache.remove(trimmedInput)
+        : _runsCache[trimmedInput];
     if (cached != null) {
-      _runsCache[trimmedInput] = cached;
+      if (_runsCache.length >= _maxRunsCache) {
+        _runsCache[trimmedInput] = cached;
+      }
       return cached;
     }
     final runs = <String>[];
@@ -3939,18 +3981,36 @@ class _HardcoverTypographicFace extends StatefulWidget {
       latin.clear();
     }
 
-    for (final glyph in trimmedInput.characters) {
-      if (glyph == '\n' || glyph == '\r') {
-        flush();
-        continue;
+    if (_isSimpleBmp(trimmedInput)) {
+      for (var i = 0; i < trimmedInput.length; i++) {
+        final code = trimmedInput.codeUnitAt(i);
+        if (code == 0x0A || code == 0x0D) {
+          flush();
+          continue;
+        }
+        if (_isAsciiLatinCode(code)) {
+          latin.writeCharCode(code);
+        } else if (code == 0x20 || code == 0x09 || code == 0x3000) {
+          flush();
+        } else {
+          flush();
+          runs.add(_verticalGlyph(String.fromCharCode(code)));
+        }
       }
-      if (_isLatinGlyph(glyph)) {
-        latin.write(glyph);
-      } else if (glyph.trim().isEmpty) {
-        flush();
-      } else {
-        flush();
-        runs.add(_verticalGlyph(glyph));
+    } else {
+      for (final glyph in trimmedInput.characters) {
+        if (glyph == '\n' || glyph == '\r') {
+          flush();
+          continue;
+        }
+        if (_isLatinGlyph(glyph)) {
+          latin.write(glyph);
+        } else if (glyph.trim().isEmpty) {
+          flush();
+        } else {
+          flush();
+          runs.add(_verticalGlyph(glyph));
+        }
       }
     }
     flush();
@@ -3964,35 +4024,163 @@ class _HardcoverTypographicFace extends StatefulWidget {
     return frozen;
   }
 
+  static (ui.ParagraphStyle, ui.TextStyle) _resolveVerticalStyles({
+    required double fontSize,
+    required double height,
+    required Color color,
+    required List<Shadow>? shadows,
+    required Locale locale,
+    required String localeTag,
+    required bool centered,
+    required int? maxLines,
+  }) {
+    final shadowKey = shadows == null
+        ? 0
+        : Object.hashAll(shadows);
+    final key = (
+      (fontSize * 10).round(),
+      (height * 100).round(),
+      color.toARGB32(),
+      shadowKey,
+      localeTag,
+      centered,
+      maxLines,
+    );
+    return _verticalStyleCache.putIfAbsent(key, () {
+      if (_verticalStyleCache.length >= 64) _verticalStyleCache.clear();
+      final pStyle = ui.ParagraphStyle(
+        textAlign: centered ? TextAlign.center : TextAlign.left,
+        textDirection: TextDirection.ltr,
+        fontSize: fontSize,
+        height: height,
+        fontWeight: FontWeight.w400,
+        fontFamily: 'serif',
+        maxLines: maxLines,
+        locale: locale,
+      );
+      final tStyle = ui.TextStyle(
+        color: color,
+        fontSize: fontSize,
+        height: height,
+        fontWeight: FontWeight.w400,
+        fontFamily: 'serif',
+        fontFamilyFallback: _serifFallback,
+        shadows: shadows,
+        decoration: TextDecoration.none,
+      );
+      return (pStyle, tStyle);
+    });
+  }
+
+  static (ui.Paragraph, double, double, bool) _layoutVerticalParagraph({
+    required String text,
+    required double fontSize,
+    required double height,
+    required Color color,
+    required List<Shadow>? shadows,
+    required Locale locale,
+    required String localeTag,
+    required bool centered,
+    int? maxLines,
+  }) {
+    final shadowKey = shadows == null ? 0 : Object.hashAll(shadows);
+    final cacheable = text.length <= 32;
+    final key = cacheable
+        ? (
+            text,
+            (fontSize * 10).round(),
+            (height * 100).round(),
+            color.toARGB32(),
+            shadowKey,
+            localeTag,
+            centered,
+            maxLines,
+          )
+        : null;
+    if (key != null) {
+      final hit = _pieceParagraphCache.length >= _maxPieceParagraphs
+          ? _pieceParagraphCache.remove(key)
+          : _pieceParagraphCache[key];
+      if (hit != null) {
+        if (_pieceParagraphCache.length >= _maxPieceParagraphs) {
+          _pieceParagraphCache[key] = hit;
+        }
+        final w = hit.maxIntrinsicWidth;
+        return (hit, w, hit.height, false);
+      }
+    }
+    final (pStyle, tStyle) = _resolveVerticalStyles(
+      fontSize: fontSize,
+      height: height,
+      color: color,
+      shadows: shadows,
+      locale: locale,
+      localeTag: localeTag,
+      centered: centered,
+      maxLines: maxLines,
+    );
+    final builder = ui.ParagraphBuilder(pStyle)
+      ..pushStyle(tStyle)
+      ..addText(text);
+    final paragraph = builder.build()
+      ..layout(const ui.ParagraphConstraints(width: double.infinity));
+    final intrinsicW = paragraph.maxIntrinsicWidth;
+    if (centered && text.contains('\n')) {
+      paragraph.layout(
+        ui.ParagraphConstraints(width: intrinsicW.ceilToDouble()),
+      );
+    }
+    if (key != null) {
+      _pieceParagraphCache[key] = paragraph;
+      if (_pieceParagraphCache.length > _maxPieceParagraphs) {
+        final evicted = _pieceParagraphCache.remove(
+          _pieceParagraphCache.keys.first,
+        );
+        if (evicted != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => evicted.dispose());
+        }
+      }
+      return (paragraph, intrinsicW, paragraph.height, false);
+    }
+    return (paragraph, intrinsicW, paragraph.height, true);
+  }
+
   static _VerticalColumnLayout _layoutColumn(
     List<String> runs,
     int start,
     int end,
-    TextStyle style,
-    Locale locale, {
+    double fontSize,
+    double lineHeight,
+    Color color,
+    List<Shadow>? shadows,
+    Locale locale,
+    String localeTag, {
     bool ellipsize = false,
   }) {
     final pieces = <_VerticalPiece>[];
     final upright = StringBuffer();
-    final fontSize = style.fontSize ?? 12.0;
 
     void flushUpright() {
       if (upright.isEmpty) return;
-      final painter = TextPainter(
-        text: TextSpan(text: upright.toString(), style: style),
-        textAlign: TextAlign.center,
-        textDirection: TextDirection.ltr,
-        textScaler: TextScaler.noScaling,
+      final (paragraph, w, h, owned) = _layoutVerticalParagraph(
+        text: upright.toString(),
+        fontSize: fontSize,
+        height: lineHeight,
+        color: color,
+        shadows: shadows,
         locale: locale,
-      )..layout();
+        localeTag: localeTag,
+        centered: true,
+      );
       pieces.add(
         _VerticalPiece(
-          painter: painter,
+          paragraph: paragraph,
+          owned: owned,
           rotated: false,
           padTop: 0,
           padBottom: 0,
-          width: painter.width,
-          height: painter.height,
+          width: w,
+          height: h,
         ),
       );
       upright.clear();
@@ -4002,25 +4190,28 @@ class _HardcoverTypographicFace extends StatefulWidget {
       final run = runs[i];
       if (_isLatinRun(run)) {
         flushUpright();
-        final text = run.characters.length > 8
-            ? '${run.characters.take(7)}…'
-            : run;
-        final painter = TextPainter(
-          text: TextSpan(text: text, style: style.copyWith(height: 1.05)),
-          textDirection: TextDirection.ltr,
-          textScaler: TextScaler.noScaling,
+        final text = run.length > 8 ? '${run.substring(0, 7)}…' : run;
+        final (paragraph, w, h, owned) = _layoutVerticalParagraph(
+          text: text,
+          fontSize: fontSize,
+          height: 1.05,
+          color: color,
+          shadows: shadows,
           locale: locale,
+          localeTag: localeTag,
+          centered: false,
           maxLines: 1,
-        )..layout();
+        );
         final pad = fontSize * .08;
         pieces.add(
           _VerticalPiece(
-            painter: painter,
+            paragraph: paragraph,
+            owned: owned,
             rotated: true,
             padTop: pad,
             padBottom: pad,
-            width: painter.height,
-            height: painter.width,
+            width: h,
+            height: w,
           ),
         );
       } else {
@@ -4030,21 +4221,26 @@ class _HardcoverTypographicFace extends StatefulWidget {
     }
     flushUpright();
     if (ellipsize) {
-      final painter = TextPainter(
-        text: TextSpan(text: '…', style: style.copyWith(height: 1.0)),
-        textDirection: TextDirection.ltr,
-        textScaler: TextScaler.noScaling,
+      final (paragraph, w, h, owned) = _layoutVerticalParagraph(
+        text: '…',
+        fontSize: fontSize,
+        height: 1.0,
+        color: color,
+        shadows: shadows,
         locale: locale,
+        localeTag: localeTag,
+        centered: false,
         maxLines: 1,
-      )..layout();
+      );
       pieces.add(
         _VerticalPiece(
-          painter: painter,
+          paragraph: paragraph,
+          owned: owned,
           rotated: true,
           padTop: fontSize * .12,
           padBottom: 0,
-          width: painter.height,
-          height: painter.width,
+          width: h,
+          height: w,
         ),
       );
     }
@@ -4077,19 +4273,53 @@ class _HardcoverTypographicFace extends StatefulWidget {
         canvas.save();
         canvas.translate(cx + p.width, y);
         canvas.rotate(math.pi / 2);
-        p.painter.paint(canvas, Offset.zero);
+        canvas.drawParagraph(p.paragraph, Offset.zero);
         canvas.restore();
       } else {
-        p.painter.paint(canvas, Offset(cx, y));
+        canvas.drawParagraph(p.paragraph, Offset(cx, y));
       }
       y += p.height + p.padBottom;
     }
   }
 
-  /// Paints the typographic cover onto [canvas] and returns created
-  /// [TextPainter]s so callers can dispose them AFTER `endRecording()` or live
+  static Paint _cachedBgPaint(double width, double height, bool dark) {
+    final key = ((width * 2).round(), (height * 2).round(), dark);
+    return _bgPaintCache.putIfAbsent(key, () {
+      if (_bgPaintCache.length >= 24) _bgPaintCache.clear();
+      final rect = Rect.fromLTWH(0, 0, width, height);
+      return Paint()
+        ..shader = (dark ? _darkGradient : _lightGradient).createShader(rect)
+        ..isAntiAlias = true;
+    });
+  }
+
+  static Paint _cachedCreasePaint(double stripW, double height) {
+    final key = ((stripW * 2).round(), (height * 2).round());
+    return _creasePaintCache.putIfAbsent(key, () {
+      if (_creasePaintCache.length >= 24) _creasePaintCache.clear();
+      return Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: NovelCover._spineCreaseColors,
+          stops: NovelCover._spineCreaseStops,
+        ).createShader(Rect.fromLTWH(0, 0, stripW, height));
+    });
+  }
+
+  static Paint _cachedBorderPaint(bool dark) => _borderPaintCache.putIfAbsent(
+    dark,
+    () => Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.65
+      ..color = Colors.white.withValues(alpha: dark ? .15 : .09)
+      ..isAntiAlias = true,
+  );
+
+  /// Paints the typographic cover onto [canvas] and returns any uncached
+  /// [ui.Paragraph]s so callers can dispose them AFTER `endRecording()` or live
   /// paint completes.
-  static List<TextPainter> _paintFace(
+  static List<ui.Paragraph> _paintFace(
     Canvas canvas, {
     required double width,
     required double height,
@@ -4101,42 +4331,31 @@ class _HardcoverTypographicFace extends StatefulWidget {
     required String displayAuthor,
     required Locale locale,
   }) {
-    final painters = <TextPainter>[];
     final rect = Rect.fromLTWH(0, 0, width, height);
     final radius = borderRadius;
-    final bgPaint = Paint()
-      ..shader = (dark ? _darkGradient : _lightGradient).createShader(rect)
-      ..isAntiAlias = true;
+    final bgPaint = _cachedBgPaint(width, height, dark);
     if (radius != null && radius != BorderRadius.zero) {
       canvas.drawRRect(radius.toRRect(rect), bgPaint);
     } else {
       canvas.drawRect(rect, bgPaint);
     }
 
-    painters.addAll(
-      _paintTypography(
-        canvas,
-        width: width,
-        height: height,
-        displayTitle: displayTitle,
-        displayAuthor: displayAuthor,
-        locale: locale,
-        titleColor: const Color(0xFFF0F2F6),
-        subtitleColor: const Color(0x75FFFFFF),
-      ),
+    final owned = _paintTypography(
+      canvas,
+      width: width,
+      height: height,
+      displayTitle: displayTitle,
+      displayAuthor: displayAuthor,
+      locale: locale,
+      titleColor: const Color(0xFFF0F2F6),
+      subtitleColor: const Color(0x75FFFFFF),
     );
 
     if (includeChrome && hardcover) {
       final stripW = width * 0.14;
       if (stripW > 0) {
         final creaseRect = Rect.fromLTWH(0, 0, stripW, height);
-        final creasePaint = Paint()
-          ..shader = const LinearGradient(
-            begin: Alignment.centerLeft,
-            end: Alignment.centerRight,
-            colors: NovelCover._spineCreaseColors,
-            stops: NovelCover._spineCreaseStops,
-          ).createShader(creaseRect);
+        final creasePaint = _cachedCreasePaint(stripW, height);
         if (radius != null && radius != BorderRadius.zero) {
           canvas.drawRRect(
             RRect.fromRectAndCorners(
@@ -4150,11 +4369,7 @@ class _HardcoverTypographicFace extends StatefulWidget {
           canvas.drawRect(creaseRect, creasePaint);
         }
       }
-      final borderPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.65
-        ..color = Colors.white.withValues(alpha: dark ? .15 : .09)
-        ..isAntiAlias = true;
+      final borderPaint = _cachedBorderPaint(dark);
       final insetRect = rect.deflate(0.325);
       if (radius != null && radius != BorderRadius.zero) {
         canvas.drawRRect(radius.toRRect(insetRect), borderPaint);
@@ -4162,10 +4377,10 @@ class _HardcoverTypographicFace extends StatefulWidget {
         canvas.drawRect(insetRect, borderPaint);
       }
     }
-    return painters;
+    return owned;
   }
 
-  static List<TextPainter> _paintTypography(
+  static List<ui.Paragraph> _paintTypography(
     Canvas canvas, {
     required double width,
     required double height,
@@ -4177,7 +4392,7 @@ class _HardcoverTypographicFace extends StatefulWidget {
     List<Shadow>? titleShadows,
     List<Shadow>? subtitleShadows,
   }) {
-    final painters = <TextPainter>[];
+    final owned = <ui.Paragraph>[];
     final titleRuns = _verticalRuns(displayTitle);
     final subtitleText = displayAuthor.trim();
     final showSubtitle = width >= 58 && subtitleText.isNotEmpty;
@@ -4204,27 +4419,7 @@ class _HardcoverTypographicFace extends StatefulWidget {
 
     final titleSize = (width * .110).clamp(7.5, 21.0);
     final subtitleSize = (width * .050).clamp(5.0, 9.5);
-
-    final titleStyle = TextStyle(
-      fontSize: titleSize,
-      height: 1.12,
-      fontWeight: FontWeight.w400,
-      fontFamily: 'serif',
-      fontFamilyFallback: _serifFallback,
-      color: titleColor,
-      shadows: titleShadows,
-      decoration: TextDecoration.none,
-    );
-    final subtitleStyle = TextStyle(
-      fontSize: subtitleSize,
-      height: 1.22,
-      fontWeight: FontWeight.w400,
-      fontFamily: 'serif',
-      fontFamilyFallback: _serifFallback,
-      color: subtitleColor,
-      shadows: subtitleShadows,
-      decoration: TextDecoration.none,
-    );
+    final localeTag = locale.toLanguageTag();
 
     final colGap = (width * .040).clamp(2.5, 7.0);
     final subGap = (width * .055).clamp(3.5, 9.0);
@@ -4240,8 +4435,12 @@ class _HardcoverTypographicFace extends StatefulWidget {
           subtitleRuns,
           0,
           math.min(subtitleRuns.length, 8),
-          subtitleStyle,
+          subtitleSize,
+          1.22,
+          subtitleColor,
+          subtitleShadows,
           locale,
+          localeTag,
           ellipsize: subtitleRuns.length > 8,
         ),
         topOffset: titleSize * .14,
@@ -4254,8 +4453,12 @@ class _HardcoverTypographicFace extends StatefulWidget {
           titleRuns,
           firstEnd,
           secondEnd,
-          titleStyle,
+          titleSize,
+          1.12,
+          titleColor,
+          titleShadows,
           locale,
+          localeTag,
           ellipsize: overflowed,
         ),
         topOffset: 0,
@@ -4268,8 +4471,12 @@ class _HardcoverTypographicFace extends StatefulWidget {
           titleRuns,
           0,
           firstEnd,
-          titleStyle,
+          titleSize,
+          1.12,
+          titleColor,
+          titleShadows,
           locale,
+          localeTag,
           ellipsize: !allowTwoColumns && overflowed,
         ),
         topOffset: 0,
@@ -4312,11 +4519,11 @@ class _HardcoverTypographicFace extends StatefulWidget {
       canvas.restore();
       for (final col in columns) {
         for (final piece in col.layout.pieces) {
-          painters.add(piece.painter);
+          if (piece.owned) owned.add(piece.paragraph);
         }
       }
     }
-    return painters;
+    return owned;
   }
 
   @override
@@ -4356,7 +4563,7 @@ Rect _centerCoverSourceRect(ui.Image image, Size targetSize) {
   return Alignment.center.inscribe(fitted.source, Offset.zero & imageSize);
 }
 
-List<TextPainter> _paintCustomCoverCanvas(
+List<ui.Paragraph> _paintCustomCoverCanvas(
   Canvas canvas,
   Size size, {
   required ui.Image image,
@@ -4369,9 +4576,9 @@ List<TextPainter> _paintCustomCoverCanvas(
   bool includeHardcoverChrome = false,
   bool darkTheme = false,
 }) {
-  if (size.isEmpty) return const <TextPainter>[];
+  if (size.isEmpty) return const <ui.Paragraph>[];
   final rect = Offset.zero & size;
-  final painters = <TextPainter>[];
+  final owned = <ui.Paragraph>[];
   if (includeHardcoverChrome) {
     canvas.save();
     canvas.clipRRect(NovelCover._hardcoverRadius.toRRect(rect));
@@ -4404,7 +4611,7 @@ List<TextPainter> _paintCustomCoverCanvas(
     final logicalHeight = _kBakedLogicalWidth * (size.height / size.width);
     canvas.save();
     canvas.scale(scaleX, size.height / logicalHeight);
-    painters.addAll(
+    owned.addAll(
       _HardcoverTypographicFace._paintTypography(
         canvas,
         width: _kBakedLogicalWidth,
@@ -4456,7 +4663,7 @@ List<TextPainter> _paintCustomCoverCanvas(
         ..isAntiAlias = true,
     );
   }
-  return painters;
+  return owned;
 }
 
 /// Samples the upper-right vertical-title region of the center-cropped `30:41`
@@ -5198,7 +5405,8 @@ class _TypographicCacheObserver with WidgetsBindingObserver {
 
 class _VerticalPiece {
   const _VerticalPiece({
-    required this.painter,
+    required this.paragraph,
+    required this.owned,
     required this.rotated,
     required this.padTop,
     required this.padBottom,
@@ -5206,7 +5414,8 @@ class _VerticalPiece {
     required this.height,
   });
 
-  final TextPainter painter;
+  final ui.Paragraph paragraph;
+  final bool owned;
   final bool rotated;
   final double padTop;
   final double padBottom;

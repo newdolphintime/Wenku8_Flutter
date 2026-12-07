@@ -84,9 +84,11 @@ typedef BookGridTileResolved = ({
   Color textColor,
   Color mutedColor,
   String? fontFamily,
-  TextScaler textScaler,
+  double titleFontSize,
+  double footerFontSize,
   TextStyle footerStyle,
   Locale locale,
+  String localeTag,
   bool needsTraditional,
   bool disableAnimations,
   double devicePixelRatio,
@@ -466,6 +468,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
         );
         final needsTraditional =
             chineseLocale(appearance.locale).countryCode != 'CN';
+        final localeTag = appearance.locale.toLanguageTag();
+        final titleFontSize = textScaler!.scale(13.5);
+        final footerFontSize = textScaler.scale(11.5);
         if (_geometry?.fixed == true) {
           resolvedTile = (
             width: _geometry!.coverWidth,
@@ -478,9 +483,11 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
             textColor: appearance.textColor,
             mutedColor: appearance.mutedColor,
             fontFamily: appearance.fontFamily,
-            textScaler: textScaler!,
+            titleFontSize: titleFontSize,
+            footerFontSize: footerFontSize,
             footerStyle: footerStyle,
             locale: appearance.locale,
+            localeTag: localeTag,
             needsTraditional: needsTraditional,
             disableAnimations: appearance.disableAnimations,
             devicePixelRatio: appearance.devicePixelRatio,
@@ -498,9 +505,11 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
             textColor: appearance.textColor,
             mutedColor: appearance.mutedColor,
             fontFamily: appearance.fontFamily,
-            textScaler: textScaler!,
+            titleFontSize: titleFontSize,
+            footerFontSize: footerFontSize,
             footerStyle: footerStyle,
             locale: appearance.locale,
+            localeTag: localeTag,
             needsTraditional: needsTraditional,
             disableAnimations: appearance.disableAnimations,
             devicePixelRatio: appearance.devicePixelRatio,

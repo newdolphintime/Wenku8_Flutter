@@ -47,6 +47,7 @@ class BookGridTile extends StatelessWidget {
   }) {
     if (width <= 0) return;
     final needsTraditional = chineseLocale(locale).countryCode != 'CN';
+    final localeTag = locale.toLanguageTag();
     final displayTitle = needsTraditional
         ? ChineseText.convert(title, locale)
         : title;
@@ -62,6 +63,7 @@ class BookGridTile extends StatelessWidget {
       color: textColor,
       fontFamily: fontFamily,
       locale: locale,
+      localeTag: localeTag,
     );
     if (displayProgress != null && displayProgress.isNotEmpty) {
       final footerMaxW = (width - 40.0).clamp(16.0, width);
@@ -74,6 +76,7 @@ class BookGridTile extends StatelessWidget {
         color: mutedColor,
         fontFamily: fontFamily,
         locale: locale,
+        localeTag: localeTag,
       );
     }
   }
@@ -230,9 +233,11 @@ class BookGridTile extends StatelessWidget {
     Color? textColor,
     Color? mutedColor,
     String? fontFamily,
-    TextScaler? textScaler,
+    double? titleFontSize,
+    double? footerFontSize,
     TextStyle? footerStyle,
     Locale? locale,
+    String? localeTag,
     bool? needsTraditional,
     bool? disableAnimations,
     double? devicePixelRatio,
@@ -270,7 +275,11 @@ class BookGridTile extends StatelessWidget {
           : (resolvedNeedsTrad
                 ? ChineseText.convert(progress!, resolvedLocale)
                 : progress!);
-      final resolvedScaler = textScaler ?? MediaQuery.textScalerOf(context);
+      final resolvedTitleSize =
+          titleFontSize ?? MediaQuery.textScalerOf(context).scale(13.5);
+      final resolvedFooterSize =
+          footerFontSize ?? MediaQuery.textScalerOf(context).scale(11.5);
+      final resolvedLocaleTag = localeTag ?? resolvedLocale.toLanguageTag();
       final resolvedFont =
           fontFamily ?? DefaultTextStyle.of(context).style.fontFamily;
       final Widget coverCore = NovelCover(
@@ -336,8 +345,10 @@ class BookGridTile extends StatelessWidget {
                       textColor: resolvedText,
                       mutedColor: resolvedMuted,
                       fontFamily: resolvedFont,
-                      textScaler: resolvedScaler,
+                      titleFontSize: resolvedTitleSize,
+                      footerFontSize: resolvedFooterSize,
                       locale: resolvedLocale,
+                      localeTag: resolvedLocaleTag,
                     ),
                   ),
                 ),
@@ -467,9 +478,11 @@ class BookGridTile extends StatelessWidget {
           textColor: resolved.textColor,
           mutedColor: resolved.mutedColor,
           fontFamily: resolved.fontFamily,
-          textScaler: resolved.textScaler,
+          titleFontSize: resolved.titleFontSize,
+          footerFontSize: resolved.footerFontSize,
           footerStyle: resolved.footerStyle,
           locale: resolved.locale,
+          localeTag: resolved.localeTag,
           needsTraditional: resolved.needsTraditional,
           disableAnimations: resolved.disableAnimations,
           devicePixelRatio: resolved.devicePixelRatio,
@@ -657,6 +670,7 @@ typedef _GridParagraphKey = (
 abstract final class _GridMetaParagraphCache {
   static const _maxEntries = 320;
   static final _cache = <_GridParagraphKey, ui.Paragraph>{};
+  static final _styleCache = <Object, (ui.ParagraphStyle, ui.TextStyle)>{};
   static bool _observerAttached = false;
 
   static void _ensureObserver() {
@@ -685,35 +699,51 @@ abstract final class _GridMetaParagraphCache {
     required Color color,
     required String? fontFamily,
     required Locale locale,
+    required String localeTag,
   }) {
     _ensureObserver();
+    final fontSizeTenths = (fontSize * 10).round();
+    final heightHundredths = (height * 100).round();
+    final colorArgb = color.toARGB32();
     final key = (
       text,
       (maxWidth * 2).round(),
-      (fontSize * 10).round(),
-      (height * 100).round(),
+      fontSizeTenths,
+      heightHundredths,
       maxLines,
-      color.toARGB32(),
+      colorArgb,
       fontFamily,
-      locale.toLanguageTag(),
+      localeTag,
     );
-    final hit = _cache.remove(key);
+    // Avoid Map remove+reinsert churn on every paint() while under capacity.
+    final hit = _cache.length >= _maxEntries
+        ? _cache.remove(key)
+        : _cache[key];
     if (hit != null) {
-      _cache[key] = hit;
+      if (_cache.length >= _maxEntries) _cache[key] = hit;
       return hit;
     }
-    final builder = ui.ParagraphBuilder(
-      ui.ParagraphStyle(
-        textDirection: TextDirection.ltr,
-        fontSize: fontSize,
-        height: height,
-        fontWeight: FontWeight.w400,
-        fontFamily: fontFamily,
-        maxLines: maxLines,
-        ellipsis: '…',
-        locale: locale,
-      ),
-    )..pushStyle(
+    final styleKey = (
+      fontSizeTenths,
+      heightHundredths,
+      maxLines,
+      colorArgb,
+      fontFamily,
+      localeTag,
+    );
+    final (pStyle, tStyle) = _styleCache.putIfAbsent(styleKey, () {
+      if (_styleCache.length >= 32) _styleCache.clear();
+      return (
+        ui.ParagraphStyle(
+          textDirection: TextDirection.ltr,
+          fontSize: fontSize,
+          height: height,
+          fontWeight: FontWeight.w400,
+          fontFamily: fontFamily,
+          maxLines: maxLines,
+          ellipsis: '…',
+          locale: locale,
+        ),
         ui.TextStyle(
           color: color,
           fontSize: fontSize,
@@ -721,7 +751,10 @@ abstract final class _GridMetaParagraphCache {
           fontWeight: FontWeight.w400,
           fontFamily: fontFamily,
         ),
-      )
+      );
+    });
+    final builder = ui.ParagraphBuilder(pStyle)
+      ..pushStyle(tStyle)
       ..addText(text);
     final paragraph = builder.build()
       ..layout(ui.ParagraphConstraints(width: maxWidth));
@@ -751,8 +784,10 @@ class _GridTileMetaPainter extends CustomPainter {
     required this.textColor,
     required this.mutedColor,
     required this.fontFamily,
-    required this.textScaler,
+    required this.titleFontSize,
+    required this.footerFontSize,
     required this.locale,
+    required this.localeTag,
   });
 
   final String title;
@@ -763,8 +798,10 @@ class _GridTileMetaPainter extends CustomPainter {
   final Color textColor;
   final Color mutedColor;
   final String? fontFamily;
-  final TextScaler textScaler;
+  final double titleFontSize;
+  final double footerFontSize;
   final Locale locale;
+  final String localeTag;
 
   static final _dotPaintCache = <int, Paint>{};
 
@@ -785,12 +822,13 @@ class _GridTileMetaPainter extends CustomPainter {
     final titleParagraph = _GridMetaParagraphCache.getOrLayout(
       text: title,
       maxWidth: size.width,
-      fontSize: textScaler.scale(13.5),
+      fontSize: titleFontSize,
       height: 1.38,
       maxLines: 2,
       color: textColor,
       fontFamily: fontFamily,
       locale: locale,
+      localeTag: localeTag,
     );
     canvas.drawParagraph(titleParagraph, Offset(0, titleTop));
 
@@ -800,12 +838,13 @@ class _GridTileMetaPainter extends CustomPainter {
       final progParagraph = _GridMetaParagraphCache.getOrLayout(
         text: prog,
         maxWidth: footerMaxW,
-        fontSize: textScaler.scale(11.5),
+        fontSize: footerFontSize,
         height: 1.4,
         maxLines: 1,
         color: mutedColor,
         fontFamily: fontFamily,
         locale: locale,
+        localeTag: localeTag,
       );
       final progY = footerTop + ((footerHeight - progParagraph.height) * 0.5);
       canvas.drawParagraph(progParagraph, Offset(0, progY));
@@ -831,6 +870,7 @@ class _GridTileMetaPainter extends CustomPainter {
       oldDelegate.textColor != textColor ||
       oldDelegate.mutedColor != mutedColor ||
       oldDelegate.fontFamily != fontFamily ||
-      oldDelegate.textScaler != textScaler ||
-      oldDelegate.locale != locale;
+      oldDelegate.titleFontSize != titleFontSize ||
+      oldDelegate.footerFontSize != footerFontSize ||
+      oldDelegate.localeTag != localeTag;
 }
