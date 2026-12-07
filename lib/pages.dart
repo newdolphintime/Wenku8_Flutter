@@ -1867,103 +1867,72 @@ class NovelRow extends StatelessWidget {
   final Object? coverHeroTag;
   final String? sourceLabel;
 
-  static const _titleStyle = TextStyle(
-    fontWeight: FontWeight.w600,
-    fontSize: 15,
-  );
-  static const _rowPadding = EdgeInsets.symmetric(vertical: 13);
-  static const _defaultTrailing = ArchiveIcon(
-    CupertinoIcons.chevron_right,
-    size: 15,
-  );
-  static final _decorationCache = <int, BoxDecoration>{};
-  static final _authorStyleCache = <int, TextStyle>{};
-
-  static BoxDecoration _rowDecoration(Color divider) {
-    final key = divider.toARGB32();
-    return _decorationCache.putIfAbsent(key, () {
-      if (_decorationCache.length >= 12) _decorationCache.clear();
-      return BoxDecoration(border: Border(bottom: BorderSide(color: divider)));
-    });
-  }
-
-  static TextStyle _authorStyle(Color muted) {
-    final key = muted.toARGB32();
-    return _authorStyleCache.putIfAbsent(key, () {
-      if (_authorStyleCache.length >= 12) _authorStyleCache.clear();
-      return TextStyle(fontSize: 12, color: muted);
-    });
-  }
-
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final dark = theme.brightness == Brightness.dark;
-    final cover = Semantics(
-      label: novel.title,
-      image: true,
-      child: NovelCover(
-        novel,
-        width: 56,
-        height: 76,
-        heroTag: coverHeroTag,
-        dark: dark,
-        surfaceColor: colors.surface,
-        deferOnFastScroll: true,
-      ),
-    );
-    return JellyTapSurface(
-      onTap: onTap,
-      child: DecoratedBox(
-        decoration: _rowDecoration(theme.dividerColor),
-        child: Padding(
-          padding: _rowPadding,
-          child: Row(
-            children: [
-              if (sourceLabel == null)
-                cover
-              else
-                Stack(
-                  children: [
-                    cover,
-                    Positioned(
-                      top: 3,
-                      right: 3,
-                      child: BookSourceBadge(sourceLabel!),
-                    ),
-                  ],
-                ),
-              const SizedBox(width: 15),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ArchiveCode(ArchiveDesign.fileCode(novel.id)),
-                    const SizedBox(height: 4),
-                    AppText(
-                      novel.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: _titleStyle,
-                    ),
-                    const SizedBox(height: 7),
-                    AppText(
-                      novel.author,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: _authorStyle(colors.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-              ),
-              trailing ?? _defaultTrailing,
-            ],
-          ),
+  Widget build(BuildContext context) => JellyTapSurface(
+    onTap: onTap,
+    child: Container(
+      padding: const EdgeInsets.symmetric(vertical: 13),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: Theme.of(context).dividerColor),
         ),
       ),
-    );
-  }
+      child: Row(
+        children: [
+          Stack(
+            children: [
+              Semantics(
+                label: novel.title,
+                image: true,
+                child: NovelCover(
+                  novel,
+                  width: 56,
+                  height: 76,
+                  heroTag: coverHeroTag,
+                ),
+              ),
+              if (sourceLabel != null)
+                Positioned(
+                  top: 3,
+                  right: 3,
+                  child: BookSourceBadge(sourceLabel!),
+                ),
+            ],
+          ),
+          const SizedBox(width: 15),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ArchiveCode(ArchiveDesign.fileCode(novel.id)),
+                const SizedBox(height: 4),
+                AppText(
+                  novel.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 7),
+                AppText(
+                  novel.author,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          trailing ?? const ArchiveIcon(CupertinoIcons.chevron_right, size: 15),
+        ],
+      ),
+    ),
+  );
 }
 
 class ShelfPage extends StatefulWidget {

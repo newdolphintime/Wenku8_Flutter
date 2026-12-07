@@ -739,9 +739,6 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
         lifecycle == AppLifecycleState.hidden ||
         lifecycle == AppLifecycleState.inactive) {
       unawaited(state.flushPendingPositionWrites().catchError((Object _) {}));
-      unawaited(
-        CoverThumbnailCache.flushPendingWrites().catchError((Object _) {}),
-      );
     }
     if (lifecycle == AppLifecycleState.paused ||
         lifecycle == AppLifecycleState.hidden) {

@@ -190,16 +190,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   (int, int)? _importProgress;
   bool? _routeCurrent;
   bool _scanActive = false;
-  int? _activeHeroBookId;
-  Timer? _coverPrewarmTimer;
-  int _coverPrewarmEpoch = 0;
-  bool _coverPrewarmRunning = false;
-  Object? _lastPrewarmGeometryKey;
-  Object? _prewarmSessionKey;
-  Object? _prewarmCompletedKey;
-  int _prewarmMetaCursor = 0;
-  int _prewarmCoverCursor = 0;
-  final _prewarmedCoverKeys = <Object>{};
   late final _bookChanges = Listenable.merge([
     widget.books,
     widget.state.historyChanges,
@@ -219,201 +209,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _membershipBooks = null;
     _shelfBooks = null;
     _shelfCategories = null;
-    _prewarmCompletedKey = null;
-    _scheduleCoverPrewarm();
-  }
-
-  void _scheduleCoverPrewarm({
-    Duration delay = const Duration(milliseconds: 250),
-  }) {
-    _coverPrewarmTimer?.cancel();
-    _coverPrewarmTimer = Timer(delay, _startCoverPrewarm);
-  }
-
-  void _startCoverPrewarm() {
-    if (!mounted ||
-        _coverPrewarmRunning ||
-        CoverThumbnailCache.scrolling ||
-        _organization == null) {
-      return;
-    }
-    final organization = _organization!;
-    final books = _filteredBooks(organization);
-    if (books.isEmpty) return;
-    final grid = organization.viewMode.isGrid;
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final dark = theme.brightness == Brightness.dark;
-    final fontFamily = DefaultTextStyle.of(context).style.fontFamily;
-    final textScaler = MediaQuery.textScalerOf(context);
-    final locale =
-        Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    final double coverWidth;
-    final double coverHeight;
-    if (grid) {
-      final viewport = _gridViewport.value;
-      if (viewport != null) {
-        final geometry = viewport.resolve(organization.gridDensity);
-        if (geometry.fixed) {
-          coverWidth = geometry.coverWidth;
-          coverHeight = geometry.coverHeight;
-        } else {
-          final columns = BookCollectionLayout.gridColumnsFor(viewport.width);
-          coverWidth =
-              ((viewport.width - (columns - 1) * BookCollectionLayout.gridGap) /
-                      columns)
-                  .clamp(48.0, 240.0);
-          coverHeight = coverWidth / BookCollectionLayout.gridCoverAspectRatio;
-        }
-      } else {
-        final width = (MediaQuery.sizeOf(context).width - 48).clamp(
-          120.0,
-          1200.0,
-        );
-        final columns = BookCollectionLayout.gridColumnsFor(width);
-        coverWidth =
-            ((width - (columns - 1) * BookCollectionLayout.gridGap) / columns)
-                .clamp(48.0, 240.0);
-        coverHeight = coverWidth / BookCollectionLayout.gridCoverAspectRatio;
-      }
-    } else {
-      coverWidth = 56.0;
-      coverHeight = 76.0;
-    }
-    final decodeRatio = novelCoverEffectivePixelRatio(coverWidth, dpr);
-    final geometryKey = (
-      grid,
-      (coverWidth * 2).round(),
-      (coverHeight * 2).round(),
-      dark,
-      locale.toLanguageTag(),
-      organization.gridDensity.value,
-    );
-    final sessionKey = (
-      geometryKey,
-      books.length,
-      books.first.id,
-      books.last.id,
-    );
-    _lastPrewarmGeometryKey = geometryKey;
-    if (_prewarmCompletedKey == sessionKey) return;
-    if (_prewarmSessionKey != sessionKey) {
-      _prewarmSessionKey = sessionKey;
-      _prewarmMetaCursor = 0;
-      _prewarmCoverCursor = 0;
-    }
-    final metaCandidates = books.take(72).toList(growable: false);
-    final coverCandidates = books.take(36).toList(growable: false);
-    final epoch = ++_coverPrewarmEpoch;
-    _coverPrewarmRunning = true;
-    unawaited(() async {
-      try {
-        // Ensure persisted WebP thumbnail & glow indexes finished loading
-        // before checking disk hits so cold starts never re-bake existing
-        // TXT covers.
-        await CoverThumbnailCache.warmGlowColors().catchError((Object _) {});
-        if (!mounted ||
-            _coverPrewarmEpoch != epoch ||
-            CoverThumbnailCache.scrolling) {
-          return;
-        }
-        // Phase 1: pre-shape title & progress ui.Paragraphs for the initial
-        // shelf viewport + next few screens in tiny frame-friendly chunks.
-        if (grid) {
-          for (var i = _prewarmMetaCursor; i < metaCandidates.length; i++) {
-            if (!mounted ||
-                _coverPrewarmEpoch != epoch ||
-                CoverThumbnailCache.scrolling) {
-              return;
-            }
-            final book = metaCandidates[i];
-            BookGridTile.prewarmMeta(
-              title: book.title,
-              progress: _gridProgress(book),
-              width: coverWidth,
-              textColor: colors.onSurface,
-              mutedColor: colors.onSurfaceVariant,
-              fontFamily: fontFamily,
-              textScaler: textScaler,
-              locale: locale,
-            );
-            _prewarmMetaCursor = i + 1;
-            if ((i + 1) % 6 == 0) {
-              await Future<void>.delayed(const Duration(milliseconds: 16));
-            }
-          }
-        }
-        // Phase 2: gently pre-decode up to 36 head-of-shelf covers within a
-        // conservative 64 MiB RAM guardrail so we never trigger OS memory
-        // pressure or evict tiles from lower down the shelf.
-        const maxWarmCacheBytes = 64 * 1024 * 1024;
-        for (var i = _prewarmCoverCursor; i < coverCandidates.length; i++) {
-          if (!mounted ||
-              _coverPrewarmEpoch != epoch ||
-              CoverThumbnailCache.scrolling) {
-            return;
-          }
-          if (PaintingBinding.instance.imageCache.currentSizeBytes >=
-              maxWarmCacheBytes) {
-            _prewarmCompletedKey = sessionKey;
-            return;
-          }
-          final book = coverCandidates[i];
-          _prewarmCoverCursor = i + 1;
-          final url = book.coverUrl;
-          if (url == null) {
-            final warmed = await NovelCover.prewarmTypographicCover(
-              book,
-              width: coverWidth,
-              height: coverHeight,
-              dark: dark,
-              pixelRatio: decodeRatio,
-              locale: locale,
-            );
-            if (!warmed) continue;
-            if (!mounted ||
-                _coverPrewarmEpoch != epoch ||
-                CoverThumbnailCache.scrolling) {
-              return;
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 24));
-            continue;
-          }
-          final provider = novelCoverImageProvider(
-            book,
-            width: coverWidth,
-            pixelRatio: decodeRatio,
-          );
-          if (provider == null) continue;
-          final status = PaintingBinding.instance.imageCache.statusForKey(
-            provider,
-          );
-          if (status.keepAlive || status.live) {
-            _prewarmedCoverKeys.add(provider);
-            continue;
-          }
-          if (_prewarmedCoverKeys.contains(provider)) continue;
-          try {
-            await precacheImage(provider, context, onError: (_, _) {});
-            _prewarmedCoverKeys.add(provider);
-          } catch (_) {}
-          if (!mounted ||
-              _coverPrewarmEpoch != epoch ||
-              CoverThumbnailCache.scrolling) {
-            return;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 24));
-        }
-        if (mounted && _coverPrewarmEpoch == epoch) {
-          _prewarmCompletedKey = sessionKey;
-        }
-      } finally {
-        if (_coverPrewarmEpoch == epoch) {
-          _coverPrewarmRunning = false;
-        }
-      }
-    }());
   }
 
   List<Novel> _localMembership() => _membershipBooks ??= widget.books.books
@@ -550,10 +345,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       ..search = _searchCallback
       ..importMenu = _importMenuCallback;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        _controller.changed();
-        _scheduleCoverPrewarm();
-      }
+      if (mounted) _controller.changed();
     });
     _importer.addListener(_importChanged);
     // Keep data invalidation cheap even while this retained tab is offstage.
@@ -692,7 +484,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
         _sync = sync;
       }
       await Future.wait([sync.load(), _cloudSources.load()]);
-      if (mounted) _scheduleCoverPrewarm();
     } catch (_) {
       if (mounted) setState(() => _error = '本地书库设置读取失败，请重试');
     }
@@ -1055,9 +846,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
 
   void _open(Novel book, Object tag) {
     if (widget.onOpenWithCover case final open?) {
-      if (_activeHeroBookId != book.id) {
-        setState(() => _activeHeroBookId = book.id);
-      }
       open(context, book, tag);
     } else {
       widget.onOpen(context, book);
@@ -1074,9 +862,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
 
   @override
   void dispose() {
-    _coverPrewarmEpoch++;
-    _coverPrewarmTimer?.cancel();
-    _prewarmedCoverKeys.clear();
     WidgetsBinding.instance.removeObserver(this);
     if (_controller.importMenu == _importMenuCallback) {
       _controller.importMenu = null;
@@ -1163,20 +948,6 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                       notification,
                       controller: primaryScroll,
                     );
-                    if (notification is ScrollStartNotification &&
-                        notification.metrics.axis == Axis.vertical) {
-                      _coverPrewarmEpoch++;
-                      _coverPrewarmTimer?.cancel();
-                      _coverPrewarmRunning = false;
-                    } else if (notification is ScrollEndNotification &&
-                        notification.depth == 0 &&
-                        notification.metrics.axis == Axis.vertical &&
-                        _prewarmCompletedKey == null &&
-                        notification.metrics.pixels <= 200) {
-                      _scheduleCoverPrewarm(
-                        delay: const Duration(milliseconds: 650),
-                      );
-                    }
                     if (_pendingResumeScan &&
                         notification is ScrollEndNotification &&
                         notification.depth == 0 &&
@@ -1369,55 +1140,15 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                         gridBottomInset: widget.showHeader
                             ? MediaQuery.paddingOf(context).bottom + 32
                             : DockLayout.scrollPaddingOf(context),
-                        onGridViewport: (v) {
-                          final changed = _gridViewport.value?.layoutKey != v.layoutKey;
-                          _gridViewport.value = v;
-                          if (changed && _lastPrewarmGeometryKey != null) {
-                            _coverPrewarmEpoch++;
-                            _coverPrewarmRunning = false;
-                            _prewarmCompletedKey = null;
-                            _scheduleCoverPrewarm(
-                              delay: const Duration(milliseconds: 250),
-                            );
-                          }
-                        },
+                        onGridViewport: (v) => _gridViewport.value = v,
                         onCollectionMetrics: (m) => _scrollAnchor.updateMetrics(
                           m,
                           controller: primaryScroll,
                         ),
                         itemCount: rows.length,
                         itemBuilder: (context, index) {
-                          final book = rows[index];
-                          final tag = ValueKey('local-cover-${book.id}');
-                          final heroTag = _activeHeroBookId == book.id
-                              ? tag
-                              : null;
-                          final tile = grid
-                              ? BookGridTile(
-                                  key: ValueKey('local-grid-book-${book.id}'),
-                                  book: book,
-                                  coverHeroTag: heroTag,
-                                  onTap: () => _open(book, tag),
-                                  onMenu: () => _bookMenu(book),
-                                  menuLabel: '整理 ${book.title}',
-                                  progress: _gridProgress(book),
-                                )
-                              : NovelRow(
-                                  key: ValueKey('local-list-book-${book.id}'),
-                                  novel: book,
-                                  coverHeroTag: heroTag,
-                                  onTap: () => _open(book, tag),
-                                  trailing: GlassIconButton(
-                                    icon: CupertinoIcons.ellipsis,
-                                    label: '整理 ${book.title}',
-                                    onPressed: () => _bookMenu(book),
-                                    liveGlass: _localRowGlassAction,
-                                  ),
-                                );
-                          final sequenceDone =
-                              sequenceAnimation == null ||
-                              sequenceAnimation.value >= 1.0;
-                          if (sequenceDone) return tile;
+                          final book = rows[index],
+                              tag = ValueKey('local-cover-${rows[index].id}');
                           return LoadedContentItem(
                             key: ValueKey(book.id),
                             index: index,
@@ -1425,7 +1156,50 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                             placeholder: grid
                                 ? const BookGridSkeleton()
                                 : const BookRowSkeleton(),
-                            child: tile,
+                            child: grid
+                                ? BookGridTile(
+                                    key: ValueKey('local-grid-book-${book.id}'),
+                                    book: book,
+                                    coverHeroTag: tag,
+                                    onTap: () => _open(book, tag),
+                                    progress: _gridProgress(book),
+                                    trailing: Semantics(
+                                      button: true,
+                                      label: '整理 ${book.title}',
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          AppHaptics.play(
+                                            context,
+                                            HapticCue.action,
+                                          );
+                                          _bookMenu(book);
+                                        },
+                                        child: const SizedBox(
+                                          width: 38,
+                                          height: 32,
+                                          child: Align(
+                                            alignment: Alignment.centerRight,
+                                            child: ArchiveIcon(
+                                              CupertinoIcons.ellipsis,
+                                              size: 18,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                : NovelRow(
+                                    novel: book,
+                                    coverHeroTag: tag,
+                                    onTap: () => _open(book, tag),
+                                    trailing: GlassIconButton(
+                                      icon: CupertinoIcons.ellipsis,
+                                      label: '整理 ${book.title}',
+                                      onPressed: () => _bookMenu(book),
+                                      liveGlass: _localRowGlassAction,
+                                    ),
+                                  ),
                           );
                         },
                       ),

@@ -12,10 +12,7 @@ import 'book_grid_density.dart';
 abstract final class BookCollectionLayout {
   // Profile builds can compare the old row layout with identical data.
   static final optimizedGrid = ValueNotifier<bool>(true);
-  // Keep up to 48 recently traversed tiles warm (their Element, ImageShader,
-  // TextPainter layout, and RepaintBoundary) so 120Hz scrolling avoids constant
-  // offscreen teardown/rebuild and young-gen GC spikes; clears on memory pressure.
-  static final retainGridTiles = ValueNotifier<bool>(true);
+  static final retainGridTiles = ValueNotifier<bool>(false);
   static const gap = 24.0;
   static const gridGap = 16.0;
   static const gridCoverAspectRatio = 30 / 41;
@@ -81,14 +78,9 @@ typedef BookGridTileResolved = ({
   double footerHeight,
   bool dark,
   Color surfaceColor,
-  Color textColor,
   Color mutedColor,
-  String? fontFamily,
-  double titleFontSize,
-  double footerFontSize,
   TextStyle footerStyle,
   Locale locale,
-  String localeTag,
   bool needsTraditional,
   bool disableAnimations,
   double devicePixelRatio,
@@ -97,9 +89,7 @@ typedef BookGridTileResolved = ({
 typedef _TileAppearance = ({
   bool dark,
   Color surfaceColor,
-  Color textColor,
   Color mutedColor,
-  String? fontFamily,
   Locale locale,
   bool disableAnimations,
   double devicePixelRatio,
@@ -215,9 +205,6 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
     final part = _lastReflowActive == true
         ? LibraryReflowPart(relocate: false, order: index, child: item)
         : item;
-    final retained = BookCollectionLayout.retainGridTiles.value
-        ? RetainedGridTile(pool: _retention, index: index, child: part)
-        : part;
     return widget.grid
         ? Padding(
             padding: EdgeInsets.only(
@@ -225,9 +212,11 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
                   ? BookCollectionLayout.gridGap
                   : BookCollectionLayout.gap,
             ),
-            child: retained,
+            child: BookCollectionLayout.retainGridTiles.value
+                ? RetainedGridTile(pool: _retention, index: index, child: part)
+                : part,
           )
-        : retained;
+        : part;
   }
 
   @override
@@ -239,9 +228,7 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
       appearance = (
         dark: theme.brightness == Brightness.dark,
         surfaceColor: colors.surface,
-        textColor: colors.onSurface,
         mutedColor: colors.onSurfaceVariant,
-        fontFamily: DefaultTextStyle.of(context).style.fontFamily,
         locale:
             Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN'),
         disableAnimations: MediaQuery.disableAnimationsOf(context),
@@ -270,12 +257,10 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
   }
 
   void _onRetainedScrollOffset(double scrollOffset) {
-    final rowExtent = widget.grid
-        ? (_geometry?.fixed == true
-              ? _geometry!.rowHeight + BookCollectionLayout.gridGap
-              : 300.0)
-        : 102.0;
-    _retention.focus = (scrollOffset / rowExtent).floor() * (_columns ?? 1);
+    final rowExtent = _geometry?.fixed == true
+        ? _geometry!.rowHeight + BookCollectionLayout.gridGap
+        : 300.0;
+    _retention.focus = (scrollOffset / rowExtent).floor() * (_columns ?? 2);
   }
 
   Widget _buildRows(_TileAppearance? appearance) => _GeometrySliverLayoutBuilder(
@@ -410,18 +395,17 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
           ),
         );
       } else if (columns == 1) {
-        final keepAlive = BookCollectionLayout.retainGridTiles.value;
         rows = fixedRowExtent != null
             ? SliverFixedExtentList.builder(
                 itemExtent: fixedRowExtent,
                 addRepaintBoundaries: addRowBoundaries,
-                addAutomaticKeepAlives: keepAlive,
+                addAutomaticKeepAlives: false,
                 itemCount: widget.itemCount,
                 itemBuilder: _item,
               )
             : SliverList.builder(
                 addRepaintBoundaries: addRowBoundaries,
-                addAutomaticKeepAlives: keepAlive,
+                addAutomaticKeepAlives: false,
                 itemCount: widget.itemCount,
                 itemBuilder: _item,
               );
@@ -468,9 +452,6 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
         );
         final needsTraditional =
             chineseLocale(appearance.locale).countryCode != 'CN';
-        final localeTag = appearance.locale.toLanguageTag();
-        final titleFontSize = textScaler!.scale(13.5);
-        final footerFontSize = textScaler.scale(11.5);
         if (_geometry?.fixed == true) {
           resolvedTile = (
             width: _geometry!.coverWidth,
@@ -480,14 +461,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
             footerHeight: _geometry!.viewport.footerHeight,
             dark: appearance.dark,
             surfaceColor: appearance.surfaceColor,
-            textColor: appearance.textColor,
             mutedColor: appearance.mutedColor,
-            fontFamily: appearance.fontFamily,
-            titleFontSize: titleFontSize,
-            footerFontSize: footerFontSize,
             footerStyle: footerStyle,
             locale: appearance.locale,
-            localeTag: localeTag,
             needsTraditional: needsTraditional,
             disableAnimations: appearance.disableAnimations,
             devicePixelRatio: appearance.devicePixelRatio,
@@ -502,14 +478,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
             footerHeight: autoMetrics.footerHeight,
             dark: appearance.dark,
             surfaceColor: appearance.surfaceColor,
-            textColor: appearance.textColor,
             mutedColor: appearance.mutedColor,
-            fontFamily: appearance.fontFamily,
-            titleFontSize: titleFontSize,
-            footerFontSize: footerFontSize,
             footerStyle: footerStyle,
             locale: appearance.locale,
-            localeTag: localeTag,
             needsTraditional: needsTraditional,
             disableAnimations: appearance.disableAnimations,
             devicePixelRatio: appearance.devicePixelRatio,

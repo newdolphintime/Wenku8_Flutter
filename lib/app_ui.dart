@@ -1,16 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data' show Float64List, Uint8List;
-import 'dart:ui' as ui
-    show
-        Image,
-        Paragraph,
-        ParagraphBuilder,
-        ParagraphConstraints,
-        ParagraphStyle,
-        Picture,
-        PictureRecorder,
-        TextStyle;
+import 'dart:ui' as ui show Image, Picture, PictureRecorder;
 
 import 'library_reflow.dart';
 
@@ -34,7 +25,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/rendering.dart'
     show BoxHitTestResult, RenderObjectVisitor, RenderProxyBox;
-import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
@@ -681,37 +671,6 @@ class NovelAndroidScrollPhysics extends ScrollPhysics {
   ) {
     final threshold = (metrics.viewportDimension * 2.0).clamp(1200.0, 2200.0);
     return velocity.abs() > threshold;
-  }
-}
-
-/// Paces deferred cover wake-ups across frames (max 3 per frame while still
-/// scrolling, max 6 per frame once settled) so deferred tiles never wake up in
-/// a single thundering-herd frame during fling deceleration, while skipping
-/// disposed/stale tiles in O(1) without burning frame budget.
-abstract final class _DeferredCoverWakeQueue {
-  static final _pending = <bool Function()>[];
-  static bool _scheduled = false;
-
-  static void enqueue(bool Function() wake) {
-    _pending.add(wake);
-    if (_scheduled) return;
-    _scheduled = true;
-    SchedulerBinding.instance.scheduleFrameCallback(_drain);
-  }
-
-  static void _drain(Duration _) {
-    _scheduled = false;
-    final budget = CoverThumbnailCache.scrolling ? 3 : 6;
-    var ran = 0;
-    while (_pending.isNotEmpty && ran < budget) {
-      // LIFO: wake the most recently mounted / visible covers first.
-      final task = _pending.removeLast();
-      if (task()) ran++;
-    }
-    if (_pending.isNotEmpty) {
-      _scheduled = true;
-      SchedulerBinding.instance.scheduleFrameCallback(_drain);
-    }
   }
 }
 
@@ -2306,7 +2265,9 @@ ImageProvider<Object>? novelCoverImageProvider(
     coverUrl: url,
     revision: revision,
     decodeWidth: decodeWidth,
-    allowThumbnail: allowThumbnail ?? (!isDetailCover && width <= 180),
+    allowThumbnail:
+        allowThumbnail ??
+        (!isDetailCover && decodeWidth <= CoverThumbnailCache.thumbMaxWidth),
   );
 }
 
@@ -2829,7 +2790,6 @@ class NovelCover extends StatelessWidget {
     this.disableAnimations,
     this.decodePixelRatio,
     this.locale,
-    this.deferOnFastScroll = false,
   });
   final Novel novel;
   final double width;
@@ -2844,34 +2804,12 @@ class NovelCover extends StatelessWidget {
   final bool? disableAnimations;
   final double? decodePixelRatio;
   final Locale? locale;
-  final bool deferOnFastScroll;
 
   static const _hardcoverRadius = BorderRadius.only(
     topLeft: Radius.circular(2),
     bottomLeft: Radius.circular(2),
     topRight: Radius.circular(4.5),
     bottomRight: Radius.circular(4.5),
-  );
-
-  /// Idle-only prewarm for coverless TXT books: decodes an existing disk WebP
-  /// into memory or bakes+persists it once before the user starts scrolling.
-  static Future<bool> prewarmTypographicCover(
-    Novel novel, {
-    required double width,
-    required double height,
-    required bool dark,
-    required double pixelRatio,
-    required Locale locale,
-    bool hardcover = true,
-  }) => _HardcoverTypographicFace.prewarm(
-    title: novel.title,
-    author: novel.author,
-    width: width,
-    height: height,
-    dark: dark,
-    pixelRatio: pixelRatio,
-    locale: locale,
-    hardcover: hardcover,
   );
 
   @override
@@ -3095,7 +3033,6 @@ class NovelCover extends StatelessWidget {
       includeChrome: includeChrome,
       pixelRatio: decodeRatio,
       locale: locale,
-      deferOnFastScroll: deferOnFastScroll,
     );
     final Widget content;
     if (url == null) {
@@ -3125,7 +3062,6 @@ class NovelCover extends StatelessWidget {
         recordArrival: recordArrival,
         disableAnims: disableAnims,
         fadeIn: fadeIn,
-        deferOnFastScroll: deferOnFastScroll,
         surfaceColor: surfaceColor,
         fallbackBuilder: () => buildFallback(
           borderRadius: hardcover ? radius : null,
@@ -3224,7 +3160,6 @@ class _RoundedCoverImage extends StatefulWidget {
     required this.recordArrival,
     required this.disableAnims,
     required this.fadeIn,
-    this.deferOnFastScroll = false,
     required this.surfaceColor,
     required this.fallbackBuilder,
   });
@@ -3237,7 +3172,6 @@ class _RoundedCoverImage extends StatefulWidget {
   final bool recordArrival;
   final bool disableAnims;
   final bool fadeIn;
-  final bool deferOnFastScroll;
   final Color? surfaceColor;
   final Widget Function() fallbackBuilder;
 
@@ -3251,71 +3185,23 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
   ImageStreamListener? _listener;
   ImageInfo? _imageInfo;
   bool _failed = false;
-  bool _resolvingInBuild = false;
-  bool _deferred = false;
-  int _deferEpoch = 0;
+  bool _resolving = false;
 
   @override
   void initState() {
     super.initState();
-    _resolveOrDefer(widget.provider, inBuildPhase: true);
+    _resolve(widget.provider);
   }
 
   @override
   void didUpdateWidget(_RoundedCoverImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.provider != oldWidget.provider) {
-      _resolveOrDefer(widget.provider, inBuildPhase: true);
+      _resolve(widget.provider);
     }
   }
 
-  void _resolveOrDefer(
-    ImageProvider<Object> provider, {
-    required bool inBuildPhase,
-  }) {
-    _deferEpoch++;
-    _deferred = false;
-    // Already-decoded RAM hits attach synchronously with zero I/O or decode
-    // cost even at peak fling velocity.
-    final status = PaintingBinding.instance.imageCache.statusForKey(provider);
-    if (status.keepAlive || status.live) {
-      _resolve(provider, inBuildPhase: inBuildPhase);
-      return;
-    }
-    if (widget.deferOnFastScroll &&
-        Scrollable.recommendDeferredLoadingForContext(context)) {
-      _unsubscribe();
-      _failed = false;
-      _deferred = true;
-      final epoch = _deferEpoch;
-      void poll(Duration _) {
-        if (!mounted || !_deferred || _deferEpoch != epoch) return;
-        if (Scrollable.recommendDeferredLoadingForContext(context)) {
-          SchedulerBinding.instance.scheduleFrameCallback(poll);
-          return;
-        }
-        _deferred = false;
-        // Pace deferred wake-ups across frames so deceleration never triggers
-        // a 15-cover thundering-herd decode + setState spike in a single frame.
-        _DeferredCoverWakeQueue.enqueue(() {
-          if (!mounted || _deferEpoch != epoch) return false;
-          // Called from a frame callback (not initState/didUpdateWidget), so
-          // synchronous ImageCache deliveries MUST trigger setState to repaint.
-          _resolve(widget.provider, inBuildPhase: false);
-          return true;
-        });
-      }
-
-      SchedulerBinding.instance.scheduleFrameCallback(poll);
-      return;
-    }
-    _resolve(provider, inBuildPhase: inBuildPhase);
-  }
-
-  void _resolve(
-    ImageProvider<Object> provider, {
-    required bool inBuildPhase,
-  }) {
+  void _resolve(ImageProvider<Object> provider) {
     _unsubscribe();
     _failed = false;
     final stream = provider.resolve(ImageConfiguration.empty);
@@ -3325,9 +3211,9 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
     );
     _stream = stream;
     _listener = listener;
-    _resolvingInBuild = inBuildPhase;
+    _resolving = true;
     stream.addListener(listener);
-    _resolvingInBuild = false;
+    _resolving = false;
   }
 
   void _unsubscribe() {
@@ -3353,7 +3239,7 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
       oldInfo?.dispose();
     }
 
-    if (_resolvingInBuild) {
+    if (_resolving || synchronousCall) {
       apply();
     } else if (mounted) {
       setState(apply);
@@ -3370,7 +3256,7 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
       _failed = true;
     }
 
-    if (_resolvingInBuild) {
+    if (_resolving) {
       apply();
     } else if (mounted) {
       setState(apply);
@@ -3379,8 +3265,6 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
 
   @override
   void dispose() {
-    _deferEpoch++;
-    _deferred = false;
     _unsubscribe();
     _shaderHolder.dispose();
     _imageInfo?.dispose();
@@ -3401,12 +3285,6 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
         filterQuality: widget.filterQuality,
       ),
     );
-    if (widget.deferOnFastScroll && !widget.fadeIn) {
-      if (image != null && widget.recordArrival) {
-        CoverArrival.markPresented(widget.identity);
-      }
-      return painted;
-    }
     if (image != null) {
       if (!widget.recordArrival ||
           widget.disableAnims ||
@@ -3526,7 +3404,6 @@ class _HardcoverTypographicFace extends StatefulWidget {
     this.includeChrome = false,
     this.pixelRatio = 2.0,
     this.locale,
-    this.deferOnFastScroll = false,
   });
 
   final String title;
@@ -3539,7 +3416,6 @@ class _HardcoverTypographicFace extends StatefulWidget {
   final bool includeChrome;
   final double pixelRatio;
   final Locale? locale;
-  final bool deferOnFastScroll;
 
   static const _serifFallback = <String>[
     'Noto Serif CJK SC',
@@ -3577,24 +3453,13 @@ class _HardcoverTypographicFace extends StatefulWidget {
 
   static const _maxRunsCache = 512;
   static final _runsCache = <String, List<String>>{};
-  static const _maxPieceParagraphs = 256;
-  static final _pieceParagraphCache = <Object, ui.Paragraph>{};
-  static final _verticalStyleCache =
-      <Object, (ui.ParagraphStyle, ui.TextStyle)>{};
-  static final _bgPaintCache = <(int, int, bool), Paint>{};
-  static final _creasePaintCache = <(int, int), Paint>{};
-  static final _borderPaintCache = <bool, Paint>{};
 
-  static const _maxImageCache = 200;
-  static const _maxImageCacheBytes = 48 * 1024 * 1024;
+  static const _maxImageCache = 160;
+  static const _maxImageCacheBytes = 36 * 1024 * 1024;
   static int _imageCacheBytes = 0;
   static int _imageBytes(ui.Image image) => image.width * image.height * 4;
   static const _maxConcurrentBakes = 1;
   static const _bakeIdleDelay = Duration(milliseconds: 650);
-  static const _persistIdleDelay = Duration(milliseconds: 1000);
-  static const _persistStepDelay = Duration(milliseconds: 80);
-  static const _maxPendingPersists = 24;
-  static const _maxDiskThumbWidth = 420;
   static const _maxDiskThumbHeight = 1024;
   static final _imageCache = <Object, ui.Image>{};
   static final _pendingListeners = <Object, List<ValueChanged<ui.Image?>>>{};
@@ -3602,13 +3467,9 @@ class _HardcoverTypographicFace extends StatefulWidget {
   static final _pendingDiskLoads =
       <Object, ({Object id, CoverReadToken token})>{};
   static final _bakeQueue = <({Object key, VoidCallback run, VoidCallback cancel})>[];
-  static final _persistQueue = <String, ui.Image>{};
   static int _activeBakes = 0;
-  static bool _persistRunning = false;
   static Timer? _bakeIdleTimer;
-  static Timer? _persistTimer;
   static DateTime? _bakeReadyAt;
-  static DateTime? _persistReadyAt;
   static bool _memoryObserverAttached = false;
 
   static void _ensureMemoryObserver() {
@@ -3623,19 +3484,11 @@ class _HardcoverTypographicFace extends StatefulWidget {
       _bakeIdleTimer?.cancel();
       _bakeIdleTimer = null;
       _bakeReadyAt = null;
-      _persistTimer?.cancel();
-      _persistTimer = null;
-      _persistReadyAt = null;
       return;
     }
     _bakeReadyAt = DateTime.now().add(_bakeIdleDelay);
-    if (_bakeQueue.isNotEmpty) {
-      _scheduleBakePump(_bakeIdleDelay);
-    }
-    _persistReadyAt = DateTime.now().add(_persistIdleDelay);
-    if (_persistQueue.isNotEmpty) {
-      _schedulePersistPump(_persistIdleDelay, reset: true);
-    }
+    if (_bakeQueue.isEmpty) return;
+    _scheduleBakePump(_bakeIdleDelay);
   }
 
   static void _scheduleBakePump(Duration delay) {
@@ -3651,148 +3504,6 @@ class _HardcoverTypographicFace extends StatefulWidget {
     if (hit == null) return null;
     _imageCache[key] = hit;
     return hit.clone();
-  }
-
-  static Future<bool> prewarm({
-    required String title,
-    required String author,
-    required double width,
-    required double height,
-    required bool dark,
-    required double pixelRatio,
-    required Locale locale,
-    bool hardcover = true,
-  }) async {
-    if (width <= 0 || height <= 0 || CoverThumbnailCache.scrolling) {
-      return false;
-    }
-    final borderRadius = hardcover ? NovelCover._hardcoverRadius : null;
-    final includeChrome = hardcover;
-    final displayTitle = ChineseText.convert(title, locale);
-    final displayAuthor = ChineseText.convert(author, locale);
-    final dpr = ((pixelRatio.clamp(1.0, 2.25) * 4).round() / 4.0);
-    final qw = (width * 2).round();
-    final qh = (height * 2).round();
-    final localeTag = locale.toLanguageTag();
-    final key = (
-      displayTitle,
-      displayAuthor,
-      qw,
-      qh,
-      dark,
-      hardcover,
-      includeChrome,
-      borderRadius,
-      dpr,
-      localeTag,
-    );
-    if (_imageCache.containsKey(key) || _pendingListeners.containsKey(key)) {
-      return false;
-    }
-    _ensureMemoryObserver();
-    final pixelW = math.max(1, (width * dpr).round());
-    final pixelH = math.max(1, (height * dpr).round());
-    final diskKey = _diskKey(
-      displayTitle,
-      displayAuthor,
-      qw,
-      qh,
-      dark,
-      hardcover,
-      includeChrome,
-      borderRadius,
-      dpr,
-      localeTag,
-    );
-
-    final thumbPath =
-        pixelW <= _maxDiskThumbWidth && pixelH <= _maxDiskThumbHeight
-        ? CoverThumbnailCache.peekRawThumbnailPath(diskKey)
-        : null;
-    if (thumbPath != null) {
-      ui.Image? decoded;
-      try {
-        decoded = await LocalBookMedia.withCoverReadSlot<ui.Image?>(
-          diskKey,
-          () async {
-            ImmutableBuffer? buf;
-            Codec? codec;
-            try {
-              buf = await ImmutableBuffer.fromFilePath(thumbPath);
-              codec = await instantiateImageCodecFromBuffer(buf);
-              return (await codec.getNextFrame()).image;
-            } catch (_) {
-              CoverThumbnailCache.forgetRawThumbnail(diskKey);
-              return null;
-            } finally {
-              codec?.dispose();
-              buf?.dispose();
-            }
-          },
-          fast: true,
-        );
-      } catch (_) {
-        decoded = null;
-      }
-      if (decoded != null) {
-        if (!_imageCache.containsKey(key)) {
-          final keep = _putInImageCache(key, decoded);
-          if (!keep) decoded.dispose();
-        } else {
-          decoded.dispose();
-        }
-        return true;
-      }
-    }
-
-    if (CoverThumbnailCache.scrolling ||
-        _imageCache.containsKey(key) ||
-        _pendingListeners.containsKey(key)) {
-      return false;
-    }
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(
-      recorder,
-      Rect.fromLTWH(0, 0, pixelW.toDouble(), pixelH.toDouble()),
-    );
-    canvas.scale(pixelW / width, pixelH / height);
-    final painters = _paintFace(
-      canvas,
-      width: width,
-      height: height,
-      dark: dark,
-      borderRadius: borderRadius,
-      hardcover: hardcover,
-      includeChrome: includeChrome,
-      displayTitle: displayTitle,
-      displayAuthor: displayAuthor,
-      locale: locale,
-    );
-    final picture = recorder.endRecording();
-    for (final p in painters) {
-      p.dispose();
-    }
-    ui.Image? baked;
-    try {
-      baked = await picture.toImage(pixelW, pixelH);
-    } catch (_) {
-      baked = null;
-    } finally {
-      picture.dispose();
-    }
-    if (baked == null) return false;
-    if (!_imageCache.containsKey(key)) {
-      final keep = _putInImageCache(key, baked);
-      if (baked.width <= _maxDiskThumbWidth &&
-          baked.height <= _maxDiskThumbHeight &&
-          !CoverThumbnailCache.hasRawThumbnail(diskKey)) {
-        _persistBakedToDisk(diskKey, baked.clone());
-      }
-      if (!keep) baked.dispose();
-    } else {
-      baked.dispose();
-    }
-    return true;
   }
 
   static bool _putInImageCache(Object key, ui.Image image) {
@@ -3843,65 +3554,10 @@ class _HardcoverTypographicFace extends StatefulWidget {
         '$br|${dpr.toStringAsFixed(2)}|$localeTag';
   }
 
-  static void _persistBakedToDisk(String diskKey, ui.Image clone) {
-    if (CoverThumbnailCache.hasRawThumbnail(diskKey)) {
-      clone.dispose();
-      return;
-    }
-    final existing = _persistQueue.remove(diskKey);
-    existing?.dispose();
-    while (_persistQueue.length >= _maxPendingPersists) {
-      final oldest = _persistQueue.remove(_persistQueue.keys.first);
-      oldest?.dispose();
-    }
-    _persistQueue[diskKey] = clone;
-    if (!CoverThumbnailCache.scrolling) {
-      _schedulePersistPump(_persistIdleDelay);
-    }
-  }
-
-  static void _schedulePersistPump(Duration delay, {bool reset = false}) {
-    if (_persistRunning ||
-        CoverThumbnailCache.scrolling ||
-        _persistQueue.isEmpty) {
-      return;
-    }
-    var effective = delay;
-    final readyAt = _persistReadyAt;
-    if (readyAt != null) {
-      final remaining = readyAt.difference(DateTime.now());
-      if (remaining > Duration.zero) {
-        if (remaining > effective) effective = remaining;
-      } else {
-        _persistReadyAt = null;
-      }
-    }
-    if (!reset && _persistTimer?.isActive == true) return;
-    _persistTimer?.cancel();
-    _persistTimer = Timer(effective, () {
-      _persistTimer = null;
-      unawaited(_pumpPersistQueue());
-    });
-  }
-
-  static Future<void> _pumpPersistQueue() async {
-    if (_persistRunning ||
-        CoverThumbnailCache.scrolling ||
-        _persistQueue.isEmpty) {
-      return;
-    }
-    final readyAt = _persistReadyAt;
-    if (readyAt != null) {
-      final remaining = readyAt.difference(DateTime.now());
-      if (remaining > Duration.zero) {
-        _schedulePersistPump(remaining, reset: true);
-        return;
-      }
-      _persistReadyAt = null;
-    }
-    _persistRunning = true;
-    final diskKey = _persistQueue.keys.last;
-    final clone = _persistQueue.remove(diskKey)!;
+  static Future<void> _persistBakedToDisk(
+    String diskKey,
+    ui.Image clone,
+  ) async {
     try {
       if (CoverThumbnailCache.scrolling ||
           CoverThumbnailCache.hasRawThumbnail(diskKey)) {
@@ -3922,32 +3578,10 @@ class _HardcoverTypographicFace extends StatefulWidget {
       // Disposable cache; ignore transient GPU readback failures.
     } finally {
       clone.dispose();
-      _persistRunning = false;
-      if (!CoverThumbnailCache.scrolling && _persistQueue.isNotEmpty) {
-        _schedulePersistPump(_persistStepDelay, reset: true);
-      }
     }
   }
 
   static void clearImageCache() {
-    _persistTimer?.cancel();
-    _persistTimer = null;
-    if (_persistQueue.isNotEmpty) {
-      final pending = List<ui.Image>.of(_persistQueue.values);
-      _persistQueue.clear();
-      for (final img in pending) {
-        img.dispose();
-      }
-    }
-    if (_pieceParagraphCache.isNotEmpty) {
-      final oldParas = List<ui.Paragraph>.of(_pieceParagraphCache.values);
-      _pieceParagraphCache.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        for (final p in oldParas) {
-          p.dispose();
-        }
-      });
-    }
     if (_imageCache.isEmpty) return;
     final values = List<ui.Image>.of(_imageCache.values);
     _imageCache.clear();
@@ -4031,29 +3665,12 @@ class _HardcoverTypographicFace extends StatefulWidget {
     return true;
   }
 
-  static bool _isSimpleBmp(String s) {
-    for (var i = 0; i < s.length; i++) {
-      final c = s.codeUnitAt(i);
-      if ((c >= 0xD800 && c <= 0xDFFF) ||
-          (c >= 0x0300 && c <= 0x036F) ||
-          c == 0x200D ||
-          (c >= 0xFE00 && c <= 0xFE0F)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   static List<String> _verticalRuns(String text) {
     final trimmedInput = text.trim();
     if (trimmedInput.isEmpty) return const <String>[];
-    final cached = _runsCache.length >= _maxRunsCache
-        ? _runsCache.remove(trimmedInput)
-        : _runsCache[trimmedInput];
+    final cached = _runsCache.remove(trimmedInput);
     if (cached != null) {
-      if (_runsCache.length >= _maxRunsCache) {
-        _runsCache[trimmedInput] = cached;
-      }
+      _runsCache[trimmedInput] = cached;
       return cached;
     }
     final runs = <String>[];
@@ -4065,36 +3682,18 @@ class _HardcoverTypographicFace extends StatefulWidget {
       latin.clear();
     }
 
-    if (_isSimpleBmp(trimmedInput)) {
-      for (var i = 0; i < trimmedInput.length; i++) {
-        final code = trimmedInput.codeUnitAt(i);
-        if (code == 0x0A || code == 0x0D) {
-          flush();
-          continue;
-        }
-        if (_isAsciiLatinCode(code)) {
-          latin.writeCharCode(code);
-        } else if (code == 0x20 || code == 0x09 || code == 0x3000) {
-          flush();
-        } else {
-          flush();
-          runs.add(_verticalGlyph(String.fromCharCode(code)));
-        }
+    for (final glyph in trimmedInput.characters) {
+      if (glyph == '\n' || glyph == '\r') {
+        flush();
+        continue;
       }
-    } else {
-      for (final glyph in trimmedInput.characters) {
-        if (glyph == '\n' || glyph == '\r') {
-          flush();
-          continue;
-        }
-        if (_isLatinGlyph(glyph)) {
-          latin.write(glyph);
-        } else if (glyph.trim().isEmpty) {
-          flush();
-        } else {
-          flush();
-          runs.add(_verticalGlyph(glyph));
-        }
+      if (_isLatinGlyph(glyph)) {
+        latin.write(glyph);
+      } else if (glyph.trim().isEmpty) {
+        flush();
+      } else {
+        flush();
+        runs.add(_verticalGlyph(glyph));
       }
     }
     flush();
@@ -4108,163 +3707,35 @@ class _HardcoverTypographicFace extends StatefulWidget {
     return frozen;
   }
 
-  static (ui.ParagraphStyle, ui.TextStyle) _resolveVerticalStyles({
-    required double fontSize,
-    required double height,
-    required Color color,
-    required List<Shadow>? shadows,
-    required Locale locale,
-    required String localeTag,
-    required bool centered,
-    required int? maxLines,
-  }) {
-    final shadowKey = shadows == null
-        ? 0
-        : Object.hashAll(shadows);
-    final key = (
-      (fontSize * 10).round(),
-      (height * 100).round(),
-      color.toARGB32(),
-      shadowKey,
-      localeTag,
-      centered,
-      maxLines,
-    );
-    return _verticalStyleCache.putIfAbsent(key, () {
-      if (_verticalStyleCache.length >= 64) _verticalStyleCache.clear();
-      final pStyle = ui.ParagraphStyle(
-        textAlign: centered ? TextAlign.center : TextAlign.left,
-        textDirection: TextDirection.ltr,
-        fontSize: fontSize,
-        height: height,
-        fontWeight: FontWeight.w400,
-        fontFamily: 'serif',
-        maxLines: maxLines,
-        locale: locale,
-      );
-      final tStyle = ui.TextStyle(
-        color: color,
-        fontSize: fontSize,
-        height: height,
-        fontWeight: FontWeight.w400,
-        fontFamily: 'serif',
-        fontFamilyFallback: _serifFallback,
-        shadows: shadows,
-        decoration: TextDecoration.none,
-      );
-      return (pStyle, tStyle);
-    });
-  }
-
-  static (ui.Paragraph, double, double, bool) _layoutVerticalParagraph({
-    required String text,
-    required double fontSize,
-    required double height,
-    required Color color,
-    required List<Shadow>? shadows,
-    required Locale locale,
-    required String localeTag,
-    required bool centered,
-    int? maxLines,
-  }) {
-    final shadowKey = shadows == null ? 0 : Object.hashAll(shadows);
-    final cacheable = text.length <= 32;
-    final key = cacheable
-        ? (
-            text,
-            (fontSize * 10).round(),
-            (height * 100).round(),
-            color.toARGB32(),
-            shadowKey,
-            localeTag,
-            centered,
-            maxLines,
-          )
-        : null;
-    if (key != null) {
-      final hit = _pieceParagraphCache.length >= _maxPieceParagraphs
-          ? _pieceParagraphCache.remove(key)
-          : _pieceParagraphCache[key];
-      if (hit != null) {
-        if (_pieceParagraphCache.length >= _maxPieceParagraphs) {
-          _pieceParagraphCache[key] = hit;
-        }
-        final w = hit.maxIntrinsicWidth;
-        return (hit, w, hit.height, false);
-      }
-    }
-    final (pStyle, tStyle) = _resolveVerticalStyles(
-      fontSize: fontSize,
-      height: height,
-      color: color,
-      shadows: shadows,
-      locale: locale,
-      localeTag: localeTag,
-      centered: centered,
-      maxLines: maxLines,
-    );
-    final builder = ui.ParagraphBuilder(pStyle)
-      ..pushStyle(tStyle)
-      ..addText(text);
-    final paragraph = builder.build()
-      ..layout(const ui.ParagraphConstraints(width: double.infinity));
-    final intrinsicW = paragraph.maxIntrinsicWidth;
-    if (centered && text.contains('\n')) {
-      paragraph.layout(
-        ui.ParagraphConstraints(width: intrinsicW.ceilToDouble()),
-      );
-    }
-    if (key != null) {
-      _pieceParagraphCache[key] = paragraph;
-      if (_pieceParagraphCache.length > _maxPieceParagraphs) {
-        final evicted = _pieceParagraphCache.remove(
-          _pieceParagraphCache.keys.first,
-        );
-        if (evicted != null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) => evicted.dispose());
-        }
-      }
-      return (paragraph, intrinsicW, paragraph.height, false);
-    }
-    return (paragraph, intrinsicW, paragraph.height, true);
-  }
-
   static _VerticalColumnLayout _layoutColumn(
     List<String> runs,
     int start,
     int end,
-    double fontSize,
-    double lineHeight,
-    Color color,
-    List<Shadow>? shadows,
-    Locale locale,
-    String localeTag, {
+    TextStyle style,
+    Locale locale, {
     bool ellipsize = false,
   }) {
     final pieces = <_VerticalPiece>[];
     final upright = StringBuffer();
+    final fontSize = style.fontSize ?? 12.0;
 
     void flushUpright() {
       if (upright.isEmpty) return;
-      final (paragraph, w, h, owned) = _layoutVerticalParagraph(
-        text: upright.toString(),
-        fontSize: fontSize,
-        height: lineHeight,
-        color: color,
-        shadows: shadows,
+      final painter = TextPainter(
+        text: TextSpan(text: upright.toString(), style: style),
+        textAlign: TextAlign.center,
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
         locale: locale,
-        localeTag: localeTag,
-        centered: true,
-      );
+      )..layout();
       pieces.add(
         _VerticalPiece(
-          paragraph: paragraph,
-          owned: owned,
+          painter: painter,
           rotated: false,
           padTop: 0,
           padBottom: 0,
-          width: w,
-          height: h,
+          width: painter.width,
+          height: painter.height,
         ),
       );
       upright.clear();
@@ -4274,28 +3745,25 @@ class _HardcoverTypographicFace extends StatefulWidget {
       final run = runs[i];
       if (_isLatinRun(run)) {
         flushUpright();
-        final text = run.length > 8 ? '${run.substring(0, 7)}…' : run;
-        final (paragraph, w, h, owned) = _layoutVerticalParagraph(
-          text: text,
-          fontSize: fontSize,
-          height: 1.05,
-          color: color,
-          shadows: shadows,
+        final text = run.characters.length > 8
+            ? '${run.characters.take(7)}…'
+            : run;
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: style.copyWith(height: 1.05)),
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.noScaling,
           locale: locale,
-          localeTag: localeTag,
-          centered: false,
           maxLines: 1,
-        );
+        )..layout();
         final pad = fontSize * .08;
         pieces.add(
           _VerticalPiece(
-            paragraph: paragraph,
-            owned: owned,
+            painter: painter,
             rotated: true,
             padTop: pad,
             padBottom: pad,
-            width: h,
-            height: w,
+            width: painter.height,
+            height: painter.width,
           ),
         );
       } else {
@@ -4305,26 +3773,21 @@ class _HardcoverTypographicFace extends StatefulWidget {
     }
     flushUpright();
     if (ellipsize) {
-      final (paragraph, w, h, owned) = _layoutVerticalParagraph(
-        text: '…',
-        fontSize: fontSize,
-        height: 1.0,
-        color: color,
-        shadows: shadows,
+      final painter = TextPainter(
+        text: TextSpan(text: '…', style: style.copyWith(height: 1.0)),
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
         locale: locale,
-        localeTag: localeTag,
-        centered: false,
         maxLines: 1,
-      );
+      )..layout();
       pieces.add(
         _VerticalPiece(
-          paragraph: paragraph,
-          owned: owned,
+          painter: painter,
           rotated: true,
           padTop: fontSize * .12,
           padBottom: 0,
-          width: h,
-          height: w,
+          width: painter.height,
+          height: painter.width,
         ),
       );
     }
@@ -4357,53 +3820,19 @@ class _HardcoverTypographicFace extends StatefulWidget {
         canvas.save();
         canvas.translate(cx + p.width, y);
         canvas.rotate(math.pi / 2);
-        canvas.drawParagraph(p.paragraph, Offset.zero);
+        p.painter.paint(canvas, Offset.zero);
         canvas.restore();
       } else {
-        canvas.drawParagraph(p.paragraph, Offset(cx, y));
+        p.painter.paint(canvas, Offset(cx, y));
       }
       y += p.height + p.padBottom;
     }
   }
 
-  static Paint _cachedBgPaint(double width, double height, bool dark) {
-    final key = ((width * 2).round(), (height * 2).round(), dark);
-    return _bgPaintCache.putIfAbsent(key, () {
-      if (_bgPaintCache.length >= 24) _bgPaintCache.clear();
-      final rect = Rect.fromLTWH(0, 0, width, height);
-      return Paint()
-        ..shader = (dark ? _darkGradient : _lightGradient).createShader(rect)
-        ..isAntiAlias = true;
-    });
-  }
-
-  static Paint _cachedCreasePaint(double stripW, double height) {
-    final key = ((stripW * 2).round(), (height * 2).round());
-    return _creasePaintCache.putIfAbsent(key, () {
-      if (_creasePaintCache.length >= 24) _creasePaintCache.clear();
-      return Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-          colors: NovelCover._spineCreaseColors,
-          stops: NovelCover._spineCreaseStops,
-        ).createShader(Rect.fromLTWH(0, 0, stripW, height));
-    });
-  }
-
-  static Paint _cachedBorderPaint(bool dark) => _borderPaintCache.putIfAbsent(
-    dark,
-    () => Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.65
-      ..color = Colors.white.withValues(alpha: dark ? .15 : .09)
-      ..isAntiAlias = true,
-  );
-
-  /// Paints the typographic cover onto [canvas] and returns any uncached
-  /// [ui.Paragraph]s so callers can dispose them AFTER `endRecording()` or live
+  /// Paints the typographic cover onto [canvas] and returns created
+  /// [TextPainter]s so callers can dispose them AFTER `endRecording()` or live
   /// paint completes.
-  static List<ui.Paragraph> _paintFace(
+  static List<TextPainter> _paintFace(
     Canvas canvas, {
     required double width,
     required double height,
@@ -4415,31 +3844,42 @@ class _HardcoverTypographicFace extends StatefulWidget {
     required String displayAuthor,
     required Locale locale,
   }) {
+    final painters = <TextPainter>[];
     final rect = Rect.fromLTWH(0, 0, width, height);
     final radius = borderRadius;
-    final bgPaint = _cachedBgPaint(width, height, dark);
+    final bgPaint = Paint()
+      ..shader = (dark ? _darkGradient : _lightGradient).createShader(rect)
+      ..isAntiAlias = true;
     if (radius != null && radius != BorderRadius.zero) {
       canvas.drawRRect(radius.toRRect(rect), bgPaint);
     } else {
       canvas.drawRect(rect, bgPaint);
     }
 
-    final owned = _paintTypography(
-      canvas,
-      width: width,
-      height: height,
-      displayTitle: displayTitle,
-      displayAuthor: displayAuthor,
-      locale: locale,
-      titleColor: const Color(0xFFF0F2F6),
-      subtitleColor: const Color(0x75FFFFFF),
+    painters.addAll(
+      _paintTypography(
+        canvas,
+        width: width,
+        height: height,
+        displayTitle: displayTitle,
+        displayAuthor: displayAuthor,
+        locale: locale,
+        titleColor: const Color(0xFFF0F2F6),
+        subtitleColor: const Color(0x75FFFFFF),
+      ),
     );
 
     if (includeChrome && hardcover) {
       final stripW = width * 0.14;
       if (stripW > 0) {
         final creaseRect = Rect.fromLTWH(0, 0, stripW, height);
-        final creasePaint = _cachedCreasePaint(stripW, height);
+        final creasePaint = Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: NovelCover._spineCreaseColors,
+            stops: NovelCover._spineCreaseStops,
+          ).createShader(creaseRect);
         if (radius != null && radius != BorderRadius.zero) {
           canvas.drawRRect(
             RRect.fromRectAndCorners(
@@ -4453,7 +3893,11 @@ class _HardcoverTypographicFace extends StatefulWidget {
           canvas.drawRect(creaseRect, creasePaint);
         }
       }
-      final borderPaint = _cachedBorderPaint(dark);
+      final borderPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.65
+        ..color = Colors.white.withValues(alpha: dark ? .15 : .09)
+        ..isAntiAlias = true;
       final insetRect = rect.deflate(0.325);
       if (radius != null && radius != BorderRadius.zero) {
         canvas.drawRRect(radius.toRRect(insetRect), borderPaint);
@@ -4461,10 +3905,10 @@ class _HardcoverTypographicFace extends StatefulWidget {
         canvas.drawRect(insetRect, borderPaint);
       }
     }
-    return owned;
+    return painters;
   }
 
-  static List<ui.Paragraph> _paintTypography(
+  static List<TextPainter> _paintTypography(
     Canvas canvas, {
     required double width,
     required double height,
@@ -4476,7 +3920,7 @@ class _HardcoverTypographicFace extends StatefulWidget {
     List<Shadow>? titleShadows,
     List<Shadow>? subtitleShadows,
   }) {
-    final owned = <ui.Paragraph>[];
+    final painters = <TextPainter>[];
     final titleRuns = _verticalRuns(displayTitle);
     final subtitleText = displayAuthor.trim();
     final showSubtitle = width >= 58 && subtitleText.isNotEmpty;
@@ -4503,7 +3947,27 @@ class _HardcoverTypographicFace extends StatefulWidget {
 
     final titleSize = (width * .110).clamp(7.5, 21.0);
     final subtitleSize = (width * .050).clamp(5.0, 9.5);
-    final localeTag = locale.toLanguageTag();
+
+    final titleStyle = TextStyle(
+      fontSize: titleSize,
+      height: 1.12,
+      fontWeight: FontWeight.w400,
+      fontFamily: 'serif',
+      fontFamilyFallback: _serifFallback,
+      color: titleColor,
+      shadows: titleShadows,
+      decoration: TextDecoration.none,
+    );
+    final subtitleStyle = TextStyle(
+      fontSize: subtitleSize,
+      height: 1.22,
+      fontWeight: FontWeight.w400,
+      fontFamily: 'serif',
+      fontFamilyFallback: _serifFallback,
+      color: subtitleColor,
+      shadows: subtitleShadows,
+      decoration: TextDecoration.none,
+    );
 
     final colGap = (width * .040).clamp(2.5, 7.0);
     final subGap = (width * .055).clamp(3.5, 9.0);
@@ -4519,12 +3983,8 @@ class _HardcoverTypographicFace extends StatefulWidget {
           subtitleRuns,
           0,
           math.min(subtitleRuns.length, 8),
-          subtitleSize,
-          1.22,
-          subtitleColor,
-          subtitleShadows,
+          subtitleStyle,
           locale,
-          localeTag,
           ellipsize: subtitleRuns.length > 8,
         ),
         topOffset: titleSize * .14,
@@ -4537,12 +3997,8 @@ class _HardcoverTypographicFace extends StatefulWidget {
           titleRuns,
           firstEnd,
           secondEnd,
-          titleSize,
-          1.12,
-          titleColor,
-          titleShadows,
+          titleStyle,
           locale,
-          localeTag,
           ellipsize: overflowed,
         ),
         topOffset: 0,
@@ -4555,12 +4011,8 @@ class _HardcoverTypographicFace extends StatefulWidget {
           titleRuns,
           0,
           firstEnd,
-          titleSize,
-          1.12,
-          titleColor,
-          titleShadows,
+          titleStyle,
           locale,
-          localeTag,
           ellipsize: !allowTwoColumns && overflowed,
         ),
         topOffset: 0,
@@ -4603,11 +4055,11 @@ class _HardcoverTypographicFace extends StatefulWidget {
       canvas.restore();
       for (final col in columns) {
         for (final piece in col.layout.pieces) {
-          if (piece.owned) owned.add(piece.paragraph);
+          painters.add(piece.painter);
         }
       }
     }
-    return owned;
+    return painters;
   }
 
   @override
@@ -4647,7 +4099,7 @@ Rect _centerCoverSourceRect(ui.Image image, Size targetSize) {
   return Alignment.center.inscribe(fitted.source, Offset.zero & imageSize);
 }
 
-List<ui.Paragraph> _paintCustomCoverCanvas(
+List<TextPainter> _paintCustomCoverCanvas(
   Canvas canvas,
   Size size, {
   required ui.Image image,
@@ -4660,9 +4112,9 @@ List<ui.Paragraph> _paintCustomCoverCanvas(
   bool includeHardcoverChrome = false,
   bool darkTheme = false,
 }) {
-  if (size.isEmpty) return const <ui.Paragraph>[];
+  if (size.isEmpty) return const <TextPainter>[];
   final rect = Offset.zero & size;
-  final owned = <ui.Paragraph>[];
+  final painters = <TextPainter>[];
   if (includeHardcoverChrome) {
     canvas.save();
     canvas.clipRRect(NovelCover._hardcoverRadius.toRRect(rect));
@@ -4695,7 +4147,7 @@ List<ui.Paragraph> _paintCustomCoverCanvas(
     final logicalHeight = _kBakedLogicalWidth * (size.height / size.width);
     canvas.save();
     canvas.scale(scaleX, size.height / logicalHeight);
-    owned.addAll(
+    painters.addAll(
       _HardcoverTypographicFace._paintTypography(
         canvas,
         width: _kBakedLogicalWidth,
@@ -4747,7 +4199,7 @@ List<ui.Paragraph> _paintCustomCoverCanvas(
         ..isAntiAlias = true,
     );
   }
-  return owned;
+  return painters;
 }
 
 /// Samples the upper-right vertical-title region of the center-cropped `30:41`
@@ -4981,8 +4433,6 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
   Locale _resolvedLocale = const Locale('zh', 'CN');
   bool _initialized = false;
   bool _loadingDiskThumb = false;
-  bool _deferred = false;
-  int _deferEpoch = 0;
 
   @override
   void initState() {
@@ -5148,13 +4598,15 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
                   key,
                   baked,
                 );
-                if (baked.width <= _HardcoverTypographicFace._maxDiskThumbWidth &&
+                if (baked.width <= CoverThumbnailCache.thumbMaxWidth &&
                     baked.height <=
                         _HardcoverTypographicFace._maxDiskThumbHeight &&
                     !CoverThumbnailCache.hasRawThumbnail(diskKey)) {
-                  _HardcoverTypographicFace._persistBakedToDisk(
-                    diskKey,
-                    baked.clone(),
+                  unawaited(
+                    _HardcoverTypographicFace._persistBakedToDisk(
+                      diskKey,
+                      baked.clone(),
+                    ),
                   );
                 }
                 for (final cb in callbacks) {
@@ -5193,10 +4645,7 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
       localeTag,
     );
     if (_activeKey == key &&
-        (_image != null ||
-            _sharedPicture != null ||
-            _loadingDiskThumb ||
-            _deferred)) {
+        (_image != null || _sharedPicture != null || _loadingDiskThumb)) {
       return;
     }
 
@@ -5206,8 +4655,6 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
     _sharedPicture?.release();
     _sharedPicture = null;
     _loadingDiskThumb = false;
-    _deferred = false;
-    _deferEpoch++;
     _activeKey = key;
 
     final cached = _HardcoverTypographicFace._peekClone(key);
@@ -5281,37 +4728,10 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
       return;
     }
 
-    // During a fast fling on scrolling collection tiles, skip uncached disk
-    // reads and synchronous vertical Songti TextPainter.layout() until scroll
-    // velocity drops below threshold.
-    if (widget.deferOnFastScroll &&
-        Scrollable.recommendDeferredLoadingForContext(context)) {
-      _deferred = true;
-      final epoch = ++_deferEpoch;
-      void poll(Duration _) {
-        if (!mounted || !_deferred || _deferEpoch != epoch) return;
-        if (Scrollable.recommendDeferredLoadingForContext(context)) {
-          SchedulerBinding.instance.scheduleFrameCallback(poll);
-          return;
-        }
-        _DeferredCoverWakeQueue.enqueue(() {
-          if (!mounted || _deferEpoch != epoch) return false;
-          setState(() {
-            _deferred = false;
-            _sync();
-          });
-          return true;
-        });
-      }
-
-      SchedulerBinding.instance.scheduleFrameCallback(poll);
-      return;
-    }
-
     final pixelW = math.max(1, (face.width * dpr).round());
     final pixelH = math.max(1, (face.height * dpr).round());
     final thumbPath =
-        pixelW <= _HardcoverTypographicFace._maxDiskThumbWidth &&
+        pixelW <= CoverThumbnailCache.thumbMaxWidth &&
             pixelH <= _HardcoverTypographicFace._maxDiskThumbHeight
         ? CoverThumbnailCache.peekRawThumbnailPath(diskKey)
         : null;
@@ -5394,8 +4814,6 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
 
   @override
   void dispose() {
-    _deferEpoch++;
-    _deferred = false;
     _loadingDiskThumb = false;
     _detachListener();
     _image?.dispose();
@@ -5415,7 +4833,7 @@ class _HardcoverTypographicFaceState extends State<_HardcoverTypographicFace> {
     if (shared != null) {
       return CustomPaint(painter: _PictureTypographicCoverPainter(shared));
     }
-    if (_loadingDiskThumb || _deferred) {
+    if (_loadingDiskThumb) {
       return DecoratedBox(
         decoration: BoxDecoration(
           gradient: widget.dark
@@ -5488,8 +4906,7 @@ class _TypographicCacheObserver with WidgetsBindingObserver {
 
 class _VerticalPiece {
   const _VerticalPiece({
-    required this.paragraph,
-    required this.owned,
+    required this.painter,
     required this.rotated,
     required this.padTop,
     required this.padBottom,
@@ -5497,8 +4914,7 @@ class _VerticalPiece {
     required this.height,
   });
 
-  final ui.Paragraph paragraph;
-  final bool owned;
+  final TextPainter painter;
   final bool rotated;
   final double padTop;
   final double padBottom;
