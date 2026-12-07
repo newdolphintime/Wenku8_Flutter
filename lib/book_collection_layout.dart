@@ -12,7 +12,10 @@ import 'book_grid_density.dart';
 abstract final class BookCollectionLayout {
   // Profile builds can compare the old row layout with identical data.
   static final optimizedGrid = ValueNotifier<bool>(true);
-  static final retainGridTiles = ValueNotifier<bool>(false);
+  // Keep up to 48 recently traversed tiles warm (their Element, ImageShader,
+  // TextPainter layout, and RepaintBoundary) so 120Hz scrolling avoids constant
+  // offscreen teardown/rebuild and young-gen GC spikes; clears on memory pressure.
+  static final retainGridTiles = ValueNotifier<bool>(true);
   static const gap = 24.0;
   static const gridGap = 16.0;
   static const gridCoverAspectRatio = 30 / 41;
@@ -205,6 +208,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
     final part = _lastReflowActive == true
         ? LibraryReflowPart(relocate: false, order: index, child: item)
         : item;
+    final retained = BookCollectionLayout.retainGridTiles.value
+        ? RetainedGridTile(pool: _retention, index: index, child: part)
+        : part;
     return widget.grid
         ? Padding(
             padding: EdgeInsets.only(
@@ -212,11 +218,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
                   ? BookCollectionLayout.gridGap
                   : BookCollectionLayout.gap,
             ),
-            child: BookCollectionLayout.retainGridTiles.value
-                ? RetainedGridTile(pool: _retention, index: index, child: part)
-                : part,
+            child: retained,
           )
-        : part;
+        : retained;
   }
 
   @override
@@ -257,10 +261,12 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
   }
 
   void _onRetainedScrollOffset(double scrollOffset) {
-    final rowExtent = _geometry?.fixed == true
-        ? _geometry!.rowHeight + BookCollectionLayout.gridGap
-        : 300.0;
-    _retention.focus = (scrollOffset / rowExtent).floor() * (_columns ?? 2);
+    final rowExtent = widget.grid
+        ? (_geometry?.fixed == true
+              ? _geometry!.rowHeight + BookCollectionLayout.gridGap
+              : 300.0)
+        : 102.0;
+    _retention.focus = (scrollOffset / rowExtent).floor() * (_columns ?? 1);
   }
 
   Widget _buildRows(_TileAppearance? appearance) => _GeometrySliverLayoutBuilder(
@@ -395,17 +401,18 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
           ),
         );
       } else if (columns == 1) {
+        final keepAlive = BookCollectionLayout.retainGridTiles.value;
         rows = fixedRowExtent != null
             ? SliverFixedExtentList.builder(
                 itemExtent: fixedRowExtent,
                 addRepaintBoundaries: addRowBoundaries,
-                addAutomaticKeepAlives: false,
+                addAutomaticKeepAlives: keepAlive,
                 itemCount: widget.itemCount,
                 itemBuilder: _item,
               )
             : SliverList.builder(
                 addRepaintBoundaries: addRowBoundaries,
-                addAutomaticKeepAlives: false,
+                addAutomaticKeepAlives: keepAlive,
                 itemCount: widget.itemCount,
                 itemBuilder: _item,
               );

@@ -190,6 +190,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
   (int, int)? _importProgress;
   bool? _routeCurrent;
   bool _scanActive = false;
+  Timer? _coverPrewarmTimer;
+  int _coverPrewarmEpoch = 0;
+  bool _coverPrewarmRunning = false;
+  final _prewarmedCoverKeys = <Object>{};
   late final _bookChanges = Listenable.merge([
     widget.books,
     widget.state.historyChanges,
@@ -209,6 +213,125 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
     _membershipBooks = null;
     _shelfBooks = null;
     _shelfCategories = null;
+    _scheduleCoverPrewarm();
+  }
+
+  void _scheduleCoverPrewarm({
+    Duration delay = const Duration(milliseconds: 350),
+  }) {
+    _coverPrewarmTimer?.cancel();
+    _coverPrewarmTimer = Timer(delay, _startCoverPrewarm);
+  }
+
+  void _startCoverPrewarm() {
+    if (!mounted ||
+        _coverPrewarmRunning ||
+        CoverThumbnailCache.scrolling ||
+        _organization == null) {
+      return;
+    }
+    final organization = _organization!;
+    final books = _filteredBooks(organization);
+    if (books.isEmpty) return;
+    final grid = organization.viewMode.isGrid;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final locale =
+        Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final double coverWidth;
+    final double coverHeight;
+    if (grid) {
+      final viewport = _gridViewport.value;
+      if (viewport != null) {
+        final geometry = viewport.resolve(organization.gridDensity);
+        if (geometry.fixed) {
+          coverWidth = geometry.coverWidth;
+          coverHeight = geometry.coverHeight;
+        } else {
+          final columns = BookCollectionLayout.gridColumnsFor(viewport.width);
+          coverWidth =
+              ((viewport.width - (columns - 1) * BookCollectionLayout.gridGap) /
+                      columns)
+                  .clamp(48.0, 240.0);
+          coverHeight = coverWidth / BookCollectionLayout.gridCoverAspectRatio;
+        }
+      } else {
+        final width = (MediaQuery.sizeOf(context).width - 48).clamp(
+          120.0,
+          1200.0,
+        );
+        final columns = BookCollectionLayout.gridColumnsFor(width);
+        coverWidth =
+            ((width - (columns - 1) * BookCollectionLayout.gridGap) / columns)
+                .clamp(48.0, 240.0);
+        coverHeight = coverWidth / BookCollectionLayout.gridCoverAspectRatio;
+      }
+    } else {
+      coverWidth = 56.0;
+      coverHeight = 76.0;
+    }
+    final decodeRatio = novelCoverEffectivePixelRatio(coverWidth, dpr);
+    final candidates = books.take(36).toList(growable: false);
+    final epoch = ++_coverPrewarmEpoch;
+    _coverPrewarmRunning = true;
+    unawaited(() async {
+      try {
+        for (final book in candidates) {
+          if (!mounted ||
+              _coverPrewarmEpoch != epoch ||
+              CoverThumbnailCache.scrolling) {
+            return;
+          }
+          final url = book.coverUrl;
+          if (url == null) {
+            final warmed = await NovelCover.prewarmTypographicCover(
+              book,
+              width: coverWidth,
+              height: coverHeight,
+              dark: dark,
+              pixelRatio: decodeRatio,
+              locale: locale,
+            );
+            if (!warmed) continue;
+            if (!mounted ||
+                _coverPrewarmEpoch != epoch ||
+                CoverThumbnailCache.scrolling) {
+              return;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 22));
+            continue;
+          }
+          final provider = novelCoverImageProvider(
+            book,
+            width: coverWidth,
+            pixelRatio: decodeRatio,
+          );
+          if (provider == null) continue;
+          final status = PaintingBinding.instance.imageCache.statusForKey(
+            provider,
+          );
+          if (status.keepAlive || status.live) {
+            _prewarmedCoverKeys.add(provider);
+            continue;
+          }
+          if (_prewarmedCoverKeys.contains(provider)) continue;
+          try {
+            await precacheImage(provider, context, onError: (_, _) {});
+            _prewarmedCoverKeys.add(provider);
+          } catch (_) {}
+          if (!mounted ||
+              _coverPrewarmEpoch != epoch ||
+              CoverThumbnailCache.scrolling) {
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 18));
+        }
+      } finally {
+        if (_coverPrewarmEpoch == epoch) {
+          _coverPrewarmRunning = false;
+        }
+      }
+    }());
   }
 
   List<Novel> _localMembership() => _membershipBooks ??= widget.books.books
@@ -345,7 +468,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
       ..search = _searchCallback
       ..importMenu = _importMenuCallback;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _controller.changed();
+      if (mounted) {
+        _controller.changed();
+        _scheduleCoverPrewarm();
+      }
     });
     _importer.addListener(_importChanged);
     // Keep data invalidation cheap even while this retained tab is offstage.
@@ -484,6 +610,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
         _sync = sync;
       }
       await Future.wait([sync.load(), _cloudSources.load()]);
+      if (mounted) _scheduleCoverPrewarm();
     } catch (_) {
       if (mounted) setState(() => _error = '本地书库设置读取失败，请重试');
     }
@@ -862,6 +989,9 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
 
   @override
   void dispose() {
+    _coverPrewarmEpoch++;
+    _coverPrewarmTimer?.cancel();
+    _prewarmedCoverKeys.clear();
     WidgetsBinding.instance.removeObserver(this);
     if (_controller.importMenu == _importMenuCallback) {
       _controller.importMenu = null;
@@ -948,6 +1078,17 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                       notification,
                       controller: primaryScroll,
                     );
+                    if (notification is ScrollStartNotification &&
+                        notification.metrics.axis == Axis.vertical) {
+                      _coverPrewarmEpoch++;
+                      _coverPrewarmTimer?.cancel();
+                      _coverPrewarmRunning = false;
+                    } else if (notification is ScrollEndNotification &&
+                        notification.metrics.axis == Axis.vertical) {
+                      _scheduleCoverPrewarm(
+                        delay: const Duration(milliseconds: 280),
+                      );
+                    }
                     if (_pendingResumeScan &&
                         notification is ScrollEndNotification &&
                         notification.depth == 0 &&

@@ -36,7 +36,9 @@ abstract final class CoverThumbnailCache {
     Duration(seconds: 8),
     Duration(seconds: 30),
   ];
-  static const thumbMaxWidth = 384;
+  // 272px covers 3-column grids (~243px) and list rows (~171px) at full
+  // sharpness while halving WebP decode & GPU texture upload area vs 384px.
+  static const thumbMaxWidth = 272;
   static const _thumbQuality = 85;
   static const _idleEncodeDelay = Duration(milliseconds: 1200);
   static const _nextEncodeDelay = Duration(milliseconds: 80);
@@ -96,7 +98,7 @@ abstract final class CoverThumbnailCache {
         final dir = await Directory(
           '${root.path}/grid-covers-v2',
         ).create(recursive: true);
-        final thumbs = Directory('${dir.path}/thumbs_v2');
+        final thumbs = Directory('${dir.path}/thumbs_v3');
         await thumbs.create(recursive: true);
         _thumbDirPath = thumbs.path;
         return dir;
@@ -129,7 +131,7 @@ abstract final class CoverThumbnailCache {
         return;
       }
       try {
-        await _loadThumbIndex(File('${dir.path}/thumbs_index_v2.json'));
+        await _loadThumbIndex(File('${dir.path}/thumbs_index_v3.json'));
       } catch (_) {
         // Disposable cache; ignore corrupt or unavailable thumbnail index.
       }
@@ -138,18 +140,25 @@ abstract final class CoverThumbnailCache {
       } catch (_) {
         // Disposable cache; ignore corrupt or unavailable glow color index.
       }
-      unawaited(_purgeLegacyV1Thumbs(dir));
+      unawaited(_purgeLegacyThumbs(dir));
     }();
     _warmFuture = future;
     return future;
   }
 
-  static Future<void> _purgeLegacyV1Thumbs(Directory dir) async {
+  static Future<void> _purgeLegacyThumbs(Directory dir) async {
     try {
-      final legacyIndex = File('${dir.path}/thumbs_index.json');
-      if (await legacyIndex.exists()) await legacyIndex.delete();
-      final legacyDir = Directory('${dir.path}/thumbs');
-      if (await legacyDir.exists()) await legacyDir.delete(recursive: true);
+      for (final indexName in const [
+        'thumbs_index.json',
+        'thumbs_index_v2.json',
+      ]) {
+        final legacyIndex = File('${dir.path}/$indexName');
+        if (await legacyIndex.exists()) await legacyIndex.delete();
+      }
+      for (final dirName in const ['thumbs', 'thumbs_v2']) {
+        final legacyDir = Directory('${dir.path}/$dirName');
+        if (await legacyDir.exists()) await legacyDir.delete(recursive: true);
+      }
     } catch (_) {
       // Best-effort cleanup of disposable temp cache.
     }
@@ -528,7 +537,7 @@ abstract final class CoverThumbnailCache {
     try {
       final dir = await _rootDir();
       if (snapshot != null) {
-        final target = File('${dir.path}/thumbs_index_v2.json');
+        final target = File('${dir.path}/thumbs_index_v3.json');
         final stage = File('${target.path}.tmp');
         await stage.writeAsString(jsonEncode(snapshot));
         await stage.rename(target.path);

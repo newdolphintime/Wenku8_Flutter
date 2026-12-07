@@ -50,6 +50,7 @@ class BookGridTile extends StatelessWidget {
         disableAnimations: disableAnimations,
         decodePixelRatio: decodePixelRatio,
         locale: locale,
+        deferOnFastScroll: true,
       ),
     );
     final Widget face = sourceLabel == null
