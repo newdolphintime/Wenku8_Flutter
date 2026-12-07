@@ -16,6 +16,7 @@ import 'package:xml/xml.dart';
 
 import 'catalog.dart';
 import 'cover_thumbnail_cache.dart';
+import 'local_platform.dart';
 import 'book_identity.dart';
 import 'book_tag_catalog.dart';
 import 'book_import_limits.dart';
@@ -2461,10 +2462,22 @@ class LocalBookStore extends ChangeNotifier
   /// compact WebP lane instead of decoding the full original. Never runs while
   /// scrolling is active and performs zero sync I/O on the import hot path.
   void _prewarmCoverThumbnail(Novel? novel) {
-    final coverUrl = novel?.coverUrl;
-    if (novel == null ||
-        coverUrl == null ||
-        !coverUrl.startsWith('wenku-local:')) {
+    if (novel == null) return;
+    final coverUrl = novel.coverUrl;
+    if (coverUrl == null) {
+      if (LocalPlatform.android &&
+          CoverThumbnailCache.nativeTypographicAvailable) {
+        unawaited(
+          CoverThumbnailCache.ensureTypographicCover(
+            displayTitle: novel.title,
+            displayAuthor: novel.author,
+            localeTag: 'zh-CN',
+          ).catchError((Object _) => null),
+        );
+      }
+      return;
+    }
+    if (!coverUrl.startsWith('wenku-local:')) {
       return;
     }
     final uri = Uri.tryParse(coverUrl);

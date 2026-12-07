@@ -38,6 +38,9 @@ abstract final class CoverThumbnailCache {
   ];
   static const thumbMaxWidth = 384;
   static const _thumbQuality = 85;
+  static const typoCoverWidth = 420;
+  static const typoCoverHeight = 574;
+  static const _typoQuality = 88;
   static const _idleEncodeDelay = Duration(milliseconds: 1200);
   static const _nextEncodeDelay = Duration(milliseconds: 80);
 
@@ -45,6 +48,16 @@ abstract final class CoverThumbnailCache {
   static String? _thumbDirPath;
   static Future<void>? _warmFuture;
   static int _rootDirFailures = 0;
+
+  // Persistent native-rendered typographic hardcover WebP store (no JSON
+  // index needed: filenames are deterministic hashes scanned once at startup).
+  static String? _typoDirPath;
+  static Future<void>? _typoWarmFuture;
+  static bool _nativeTypoUnavailable = false;
+  static final _typoFiles = <String>{};
+  static final _typoInFlight = <String, Future<String?>>{};
+
+  static bool get nativeTypographicAvailable => !_nativeTypoUnavailable;
 
   // Glow color index (retained for Coverflow aura).
   static final _glowColors = <String, int>{};
@@ -111,18 +124,19 @@ abstract final class CoverThumbnailCache {
     return future;
   }
 
-  /// Loads persisted thumbnail and glow-color indexes into memory once at
-  /// startup so scroll-time lookups hit synchronously on frame 0. Each index
-  /// handles corruption independently and thumbnails load first.
+  /// Loads persisted thumbnail, typographic cover, and glow-color indexes into
+  /// memory once at startup so scroll-time lookups hit synchronously on frame 0.
   static Future<void> warmGlowColors() {
     final existing = _warmFuture;
     if (existing != null) return existing;
     late final Future<void> future;
     future = () async {
+      final typoWarm = warmTypographicCovers().catchError((Object _) {});
       final Directory dir;
       try {
         dir = await _rootDir();
       } catch (_) {
+        await typoWarm;
         if (identical(_warmFuture, future)) {
           _warmFuture = null;
         }
@@ -139,9 +153,138 @@ abstract final class CoverThumbnailCache {
         // Disposable cache; ignore corrupt or unavailable glow color index.
       }
       unawaited(_purgeLegacyV1Thumbs(dir));
+      await typoWarm;
     }();
     _warmFuture = future;
     return future;
+  }
+
+  // ---- Persistent native typographic hardcover cache ----
+
+  static String _typoFilename(
+    String displayTitle,
+    String displayAuthor,
+    String localeTag,
+  ) => _thumbFilename(
+    'typo_native_v2|${displayTitle.length}:$displayTitle|'
+    '${displayAuthor.length}:$displayAuthor|$localeTag',
+  );
+
+  /// Scans the persistent `typo-covers-v2` directory once at startup so
+  /// scroll-time typographic cover lookups hit synchronously in O(1).
+  static Future<void> warmTypographicCovers() {
+    final existing = _typoWarmFuture;
+    if (existing != null) return existing;
+    late final Future<void> future;
+    future = () async {
+      try {
+        final support = await getApplicationSupportDirectory();
+        final dir = await Directory(
+          '${support.path}/typo-covers-v2',
+        ).create(recursive: true);
+        _typoDirPath = dir.path;
+        await for (final entity in dir.list(followLinks: false)) {
+          if (entity is! File) continue;
+          final name = entity.uri.pathSegments.last;
+          if (name.endsWith('.webp')) {
+            _typoFiles.add(name);
+          }
+        }
+        final legacyDir = Directory('${support.path}/typo-covers-v1');
+        unawaited(
+          legacyDir
+              .exists()
+              .then<void>((exists) async {
+                if (exists) await legacyDir.delete(recursive: true);
+              })
+              .catchError((Object _) {}),
+        );
+      } catch (_) {
+        if (identical(_typoWarmFuture, future)) {
+          _typoWarmFuture = null;
+        }
+      }
+    }();
+    _typoWarmFuture = future;
+    return future;
+  }
+
+  /// O(1) synchronous path lookup for an already-rendered typographic WebP.
+  static String? peekTypographicCoverPath(
+    String displayTitle,
+    String displayAuthor,
+    String localeTag,
+  ) {
+    final dir = _typoDirPath;
+    if (dir == null) return null;
+    final name = _typoFilename(displayTitle, displayAuthor, localeTag);
+    if (!_typoFiles.contains(name)) return null;
+    return '$dir/$name';
+  }
+
+  /// Removes a missing/corrupt typographic cover filename from the in-memory set.
+  static void forgetTypographicCover(
+    String displayTitle,
+    String displayAuthor,
+    String localeTag,
+  ) {
+    _typoFiles.remove(_typoFilename(displayTitle, displayAuthor, localeTag));
+  }
+
+  /// Ensures a persistent `420x574` vertical Songti hardcover WebP exists on
+  /// disk by rendering it on Android's native background thread pool (zero
+  /// Flutter UI or raster thread work). Returns `null` when native rendering is
+  /// unavailable (non-Android platforms), letting callers fall back cleanly.
+  static Future<String?> ensureTypographicCover({
+    required String displayTitle,
+    required String displayAuthor,
+    required String localeTag,
+  }) async {
+    if (_nativeTypoUnavailable) return null;
+    final hit = peekTypographicCoverPath(displayTitle, displayAuthor, localeTag);
+    if (hit != null) return hit;
+    await warmTypographicCovers();
+    final afterWarm = peekTypographicCoverPath(
+      displayTitle,
+      displayAuthor,
+      localeTag,
+    );
+    if (afterWarm != null) return afterWarm;
+    final dir = _typoDirPath;
+    if (dir == null) return null;
+    final filename = _typoFilename(displayTitle, displayAuthor, localeTag);
+    final inflight = _typoInFlight[filename];
+    if (inflight != null) return inflight;
+    final targetPath = '$dir/$filename';
+    final task = () async {
+      try {
+        final ok =
+            await _channel.invokeMethod<bool>('renderTypographicCover', {
+              'title': displayTitle,
+              'author': displayAuthor,
+              'targetPath': targetPath,
+              'width': typoCoverWidth,
+              'height': typoCoverHeight,
+              'quality': _typoQuality,
+              'locale': localeTag,
+            }) ??
+            false;
+        if (ok) {
+          _typoFiles.add(filename);
+          return targetPath;
+        }
+        return null;
+      } on MissingPluginException {
+        _nativeTypoUnavailable = true;
+        return null;
+      } catch (_) {
+        return null;
+      } finally {
+        _typoInFlight.remove(filename);
+      }
+    }();
+    _typoInFlight[filename] = task;
+    return task;
   }
 
   static Future<void> _purgeLegacyV1Thumbs(Directory dir) async {

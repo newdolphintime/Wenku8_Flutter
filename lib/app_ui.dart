@@ -36,6 +36,7 @@ import 'app_window_insets.dart';
 import 'catalog.dart';
 import 'local_book_media.dart';
 import 'local_book_import_warning.dart';
+import 'local_platform.dart';
 import 'cover_arrival.dart';
 import 'cover_thumbnail_cache.dart';
 import 'glass_optics.dart';
@@ -2271,6 +2272,136 @@ ImageProvider<Object>? novelCoverImageProvider(
   );
 }
 
+int _typographicDecodeBucket(double width, double pixelRatio) {
+  final raw = novelCoverDecodeWidth(width, pixelRatio);
+  if (raw <= 160) return 160;
+  if (raw <= 288) return 288;
+  return CoverThumbnailCache.typoCoverWidth;
+}
+
+/// Unified [ImageProvider] for coverless books backed by persistent native-
+/// rendered vertical Songti WebP covers (`ApplicationSupport/typo-covers-v1`).
+/// Zero Flutter UI-thread font shaping and zero GPU `toImage` / `toByteData`
+/// readbacks during scrolling; shares Flutter's unified [ImageCache] with real
+/// image covers via 3 quantized decode buckets (`160` / `288` / `420`).
+@immutable
+class TypographicCoverImage extends ImageProvider<TypographicCoverImage> {
+  const TypographicCoverImage({
+    required this.displayTitle,
+    required this.displayAuthor,
+    required this.localeTag,
+    required this.decodeWidth,
+    this.scale = 1.0,
+  });
+
+  final String displayTitle;
+  final String displayAuthor;
+  final String localeTag;
+  final int decodeWidth;
+  final double scale;
+
+  @override
+  Future<TypographicCoverImage> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture<TypographicCoverImage>(this);
+
+  @override
+  ImageStreamCompleter loadImage(
+    TypographicCoverImage key,
+    ImageDecoderCallback decode,
+  ) => MultiFrameImageStreamCompleter(
+    codec: _loadAsync(key, decode),
+    scale: key.scale,
+    debugLabel: 'TypographicCoverImage(${key.displayTitle}, w=${key.decodeWidth})',
+    informationCollector: () => <DiagnosticsNode>[
+      DiagnosticsProperty<ImageProvider>('Image provider', this),
+      DiagnosticsProperty<TypographicCoverImage>('Image key', key),
+    ],
+  );
+
+  Future<Codec> _decodePath(
+    String path,
+    int targetWidth,
+    ImageDecoderCallback decode,
+  ) async {
+    final buffer = await ImmutableBuffer.fromFilePath(path);
+    final codec = await decode(
+      buffer,
+      getTargetSize: targetWidth > 0
+          ? (int intrinsicWidth, int intrinsicHeight) {
+              if (intrinsicWidth <= targetWidth) {
+                return const TargetImageSize();
+              }
+              return TargetImageSize(width: targetWidth);
+            }
+          : null,
+    );
+    try {
+      final first = await codec.getNextFrame();
+      return FirstFrameCoverCodec(codec, first);
+    } catch (_) {
+      codec.dispose();
+      rethrow;
+    }
+  }
+
+  Future<Codec> _loadAsync(
+    TypographicCoverImage key,
+    ImageDecoderCallback decode,
+  ) async {
+    final cachedPath = CoverThumbnailCache.peekTypographicCoverPath(
+      key.displayTitle,
+      key.displayAuthor,
+      key.localeTag,
+    );
+    if (cachedPath != null) {
+      final decoded = await LocalBookMedia.withCoverReadSlot<Codec?>(
+        cachedPath,
+        () async {
+          try {
+            return await _decodePath(cachedPath, key.decodeWidth, decode);
+          } catch (_) {
+            CoverThumbnailCache.forgetTypographicCover(
+              key.displayTitle,
+              key.displayAuthor,
+              key.localeTag,
+            );
+            return null;
+          }
+        },
+        fast: true,
+      );
+      if (decoded != null) return decoded;
+    }
+    final renderedPath = await CoverThumbnailCache.ensureTypographicCover(
+      displayTitle: key.displayTitle,
+      displayAuthor: key.displayAuthor,
+      localeTag: key.localeTag,
+    );
+    if (renderedPath == null) {
+      throw StateError('原生竖排封面渲染不可用');
+    }
+    return LocalBookMedia.withCoverReadSlot<Codec>(
+      renderedPath,
+      () => _decodePath(renderedPath, key.decodeWidth, decode),
+      fast: true,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TypographicCoverImage &&
+          other.displayTitle == displayTitle &&
+          other.displayAuthor == displayAuthor &&
+          other.localeTag == localeTag &&
+          other.decodeWidth == decodeWidth &&
+          other.scale == scale;
+
+  @override
+  int get hashCode =>
+      Object.hash(displayTitle, displayAuthor, localeTag, decodeWidth, scale);
+}
+
 class _CoverGlowJob {
   _CoverGlowJob(this.key, this.bookId, this.url);
   final (int, String, int) key;
@@ -2926,6 +3057,42 @@ class NovelCover extends StatelessWidget {
                 shuttleProvider = highResProvider;
               }
             }
+          } else if (LocalPlatform.android &&
+              CoverThumbnailCache.nativeTypographicAvailable) {
+            final shuttleLocale =
+                effectiveLocale ??
+                Localizations.maybeLocaleOf(context) ??
+                const Locale('zh', 'CN');
+            final displayTitle = ChineseText.convert(
+              novel.title,
+              shuttleLocale,
+            );
+            final displayAuthor = ChineseText.convert(
+              novel.author,
+              shuttleLocale,
+            );
+            final localeTag = shuttleLocale.toLanguageTag();
+            final cache = PaintingBinding.instance.imageCache;
+            final fullTypo = TypographicCoverImage(
+              displayTitle: displayTitle,
+              displayAuthor: displayAuthor,
+              localeTag: localeTag,
+              decodeWidth: CoverThumbnailCache.typoCoverWidth,
+            );
+            final fullStatus = cache.statusForKey(fullTypo);
+            if (fullStatus.keepAlive || fullStatus.live) {
+              shuttleProvider = fullTypo;
+            } else {
+              shuttleProvider = TypographicCoverImage(
+                displayTitle: displayTitle,
+                displayAuthor: displayAuthor,
+                localeTag: localeTag,
+                decodeWidth: _typographicDecodeBucket(
+                  width,
+                  shuttleDecodeRatio,
+                ),
+              );
+            }
           }
           return PaperCoverFlight(
             key: ValueKey('cover-flight-${novel.id}'),
@@ -3036,12 +3203,46 @@ class NovelCover extends StatelessWidget {
     );
     final Widget content;
     if (url == null) {
-      // Pre-rendered to a cached ui.Image including gradient, vertical Songti
-      // typography, 14% spine crease, and hardcover border in 1 drawImageRect.
-      content = buildFallback(
-        borderRadius: hardcover ? radius : null,
-        includeChrome: hardcover,
-      );
+      if (LocalPlatform.android &&
+          CoverThumbnailCache.nativeTypographicAvailable) {
+        final resolvedLocale = locale ?? const Locale('zh', 'CN');
+        final displayTitle = ChineseText.convert(novel.title, resolvedLocale);
+        final displayAuthor = ChineseText.convert(novel.author, resolvedLocale);
+        final localeTag = resolvedLocale.toLanguageTag();
+        final decodeW = isDetailCover
+            ? CoverThumbnailCache.typoCoverWidth
+            : _typographicDecodeBucket(width, decodeRatio);
+        content = _RoundedCoverImage(
+          key: ValueKey(('typo-cover', novel.id, displayTitle, displayAuthor)),
+          provider: TypographicCoverImage(
+            displayTitle: displayTitle,
+            displayAuthor: displayAuthor,
+            localeTag: localeTag,
+            decodeWidth: decodeW,
+          ),
+          identity: ('typo-cover', novel.id, displayTitle, displayAuthor),
+          hardcover: hardcover,
+          borderRadius: radius,
+          filterQuality: isDetailCover
+              ? FilterQuality.medium
+              : FilterQuality.low,
+          recordArrival: false,
+          disableAnims: true,
+          fadeIn: false,
+          showSkeleton: false,
+          surfaceColor: noCoverBg,
+          fallbackBuilder: () => buildFallback(
+            borderRadius: hardcover ? radius : null,
+            includeChrome: hardcover,
+          ),
+        );
+      } else {
+        // Non-Android fallback: pre-rendered Dart typographic cover.
+        content = buildFallback(
+          borderRadius: hardcover ? radius : null,
+          includeChrome: hardcover,
+        );
+      }
     } else {
       final revision = url.startsWith('wenku-local:')
           ? LocalBookMedia.revisionOf(url)
@@ -3160,6 +3361,7 @@ class _RoundedCoverImage extends StatefulWidget {
     required this.recordArrival,
     required this.disableAnims,
     required this.fadeIn,
+    this.showSkeleton = true,
     required this.surfaceColor,
     required this.fallbackBuilder,
   });
@@ -3172,6 +3374,7 @@ class _RoundedCoverImage extends StatefulWidget {
   final bool recordArrival;
   final bool disableAnims;
   final bool fadeIn;
+  final bool showSkeleton;
   final Color? surfaceColor;
   final Widget Function() fallbackBuilder;
 
@@ -3285,6 +3488,9 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
         filterQuality: widget.filterQuality,
       ),
     );
+    if (!widget.showSkeleton) {
+      return painted;
+    }
     if (image != null) {
       if (!widget.recordArrival ||
           widget.disableAnims ||
@@ -3952,7 +4158,7 @@ class _HardcoverTypographicFace extends StatefulWidget {
       fontSize: titleSize,
       height: 1.12,
       fontWeight: FontWeight.w400,
-      fontFamily: 'serif',
+      fontFamily: 'CoverSerifSC',
       fontFamilyFallback: _serifFallback,
       color: titleColor,
       shadows: titleShadows,
@@ -3962,7 +4168,7 @@ class _HardcoverTypographicFace extends StatefulWidget {
       fontSize: subtitleSize,
       height: 1.22,
       fontWeight: FontWeight.w400,
-      fontFamily: 'serif',
+      fontFamily: 'CoverSerifSC',
       fontFamilyFallback: _serifFallback,
       color: subtitleColor,
       shadows: subtitleShadows,
