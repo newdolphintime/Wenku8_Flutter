@@ -6,6 +6,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Display
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -47,6 +48,7 @@ internal class HighRefreshRateController(
     private var active = false
     private var rendererWithoutSurface = false
     private var lastStatus: Status? = null
+    private var lastReassertUptimeMs = 0L
     private val reconcile = Runnable { if (active) update() }
 
     fun status(): Status {
@@ -88,6 +90,24 @@ internal class HighRefreshRateController(
 
     fun refresh() {
         if (active) { root.removeCallbacks(reconcile); root.post(reconcile) }
+    }
+
+    /** Re-submits the active high-refresh vote on touch/scroll start to wake LTPO panels. */
+    fun reassert() {
+        if (!active) return
+        val targetRate = preference?.rate ?: return
+        if (targetRate <= 0f) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastReassertUptimeMs < 250L) return
+        lastReassertUptimeMs = now
+        if (Build.VERSION.SDK_INT >= 35) {
+            viewRates.keys.forEach { view ->
+                if (view.isAttachedToWindow) view.requestedFrameRate = targetRate
+            }
+        }
+        surfaces.values.forEach { binding ->
+            if (binding.isValid) binding.reassert(targetRate)
+        }
     }
 
     fun stop() {
@@ -171,6 +191,10 @@ internal class HighRefreshRateController(
         val isValid: Boolean get() = view.holder.surface.isValid
         val submittedRate: Float? get() = if (isValid) vote.appliedRate else null
         init { view.holder.addCallback(this) }
+        fun reassert(value: Float) {
+            vote.invalidate()
+            applyRate(value, retryFailed = true)
+        }
         fun applyRate(value: Float, retryFailed: Boolean = false) {
             // A rejected request waits for settings/display/focus/surface events;
             // unrelated animated layouts must not create a resubmission loop.
@@ -180,8 +204,11 @@ internal class HighRefreshRateController(
             if (Build.VERSION.SDK_INT < 30) return
             try {
                 vote.apply(value, surface.isValid) {
-                    if (Build.VERSION.SDK_INT >= 31) surface.setFrameRate(it,
-                        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
+                    if (Build.VERSION.SDK_INT >= 31) surface.setFrameRate(
+                        it,
+                        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                        if (it > 0f) Surface.CHANGE_FRAME_RATE_ALWAYS else Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                    )
                     else surface.setFrameRate(it, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
                 }
                 error = null

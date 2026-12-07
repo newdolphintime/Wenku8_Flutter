@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'app_ui.dart';
@@ -114,9 +115,21 @@ class FrameRateSettings extends ChangeNotifier {
   final MethodChannel channel;
   DisplayRateInfo? info;
   bool busy = false, _disposed = false, _pending = false;
+  DateTime? _lastReassertAt;
   String? error;
   Future<void> load() => _request('info');
   Future<void> select(double target) => _request('set', {'target': target});
+
+  /// Re-submits the active high-refresh-rate vote on touch/scroll start to wake
+  /// LTPO displays promptly without notifying listeners or rebuilding widgets.
+  void reassert() {
+    if (_disposed || defaultTargetPlatform != TargetPlatform.android) return;
+    final now = DateTime.now();
+    final last = _lastReassertAt;
+    if (last != null && now.difference(last).inMilliseconds < 250) return;
+    _lastReassertAt = now;
+    unawaited(channel.invokeMethod<void>('reassert').catchError((Object _) {}));
+  }
   Future<void> _request(String method, [Map<String, Object>? arguments]) async {
     if (busy || _disposed) return;
     busy = true;

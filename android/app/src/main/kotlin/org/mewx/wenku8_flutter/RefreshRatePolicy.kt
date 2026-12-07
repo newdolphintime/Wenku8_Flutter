@@ -15,10 +15,11 @@ internal object RefreshRatePolicy {
         val fastest = eligible.asSequence()
             .maxWithOrNull(compareBy<Mode> { it.rate }.thenBy { it.id == current.id })
             ?: return null
-        // A manual choice requests that exact same-resolution display mode.
-        // Automatic high refresh keeps rate-only scheduling on API 34+, where
-        // it no longer implicitly selects the DEFAULT resolution.
-        return Preference(if (target > 0f || sdk < 34) fastest.id else 0, fastest.rate)
+        // Request the exact same-resolution fastest display mode on all API
+        // levels (the list is already filtered to current.width x current.height)
+        // so OEM schedulers like ColorOS honor automatic high refresh as well
+        // as explicit manual rate picks.
+        return Preference(fastest.id, fastest.rate)
     }
 
     fun rates(current: Mode, modes: List<Mode>): List<Float> = modes

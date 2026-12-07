@@ -19,6 +19,10 @@ class ReaderActivity : AudioServiceActivity() {
 
     internal fun frameRateStatus(): HighRefreshRateController.Status? = refreshRate?.status()
 
+    internal fun reassertFrameRate() {
+        refreshRate?.reassert()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshRate?.start()

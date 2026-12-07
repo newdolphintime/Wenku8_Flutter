@@ -177,9 +177,12 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
   final _localLibrary = LocalLibraryController();
   final _contentAwareKey = GlobalKey<lgw.GlassContentAwareScopeState>();
   final _themeDefaultBrightness = ValueNotifier<Brightness>(Brightness.light);
+  final _topActionsHidden = ValueNotifier<bool>(false);
   Brightness? _lastThemeBrightness;
   bool _themeSettling = false;
+  double _topActionsScrollDistance = 0;
   Timer? _scrollSampleTimer;
+  Timer? _topActionsRestoreTimer;
   Timer? _themeSampleTimer;
   List<Widget> _pageWidgets = const [];
   List<WidgetBuilder> _headers = const [];
@@ -243,6 +246,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
             showHeader: false,
             compactMainPageControls: true,
             onSearch: _openSearch,
+            headerActionsHidden: _topActionsHidden,
             onOpen: (page, book) =>
                 openDetail(page, book, widget.state, widget.repository),
             onOpenWithCover: (page, book, tag) => openDetail(
@@ -321,6 +325,8 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     CoverThumbnailCache.scrollActivity(this, false);
     _themeSampleTimer?.cancel();
     _scrollSampleTimer?.cancel();
+    _topActionsRestoreTimer?.cancel();
+    _topActionsHidden.dispose();
     _themeDefaultBrightness.dispose();
     _pageTransition.dispose();
     _searchExpansion.dispose();
@@ -339,6 +345,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       widget.state.reduceMotion || MediaQuery.disableAnimationsOf(context);
 
   void _openSearch() {
+    _topActionsRestoreTimer?.cancel();
+    _topActionsScrollDistance = 0;
+    if (_topActionsHidden.value) _topActionsHidden.value = false;
     _searchFocus.canRequestFocus = true;
     final feed = _localSearch;
     _searchText.value = TextEditingValue(
@@ -420,6 +429,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
 
   void _selectTab(int index) {
     if (index == _tab) return;
+    _topActionsRestoreTimer?.cancel();
+    _topActionsScrollDistance = 0;
+    if (_topActionsHidden.value) _topActionsHidden.value = false;
     _scrollSampleTimer?.cancel();
     CoverThumbnailCache.scrollActivity(this, false);
     if (index == 0) _localLibrary.refresh?.call();
@@ -499,10 +511,32 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     if (notification.metrics.axis != Axis.vertical) return false;
     if (notification is ScrollEndNotification) {
       CoverThumbnailCache.scrollActivity(this, false);
-    } else if (notification is ScrollStartNotification ||
-        notification is ScrollUpdateNotification ||
-        notification is OverscrollNotification) {
+      _topActionsScrollDistance = 0;
+      _topActionsRestoreTimer?.cancel();
+      _topActionsRestoreTimer = Timer(const Duration(milliseconds: 180), () {
+        if (mounted && !CoverThumbnailCache.scrolling) {
+          _topActionsHidden.value = false;
+        }
+      });
+    } else if (notification is ScrollStartNotification) {
       CoverThumbnailCache.scrollActivity(this, true);
+      FrameRateSettings.shared.reassert();
+      _topActionsScrollDistance = 0;
+      _topActionsRestoreTimer?.cancel();
+    } else if (notification is ScrollUpdateNotification) {
+      CoverThumbnailCache.scrollActivity(this, true);
+      _topActionsRestoreTimer?.cancel();
+      _topActionsScrollDistance += notification.scrollDelta?.abs() ?? 0;
+      if (_topActionsScrollDistance >= 8.0 && !_topActionsHidden.value) {
+        _topActionsHidden.value = true;
+      }
+    } else if (notification is OverscrollNotification) {
+      CoverThumbnailCache.scrollActivity(this, true);
+      _topActionsRestoreTimer?.cancel();
+      _topActionsScrollDistance += notification.overscroll.abs();
+      if (_topActionsScrollDistance >= 8.0 && !_topActionsHidden.value) {
+        _topActionsHidden.value = true;
+      }
     }
     if (_lastThemeBrightness == Brightness.dark) return true;
     if (notification is ScrollEndNotification) {
@@ -564,21 +598,25 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                   fit: StackFit.expand,
                   children: [
                     Positioned.fill(
-                      child: lgw.GlassContentAwareContent(
-                        child: NotificationListener<ScrollMetricsNotification>(
-                          onNotification: _filterContentAwareMetrics,
-                          child: NotificationListener<ScrollNotification>(
-                            onNotification: _filterContentAwareScroll,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                for (var i = 0; i < _pageWidgets.length; i++)
-                                  if (i != _tab && i != _outgoingTab)
-                                    _tabPlane(i),
-                                if (_outgoingTab case final outgoing?)
-                                  _tabPlane(outgoing),
-                                _tabPlane(_tab),
-                              ],
+                      child: Listener(
+                        behavior: HitTestBehavior.translucent,
+                        onPointerDown: (_) => FrameRateSettings.shared.reassert(),
+                        child: lgw.GlassContentAwareContent(
+                          child: NotificationListener<ScrollMetricsNotification>(
+                            onNotification: _filterContentAwareMetrics,
+                            child: NotificationListener<ScrollNotification>(
+                              onNotification: _filterContentAwareScroll,
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  for (var i = 0; i < _pageWidgets.length; i++)
+                                    if (i != _tab && i != _outgoingTab)
+                                      _tabPlane(i),
+                                  if (_outgoingTab case final outgoing?)
+                                    _tabPlane(outgoing),
+                                  _tabPlane(_tab),
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -660,65 +698,74 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                                       const EdgeInsets.only(
                                                         left: 10,
                                                       ),
-                                                  child: GlassIconButton(
-                                                    key: const ValueKey(
-                                                      'home-listening-entry',
+                                                  child: ScrollHideGlassAction(
+                                                    hidden: _topActionsHidden,
+                                                    hideDelay: Duration.zero,
+                                                    showDelay: const Duration(
+                                                      milliseconds: 76,
                                                     ),
-                                                    icon: CupertinoIcons
-                                                        .headphones,
-                                                    label:
-                                                        '正在听书 · ${novel.title}',
-                                                    onPressed: () {
-                                                      // This button does not rebuild at clip boundaries;
-                                                      // opening the panel still uses the live cursor.
-                                                      final session = listening
-                                                          .snapshot
-                                                          .value;
-                                                      if (session.novel ==
-                                                              null ||
-                                                          !session.active) {
-                                                        return;
-                                                      }
-                                                      showListeningPanel(
-                                                        context,
-                                                        controller: listening,
-                                                        novel: session.novel!,
-                                                        chapter:
-                                                            session.chapter,
-                                                        paragraph:
-                                                            session
-                                                                .current
-                                                                ?.paragraph ??
-                                                            0,
-                                                        reduceMotion: widget
-                                                            .state
-                                                            .reduceMotion,
-                                                        onOpenReader:
-                                                            (
-                                                              target,
-                                                            ) => pushNovelPage<void>(
-                                                              context,
-                                                              ReaderPage(
-                                                                novel: target
-                                                                    .novel,
-                                                                state: widget
-                                                                    .state,
-                                                                repository: widget
-                                                                    .repository,
-                                                                initialChapter:
-                                                                    target
-                                                                        .position
-                                                                        .chapter,
-                                                                initialPosition:
-                                                                    target
-                                                                        .position,
+                                                    reduceMotion:
+                                                        widget.state.reduceMotion,
+                                                    child: GlassIconButton(
+                                                      key: const ValueKey(
+                                                        'home-listening-entry',
+                                                      ),
+                                                      icon: CupertinoIcons
+                                                          .headphones,
+                                                      label:
+                                                          '正在听书 · ${novel.title}',
+                                                      onPressed: () {
+                                                        // This button does not rebuild at clip boundaries;
+                                                        // opening the panel still uses the live cursor.
+                                                        final session = listening
+                                                            .snapshot
+                                                            .value;
+                                                        if (session.novel ==
+                                                                null ||
+                                                            !session.active) {
+                                                          return;
+                                                        }
+                                                        showListeningPanel(
+                                                          context,
+                                                          controller: listening,
+                                                          novel: session.novel!,
+                                                          chapter:
+                                                              session.chapter,
+                                                          paragraph:
+                                                              session
+                                                                  .current
+                                                                  ?.paragraph ??
+                                                              0,
+                                                          reduceMotion: widget
+                                                              .state
+                                                              .reduceMotion,
+                                                          onOpenReader:
+                                                              (
+                                                                target,
+                                                              ) => pushNovelPage<void>(
+                                                                context,
+                                                                ReaderPage(
+                                                                  novel: target
+                                                                      .novel,
+                                                                  state: widget
+                                                                      .state,
+                                                                  repository: widget
+                                                                      .repository,
+                                                                  initialChapter:
+                                                                      target
+                                                                          .position
+                                                                          .chapter,
+                                                                  initialPosition:
+                                                                      target
+                                                                          .position,
+                                                                ),
+                                                                reduceMotion: widget
+                                                                    .state
+                                                                    .reduceMotion,
                                                               ),
-                                                              reduceMotion: widget
-                                                                  .state
-                                                                  .reduceMotion,
-                                                            ),
-                                                      );
-                                                    },
+                                                        );
+                                                      },
+                                                    ),
                                                   ),
                                                 ),
                                         ),

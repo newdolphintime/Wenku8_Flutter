@@ -22,6 +22,9 @@ import 'dart:ui'
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
+import 'package:flutter/rendering.dart'
+    show BoxHitTestResult, RenderObjectVisitor, RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
@@ -1075,6 +1078,239 @@ class GlassIconButton extends StatelessWidget {
       // of lending the label to the enclosing book-open action.
       child: liveGlass ? action : MergeSemantics(child: action),
     );
+  }
+}
+
+/// Hides a floating header glass action with a bouncy "duang" anticipation pop
+/// while scrolling and springs it back once scrolling settles. While hidden,
+/// painting is skipped while keeping layout size intact so the live LiquidGlass
+/// layer detaches from the scene tree and pays zero GPU cost during scrolling.
+class ScrollHideGlassAction extends StatefulWidget {
+  const ScrollHideGlassAction({
+    super.key,
+    required this.hidden,
+    required this.child,
+    this.hideDelay = Duration.zero,
+    this.showDelay = Duration.zero,
+    this.reduceMotion = false,
+  });
+
+  final ValueListenable<bool> hidden;
+  final Widget child;
+  final Duration hideDelay;
+  final Duration showDelay;
+  final bool reduceMotion;
+
+  @override
+  State<ScrollHideGlassAction> createState() => _ScrollHideGlassActionState();
+}
+
+class _ScrollHideGlassActionState extends State<ScrollHideGlassAction>
+    with SingleTickerProviderStateMixin {
+  static const _hideDuration = Duration(milliseconds: 230);
+  // Anticipation pop (~+13% swell) before zipping down to 0.
+  static const _hideCurve = Cubic(0.52, -0.38, 0.76, 0.08);
+  // Underdamped spring (~+16% bounce) for the liquid-glass pop-back.
+  static const _showSpring = SpringDescription(
+    mass: 0.68,
+    stiffness: 360,
+    damping: 15.6,
+  );
+
+  late final AnimationController _controller = AnimationController.unbounded(
+    vsync: this,
+    value: widget.hidden.value ? 0.0 : 1.0,
+  )..addStatusListener(_onAnimationStatus);
+  late bool _targetHidden = widget.hidden.value;
+  late bool _offstage = widget.hidden.value;
+  late bool _settledVisible = !widget.hidden.value;
+  Timer? _staggerTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.hidden.addListener(_onHiddenChanged);
+  }
+
+  @override
+  void didUpdateWidget(ScrollHideGlassAction oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.hidden != widget.hidden) {
+      oldWidget.hidden.removeListener(_onHiddenChanged);
+      widget.hidden.addListener(_onHiddenChanged);
+      _onHiddenChanged();
+    }
+  }
+
+  @override
+  void dispose() {
+    _staggerTimer?.cancel();
+    widget.hidden.removeListener(_onHiddenChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onAnimationStatus(AnimationStatus status) {
+    if (!mounted) return;
+    if (status != AnimationStatus.completed &&
+        status != AnimationStatus.dismissed) {
+      return;
+    }
+    if (_targetHidden && _controller.value <= 0.02) {
+      _controller.value = 0.0;
+      if (!_offstage || _settledVisible) {
+        setState(() {
+          _offstage = true;
+          _settledVisible = false;
+        });
+      }
+    } else if (!_targetHidden && (_controller.value - 1.0).abs() <= 0.02) {
+      _controller.value = 1.0;
+      if (_offstage || !_settledVisible) {
+        setState(() {
+          _offstage = false;
+          _settledVisible = true;
+        });
+      }
+    }
+  }
+
+  void _onHiddenChanged() {
+    if (!mounted) return;
+    final nextHidden = widget.hidden.value;
+    if (nextHidden == _targetHidden) return;
+    _targetHidden = nextHidden;
+    _staggerTimer?.cancel();
+
+    final reduce = widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
+    if (reduce) {
+      _controller.stop();
+      _controller.value = nextHidden ? 0.0 : 1.0;
+      setState(() {
+        _offstage = nextHidden;
+        _settledVisible = !nextHidden;
+      });
+      return;
+    }
+
+    final delay = nextHidden ? widget.hideDelay : widget.showDelay;
+    void start() {
+      if (!mounted || _targetHidden != nextHidden) return;
+      if (nextHidden) {
+        if (_offstage) return;
+        if (_settledVisible) {
+          setState(() => _settledVisible = false);
+        }
+        _controller.animateTo(
+          0.0,
+          duration: _hideDuration,
+          curve: _hideCurve,
+        );
+      } else {
+        if (_offstage || _settledVisible) {
+          setState(() {
+            _offstage = false;
+            _settledVisible = false;
+          });
+        }
+        _controller.animateWith(
+          SpringSimulation(_showSpring, _controller.value, 1.0, 0.9),
+        );
+      }
+    }
+
+    if (delay == Duration.zero) {
+      start();
+    } else {
+      _staggerTimer = Timer(delay, start);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _RetainSizeOffstage(
+    offstage: _offstage,
+    child: IgnorePointer(
+      ignoring: _offstage || _targetHidden,
+      child: AnimatedBuilder(
+        animation: _controller,
+        child: widget.child,
+        builder: (context, child) {
+          final resting = _offstage || _settledVisible;
+          final v = resting ? (_offstage ? 0.0 : 1.0) : _controller.value;
+          final Matrix4 matrix;
+          final double opacity;
+          if (resting) {
+            matrix = Matrix4.identity();
+            opacity = _offstage ? 0.0 : 1.0;
+          } else {
+            final scale = (0.14 + 0.86 * v).clamp(0.14, 1.24);
+            final overshoot = (v - 1.0).clamp(-0.15, 0.24);
+            final scaleX = (scale * (1.0 + overshoot * 0.16)).clamp(0.14, 1.28);
+            final scaleY = (scale * (1.0 - overshoot * 0.10)).clamp(0.14, 1.28);
+            final offsetY = (1.0 - v) * -14.0;
+            opacity = (v * 1.45).clamp(0.0, 1.0);
+            matrix = Matrix4.identity()
+              ..translateByDouble(0.0, offsetY, 0.0, 1.0)
+              ..scaleByDouble(scaleX, scaleY, 1.0, 1.0);
+          }
+          return Opacity(
+            opacity: opacity,
+            child: Transform(
+              alignment: Alignment.center,
+              transform: matrix,
+              child: child,
+            ),
+          );
+        },
+      ),
+    ),
+  );
+}
+
+class _RetainSizeOffstage extends SingleChildRenderObjectWidget {
+  const _RetainSizeOffstage({required this.offstage, super.child});
+
+  final bool offstage;
+
+  @override
+  _RenderRetainSizeOffstage createRenderObject(BuildContext context) =>
+      _RenderRetainSizeOffstage(offstage: offstage);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderRetainSizeOffstage renderObject,
+  ) {
+    renderObject.offstage = offstage;
+  }
+}
+
+class _RenderRetainSizeOffstage extends RenderProxyBox {
+  _RenderRetainSizeOffstage({required bool offstage}) : _offstage = offstage;
+
+  bool _offstage;
+
+  set offstage(bool value) {
+    if (_offstage == value) return;
+    _offstage = value;
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      !_offstage && super.hitTest(result, position: position);
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_offstage) return;
+    super.paint(context, offset);
+  }
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    if (_offstage) return;
+    super.visitChildrenForSemantics(visitor);
   }
 }
 

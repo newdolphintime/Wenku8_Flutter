@@ -85,6 +85,10 @@ class FrameRatePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                     check(context.getSharedPreferences("frame_rate_settings", 0).edit().putFloat("target", rate).commit()) { "帧率设置未保存，请重试" }
                     result.success(info())
                 }
+                "reassert" -> {
+                    (activity as? ReaderActivity)?.reassertFrameRate()
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         } catch (error: Exception) { result.error("frame_rate", error.message ?: "刷新率信息读取失败", null) }
