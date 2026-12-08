@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'app_interactions.dart';
 import 'app_ui.dart';
@@ -62,23 +61,7 @@ Widget _localLibraryHeader(
   BuildContext context,
   LocalLibraryController? controller, {
   bool back = false,
-  ValueListenable<bool>? actionsHidden,
-  bool reduceMotion = false,
 }) {
-  Widget wrapAction(
-    Widget action, {
-    Duration hideDelay = Duration.zero,
-    Duration showDelay = Duration.zero,
-  }) => actionsHidden == null
-      ? action
-      : ScrollHideGlassAction(
-          hidden: actionsHidden,
-          hideDelay: hideDelay,
-          showDelay: showDelay,
-          reduceMotion: reduceMotion,
-          child: action,
-        );
-
   Widget header() => Row(
     children: [
       if (back)
@@ -90,32 +73,24 @@ Widget _localLibraryHeader(
       const Expanded(
         child: ArchiveMasthead(title: '本地', code: '03 / LOCAL ARCHIVE'),
       ),
-      wrapAction(
-        GlassMenuAnchor(
-          child: Builder(
-            builder: (anchor) => GlassIconButton(
-              key: const ValueKey('local-import-book'),
-              icon: CupertinoIcons.arrow_down_doc,
-              label: '本地书籍操作',
-              onPressed: controller?.importMenu == null
-                  ? null
-                  : () => controller!.importMenu!(anchor),
-            ),
+      GlassMenuAnchor(
+        child: Builder(
+          builder: (anchor) => GlassIconButton(
+            key: const ValueKey('local-import-book'),
+            icon: CupertinoIcons.arrow_down_doc,
+            label: '本地书籍操作',
+            onPressed: controller?.importMenu == null
+                ? null
+                : () => controller!.importMenu!(anchor),
           ),
         ),
-        hideDelay: const Duration(milliseconds: 38),
-        showDelay: Duration.zero,
       ),
       const SizedBox(width: 10),
-      wrapAction(
-        GlassIconButton(
-          key: const ValueKey('local-search'),
-          icon: CupertinoIcons.search,
-          label: '搜索本地书籍',
-          onPressed: controller?.search,
-        ),
-        hideDelay: Duration.zero,
-        showDelay: const Duration(milliseconds: 38),
+      GlassIconButton(
+        key: const ValueKey('local-search'),
+        icon: CupertinoIcons.search,
+        label: '搜索本地书籍',
+        onPressed: controller?.search,
       ),
     ],
   );
@@ -137,7 +112,6 @@ class LocalLibraryPage extends StatefulWidget {
     this.documents,
     this.cloudSettings,
     this.onSearch,
-    this.headerActionsHidden,
   });
   final LocalBookStore books;
   final LibraryState state;
@@ -149,15 +123,9 @@ class LocalLibraryPage extends StatefulWidget {
   final BookDocuments? documents;
   final CloudSourceSettings? cloudSettings;
   final VoidCallback? onSearch;
-  final ValueListenable<bool>? headerActionsHidden;
 
-  Widget buildHeader(BuildContext context) => _localLibraryHeader(
-    context,
-    controller,
-    back: showHeader,
-    actionsHidden: headerActionsHidden,
-    reduceMotion: state.reduceMotion,
-  );
+  Widget buildHeader(BuildContext context) =>
+      _localLibraryHeader(context, controller, back: showHeader);
 
   @override
   State<LocalLibraryPage> createState() => _LocalLibraryPageState();
