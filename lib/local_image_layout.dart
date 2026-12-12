@@ -170,8 +170,10 @@ class LocalImageLayout {
   BorderRadius? resolveBorderRadius({
     required Size size,
     double fontSize = 19,
+    double scale = 1.0,
   }) {
     if (!hasBorderRadius || size.width <= 0 || size.height <= 0) return null;
+    final clampedScale = scale.isFinite ? scale.clamp(0.1, 1.0) : 1.0;
     (double x, double y) corner(String? raw) {
       if (raw == null) return (0, 0);
       final match = _length.firstMatch(raw);
@@ -187,7 +189,8 @@ class LocalImageLayout {
             'em' || 'rem' => fontSize,
             'pt' => 96 / 72,
             _ => 1.0,
-          };
+          } *
+          clampedScale;
       return (px, px);
     }
 
@@ -195,11 +198,11 @@ class LocalImageLayout {
     final tr = corner(radiusTopRight);
     final br = corner(radiusBottomRight);
     final bl = corner(radiusBottomLeft);
-    var scale = 1.0;
+    var cornerScale = 1.0;
     void clampEdge(double a, double b, double limit) {
       final sum = a + b;
       if (sum > limit && sum > 0) {
-        scale = math.min(scale, limit / sum);
+        cornerScale = math.min(cornerScale, limit / sum);
       }
     }
 
@@ -210,7 +213,7 @@ class LocalImageLayout {
 
     Radius toRadius((double, double) pair) => pair.$1 <= 0 || pair.$2 <= 0
         ? Radius.zero
-        : Radius.elliptical(pair.$1 * scale, pair.$2 * scale);
+        : Radius.elliptical(pair.$1 * cornerScale, pair.$2 * cornerScale);
 
     return BorderRadius.only(
       topLeft: toRadius(tl),
@@ -224,6 +227,7 @@ class LocalImageLayout {
     required Size natural,
     required Size available,
     double fontSize = 19,
+    double scale = 1.0,
   }) {
     double? pixels(String? text, double extent) {
       if (text == null) return null;
@@ -256,6 +260,10 @@ class LocalImageLayout {
         pixels(maxHeight, available.height) ?? available.height,
       ),
     );
-    return applyBoxFit(BoxFit.scaleDown, desired, bound).destination;
+    final resolved = applyBoxFit(BoxFit.scaleDown, desired, bound).destination;
+    final clampedScale = scale.isFinite ? scale.clamp(0.1, 1.0) : 1.0;
+    return clampedScale == 1.0
+        ? resolved
+        : Size(resolved.width * clampedScale, resolved.height * clampedScale);
   }
 }

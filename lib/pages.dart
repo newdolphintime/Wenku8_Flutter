@@ -4439,10 +4439,20 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   bool get _reduceMotion =>
       state.reduceMotion || MediaQuery.disableAnimationsOf(context);
 
+  LocalBookStore? get _localStore =>
+      isLocalBook(widget.novel.id) && repository is OfflineNovelRepository
+      ? (repository as OfflineNovelRepository).local
+      : null;
+
+  void _localStoreChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
     state.readerSettingsChanges.addListener(_catalogueSettingsChanged);
+    _localStore?.addListener(_localStoreChanged);
     _catalogueOrder.addStatusListener((status) {
       if (status == AnimationStatus.completed &&
           _directoryReflow.active &&
@@ -4577,6 +4587,16 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       );
       state.readerSettingsChanges.addListener(_catalogueSettingsChanged);
     }
+    final oldLocal =
+        isLocalBook(oldWidget.novel.id) &&
+            oldWidget.repository is OfflineNovelRepository
+        ? (oldWidget.repository as OfflineNovelRepository).local
+        : null;
+    final currentLocal = _localStore;
+    if (oldLocal != currentLocal) {
+      oldLocal?.removeListener(_localStoreChanged);
+      currentLocal?.addListener(_localStoreChanged);
+    }
     _catalogueReversed = state.readerPreferencesFor(novel.id).catalogueReversed;
     if (isLoading && !oldWidget.isLoading) {
       _contentStarted = false;
@@ -4594,6 +4614,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   @override
   void dispose() {
     state.readerSettingsChanges.removeListener(_catalogueSettingsChanged);
+    _localStore?.removeListener(_localStoreChanged);
     _routeAnimation?.removeStatusListener(_routeChanged);
     _intro.dispose();
     _contentIntro.dispose();
@@ -4819,6 +4840,12 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
       final wide = constraints.maxWidth >= 650;
       final coverWidth = wide ? 150.0 : 118.0;
+      final coverNovel =
+          isLocalBook(novel.id) ||
+              (transitionNovel != null &&
+                  novel.coverUrl != transitionNovel!.coverUrl)
+          ? novel
+          : (transitionNovel ?? novel);
       final cover = Semantics(
         button: novel.coverUrl != null,
         label: '查看小说封面',
@@ -4826,7 +4853,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
           key: const ValueKey('detail-view-cover'),
           onTap: novel.coverUrl == null ? null : _viewCover,
           child: NovelCover(
-            transitionNovel ?? novel,
+            coverNovel,
             width: coverWidth,
             height: coverWidth * 1.4,
             heroTag: coverHeroTag,
@@ -7712,6 +7739,7 @@ class _ReaderPageState extends State<ReaderPage>
           _ => Alignment.topCenter,
         },
         localLayout: LocalImageLayout.fromParagraph(paragraphs[index]),
+        imageScale: _readerPreferences.epubImageScale.factor,
         fontSize: MediaQuery.textScalerOf(context).scale(style.fontSize ?? 19),
         sizedFrame: sizedImage,
         onOpen: !_readerPreferences.tapImagePreview
@@ -10889,6 +10917,7 @@ class _ReaderPageState extends State<ReaderPage>
               prefs.indent,
               prefs.justify,
               prefs.epubHeadingStyles,
+              prefs.epubImageScale,
               prefs.paper,
               dark,
               ReaderBookLayout.portraitTabletImageMaxHeight(
@@ -10956,6 +10985,7 @@ class _ReaderPageState extends State<ReaderPage>
                   paragraphStyle,
                   prefs.indent,
                   prefs.justify,
+                  prefs.epubImageScale,
                   prefs.tapImagePreview,
                   prefs.paragraphGap,
                   prefs.paragraphGapOverride,
@@ -11110,6 +11140,7 @@ class _ReaderPageState extends State<ReaderPage>
                 textWeight: ReaderTextWeight.regular,
                 indent: false,
                 justify: false,
+                epubImageScale: ReaderEpubImageScale.original,
               ),
               true,
             );

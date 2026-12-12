@@ -219,10 +219,24 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
     }
   }
 
+  void _booksChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.books.addListener(_booksChanged);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(LocalBookEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.books != widget.books) {
+      oldWidget.books.removeListener(_booksChanged);
+      widget.books.addListener(_booksChanged);
+    }
   }
 
   Future<void> _load() async {
@@ -240,6 +254,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
 
   @override
   void dispose() {
+    widget.books.removeListener(_booksChanged);
     _title.dispose();
     _author.dispose();
     super.dispose();
@@ -445,7 +460,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        NovelCover(book, width: 88, height: 124),
+        NovelCover(book, width: 88, height: 124, fadeIn: true),
         const SizedBox(width: 20),
         Expanded(
           child: Column(

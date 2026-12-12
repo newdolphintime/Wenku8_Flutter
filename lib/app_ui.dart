@@ -3045,7 +3045,7 @@ class NovelCover extends StatelessWidget {
           : 0;
       final coverIdentity = (novel.id, url, revision);
       content = _RoundedCoverImage(
-        key: ValueKey(('book-cover', novel.id, url)),
+        key: ValueKey(('book-cover', novel.id, url, revision)),
         provider: novelCoverImageProvider(
           novel,
           width: width,

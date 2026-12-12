@@ -704,9 +704,12 @@ Future<ReaderPagination?> paginateReader({
         final imageAvailable = maxImageHeight == null
             ? size
             : Size(size.width, math.min(size.height, maxImageHeight));
-        final imageSize = LocalImageLayout.fromParagraph(
-          text,
-        ).resolve(natural: natural, available: imageAvailable, fontSize: font);
+        final imageSize = LocalImageLayout.fromParagraph(text).resolve(
+          natural: natural,
+          available: imageAvailable,
+          fontSize: font,
+          scale: preferences.epubImageScale.factor,
+        );
         if (!vertical) {
           if (y + imageSize.height > size.height + .1 &&
               (fragments.isNotEmpty || pageHeading != null)) {

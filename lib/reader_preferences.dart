@@ -100,6 +100,17 @@ enum ReaderTextWeight {
   final FontWeight weight;
 }
 
+enum ReaderEpubImageScale {
+  original('原尺寸', 1.0),
+  percent80('80%', .8),
+  percent60('60%', .6),
+  percent50('50%', .5);
+
+  const ReaderEpubImageScale(this.label, this.factor);
+  final String label;
+  final double factor;
+}
+
 /// Reader-only settings: changing paper never changes the rest of the app.
 class ReaderPreferences {
   const ReaderPreferences({
@@ -115,6 +126,7 @@ class ReaderPreferences {
     this.indent = false,
     this.justify = false,
     this.epubHeadingStyles = true,
+    this.epubImageScale = ReaderEpubImageScale.original,
     this.tapPaging = false,
     this.tapBothSidesNext = false,
     this.volumePaging = false,
@@ -150,6 +162,7 @@ class ReaderPreferences {
   double get rightMargin => marginRight ?? margin;
   double get bindingMargin => (leftMargin + rightMargin) / 2;
   final bool indent, justify, epubHeadingStyles, tapPaging, tapBothSidesNext, volumePaging;
+  final ReaderEpubImageScale epubImageScale;
   final double? brightness;
   final ReaderMode mode;
   final ReaderVerticalLatinOrientation verticalLatinOrientation;
@@ -185,16 +198,19 @@ class ReaderPreferences {
     final modeKey = mode == ReaderMode.scroll ? '' : ':${mode.name}';
     final gapKey = paragraphGapOverride ? ':gap=custom' : '';
     final headingKey = epubHeadingStyles ? '' : ':heading=plain';
+    final imageScaleKey = epubImageScale == ReaderEpubImageScale.original
+        ? ''
+        : ':img=${epubImageScale.name}';
     final textKey =
         letterSpacing == .1 && textWeight == ReaderTextWeight.regular
         ? ''
         : ':text=$letterSpacing,${textWeight.name}';
     if (mode == ReaderMode.vertical &&
         verticalLatinOrientation == ReaderVerticalLatinOrientation.upright) {
-      return '$geometry$gapKey$textKey$headingKey:latin=upright$modeKey';
+      return '$geometry$gapKey$textKey$headingKey$imageScaleKey:latin=upright$modeKey';
     }
     // Existing preferences retain exactly the same persisted layout key.
-    return '$geometry$gapKey$modeKey$textKey$headingKey';
+    return '$geometry$gapKey$modeKey$textKey$headingKey$imageScaleKey';
   }
 
   Color background(bool dark) => switch (paper) {
@@ -232,6 +248,8 @@ class ReaderPreferences {
     'indent': indent,
     'justify': justify,
     if (!epubHeadingStyles) 'epubHeadingStyles': false,
+    if (epubImageScale != ReaderEpubImageScale.original)
+      'epubImageScale': epubImageScale.name,
     'tapPaging': tapPaging,
     'tapBothSidesNext': tapBothSidesNext,
     'volumePaging': volumePaging,
@@ -311,6 +329,9 @@ class ReaderPreferences {
       indent: json['indent'] == true,
       justify: json['justify'] == true,
       epubHeadingStyles: json['epubHeadingStyles'] != false,
+      epubImageScale: ReaderEpubImageScale.values.byName(
+        json['epubImageScale'] ?? 'original',
+      ),
       tapPaging: json['tapPaging'] == true,
       tapBothSidesNext: json['tapBothSidesNext'] == true,
       volumePaging: json['volumePaging'] == true,
@@ -368,6 +389,7 @@ class ReaderPreferences {
     bool? indent,
     bool? justify,
     bool? epubHeadingStyles,
+    ReaderEpubImageScale? epubImageScale,
     bool? tapPaging,
     bool? tapBothSidesNext,
     bool? volumePaging,
@@ -407,6 +429,7 @@ class ReaderPreferences {
     indent: indent ?? this.indent,
     justify: justify ?? this.justify,
     epubHeadingStyles: epubHeadingStyles ?? this.epubHeadingStyles,
+    epubImageScale: epubImageScale ?? this.epubImageScale,
     tapPaging: tapPaging ?? this.tapPaging,
     tapBothSidesNext: tapBothSidesNext ?? this.tapBothSidesNext,
     volumePaging: volumePaging ?? this.volumePaging,
@@ -451,6 +474,7 @@ class ReaderPreferences {
     indent: layout.indent,
     justify: layout.justify,
     epubHeadingStyles: layout.epubHeadingStyles,
+    epubImageScale: layout.epubImageScale,
     mode: layout.mode,
     verticalLatinOrientation: layout.verticalLatinOrientation,
     nightTextBrightness: layout.nightTextBrightness,

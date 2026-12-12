@@ -70,6 +70,7 @@ class ReaderBookStyle {
     'paragraphGapOverride',
     'indent',
     'justify',
+    'epubImageScale',
     'nightTextBrightness',
     'letterSpacing',
     'textWeight',

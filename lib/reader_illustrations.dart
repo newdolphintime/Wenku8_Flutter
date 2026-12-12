@@ -944,6 +944,7 @@ class ReaderIllustrationFrame extends StatelessWidget {
     this.fitPage = false,
     this.preserveSize = false,
     this.localLayout = const LocalImageLayout(),
+    this.imageScale = 1.0,
     this.fontSize = 19,
     this.alignment = Alignment.topCenter,
   });
@@ -953,6 +954,7 @@ class ReaderIllustrationFrame extends StatelessWidget {
   final bool fitPage;
   final bool preserveSize;
   final LocalImageLayout localLayout;
+  final double imageScale;
   final double fontSize;
   final Alignment alignment;
 
@@ -978,10 +980,12 @@ class ReaderIllustrationFrame extends StatelessWidget {
             natural: imageSize ?? const Size(32, 32),
             available: available,
             fontSize: fontSize,
+            scale: imageScale,
           );
           final borderRadius = localLayout.resolveBorderRadius(
             size: target,
             fontSize: fontSize,
+            scale: imageScale,
           );
           return AnimatedSize(
             duration: MediaQuery.disableAnimationsOf(context)
@@ -1054,6 +1058,7 @@ class ReaderIllustration extends StatefulWidget {
     this.detailResolution = false,
     this.fitPage = false,
     this.localLayout = const LocalImageLayout(),
+    this.imageScale = 1.0,
     this.fontSize = 19,
     this.sizedFrame = false,
     this.alignment = Alignment.topCenter,
@@ -1065,6 +1070,7 @@ class ReaderIllustration extends StatefulWidget {
   final bool detailResolution;
   final bool fitPage;
   final LocalImageLayout localLayout;
+  final double imageScale;
   final double fontSize;
 
   /// Pagination has already resolved percentages against the whole leaf.
@@ -1158,6 +1164,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
                   final borderRadius = widget.localLayout.resolveBorderRadius(
                     size: constraints.biggest,
                     fontSize: widget.fontSize,
+                    scale: widget.imageScale,
                   );
                   return SizedBox.expand(
                     child: borderRadius == null
@@ -1173,6 +1180,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
               preserveSize:
                   !widget.fullScreen && widget.url.startsWith('wenku-local:'),
               localLayout: widget.localLayout,
+              imageScale: widget.imageScale,
               fontSize: widget.fontSize,
               alignment: widget.alignment,
               child: child,

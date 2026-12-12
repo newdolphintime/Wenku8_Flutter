@@ -1067,7 +1067,9 @@ class _ReaderToolsState extends State<ReaderTools>
     final categories = _visibleCategories;
     final summaries = <String, String>{
       'font': '${_fontSize.round()} pt · ${p.textWeight.label}',
-      'paragraph': '${_lineHeight.toStringAsFixed(2)} 倍行距',
+      'paragraph': p.epubImageScale == ReaderEpubImageScale.original
+          ? '${_lineHeight.toStringAsFixed(2)} 倍行距'
+          : '${_lineHeight.toStringAsFixed(2)} 倍行距 · 图片 ${p.epubImageScale.label}',
       'page': '页边距 · 状态栏 · 阅读信息',
       'theme': p.paper.label,
       'turn': p.mode.label,
@@ -1624,6 +1626,19 @@ class _ReaderToolsState extends State<ReaderTools>
                 _readerPreferences.copyWith(epubHeadingStyles: v),
               ),
             ),
+            ReaderChoicePicker<ReaderEpubImageScale>(
+              name: 'reader-epub-image-scale',
+              label: 'EPUB 图片尺寸',
+              value: _readerPreferences.epubImageScale,
+              options: {
+                for (final scale in ReaderEpubImageScale.values)
+                  scale: scale.label,
+              },
+              onChanged: (scale) => _preferences(
+                _readerPreferences.copyWith(epubImageScale: scale),
+              ),
+            ),
+            const SizedBox(height: 8),
           ],
         ),
       ),
