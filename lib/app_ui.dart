@@ -2036,6 +2036,42 @@ ImageProvider<Object>? novelCoverImageProvider(
   );
 }
 
+/// Returns the exact [ImageProvider] used by [NovelCover] (photo covers as well
+/// as Android native vertical-Songti typographic covers) so lightweight effects
+/// like the Cover Flow center reflection reuse the cached `ui.Image` with zero
+/// extra decoding or widget overhead.
+ImageProvider<Object>? novelDisplayCoverImageProvider(
+  Novel novel, {
+  required double width,
+  required double pixelRatio,
+  required Locale locale,
+  bool isDetailCover = false,
+}) {
+  if (novel.coverUrl != null) {
+    return novelCoverImageProvider(
+      novel,
+      width: width,
+      pixelRatio: pixelRatio,
+      isDetailCover: isDetailCover,
+    );
+  }
+  if (!LocalPlatform.android ||
+      !CoverThumbnailCache.nativeTypographicAvailable) {
+    return null;
+  }
+  final displayTitle = ChineseText.convert(novel.title, locale);
+  final displayAuthor = ChineseText.convert(novel.author, locale);
+  final decodeW = isDetailCover
+      ? CoverThumbnailCache.typoCoverWidth
+      : _typographicDecodeBucket(width, pixelRatio);
+  return TypographicCoverImage(
+    displayTitle: displayTitle,
+    displayAuthor: displayAuthor,
+    localeTag: locale.toLanguageTag(),
+    decodeWidth: decodeW,
+  );
+}
+
 int _typographicDecodeBucket(double width, double pixelRatio) {
   final raw = novelCoverDecodeWidth(width, pixelRatio);
   if (raw <= 160) return 160;
@@ -2919,16 +2955,12 @@ class NovelCover extends StatelessWidget {
     1.0,
   ];
 
-  // Compact grid/row covers avoid per-cover Gaussian blur passes on Impeller
-  // (12-15 covers/frame during flings); detail covers retain full soft shadows.
+  // On pure-black dark backgrounds, a dark drop shadow is invisible yet still
+  // costs a per-cover Gaussian blur pass on Impeller every scroll frame.
   static const _compactDarkShadows = <BoxShadow>[];
   static const _compactLightShadows = <BoxShadow>[
-    BoxShadow(color: Color(0x1618263E), blurRadius: 0, offset: Offset(0, 1.5)),
-    BoxShadow(color: Color(0x0A18263E), blurRadius: 0, offset: Offset(0, 3)),
+    BoxShadow(color: Color(0x2218263E), blurRadius: 12, offset: Offset(0, 5)),
   ];
-  static const _compactLightBorder = Border.fromBorderSide(
-    BorderSide(color: Color(0x1418263E), width: 0.5),
-  );
   static const _detailDarkShadows = <BoxShadow>[
     BoxShadow(color: Color(0x66000000), blurRadius: 16, offset: Offset(0, 7)),
     BoxShadow(color: Color(0x40000000), blurRadius: 4, offset: Offset(0, 2)),
@@ -3042,9 +3074,6 @@ class NovelCover extends StatelessWidget {
             ? noCoverBg
             : (dark ? const Color(0xFF1A1B1E) : Colors.white),
         borderRadius: radius,
-        border: showShadow && compactShadow && !dark
-            ? _compactLightBorder
-            : null,
         boxShadow: showShadow
             ? (compactShadow
                   ? (dark ? _compactDarkShadows : _compactLightShadows)

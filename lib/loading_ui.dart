@@ -450,87 +450,86 @@ class _ArchiveShelfSkeletonPainter extends CustomPainter {
     final g = ArchiveShelfGeometry.coverFor(size.width);
     final h = ArchiveShelfGeometry.bodyHeight(g);
     final spine = ArchiveShelfGeometry.spineFor(size.width);
-    final pitch = ArchiveShelfGeometry.pitchFor(size.width);
-    final centre =
-        size.width / 2 -
-        ArchiveShelfGeometry.footprint(spine, g) / 2 +
-        ArchiveShelfGeometry.pullDistance(g) * ArchiveShelfGeometry.depthX;
-    final edge = (size.width / pitch / 2).ceil() + 5;
+    final stackStep = ArchiveShelfGeometry.stackStepFor(g);
+    final edge =
+        (((size.width / 2 + g * 0.55) - g * 0.70) / stackStep)
+            .ceil()
+            .clamp(3, 8) +
+        1;
     final rule = Paint()
       ..color = ink.withValues(alpha: .12)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = .4;
+      ..strokeWidth = .5;
     final placeholder = Paint()
       ..color = ink.withValues(alpha: dark ? .0825 : .0625);
+    final sideFill = Paint()..color = Color.lerp(base, ink, .065)!;
+    const radius = BorderRadius.only(
+      topLeft: Radius.circular(2.0),
+      bottomLeft: Radius.circular(2.0),
+      topRight: Radius.circular(4.5),
+      bottomRight: Radius.circular(4.5),
+    );
+    final cardRect = Rect.fromLTWH(0, 0, g, h);
+    final cardRRect = radius.toRRect(cardRect);
+    final slots = <int>[for (var i = -edge; i <= edge; i++) i]
+      ..sort((a, b) {
+        final cmp = b.abs().compareTo(a.abs());
+        return cmp != 0 ? cmp : a.compareTo(b);
+      });
     canvas.save();
     canvas.clipRect(Offset.zero & size);
-    for (var i = -edge; i <= edge; i++) {
-      final weight = i.abs() < 1.48
-          ? math.pow(math.cos(i / 1.48 * math.pi / 2), 2).toDouble()
-          : 0.0;
-      final origin =
-          ArchiveShelfGeometry.origin(g, h, weight) +
-          Offset(
-            centre + i * pitch,
-            ArchiveShelfGeometry.railY(i.toDouble()) +
-                (wave == null
-                    ? 0
-                    : archiveLoadingLift(
-                        i.toDouble(),
-                        SchedulerBinding.instance.currentSystemFrameTimeStamp,
-                        1,
-                      )),
-          );
-      final front = Offset(spine, spine * .1);
-      final depth = Offset(
-        g * ArchiveShelfGeometry.depthX,
-        g * ArchiveShelfGeometry.depthY,
+    for (final i in slots) {
+      final d = i.toDouble();
+      final lift = wave == null
+          ? 0.0
+          : archiveLoadingLift(
+              d,
+              SchedulerBinding.instance.currentSystemFrameTimeStamp,
+              1,
+            );
+      final dx =
+          size.width * 0.5 -
+          g * 0.5 +
+          ArchiveShelfGeometry.coverFlowOffsetX(g, d);
+      final dy = ArchiveShelfGeometry.coverFlowTopPad + lift;
+      final shadeAlpha = ArchiveShelfGeometry.coverFlowShadeAlpha(
+        d,
+        dark: dark,
       );
-      final side = Path()
-        ..addPolygon([
-          origin + front,
-          origin + front + depth,
-          origin + front + depth + Offset(0, h),
-          origin + front + Offset(0, h),
-        ], true);
-      canvas.drawPath(side, Paint()..color = base);
-      canvas.drawPath(side, rule);
-      // Cover and two metadata bands are projected onto the same face, rather
-      // than floating screen-space rectangles over neighbouring files.
+      final coverMatrix = ArchiveShelfGeometry.coverFlowTransform(g, h, d);
+      if (i != 0) {
+        final sideMatrix = i < 0
+            ? ArchiveShelfGeometry.coverFlowLeftSpineTransform(
+                coverMatrix,
+                spine,
+              )
+            : ArchiveShelfGeometry.coverFlowRightPagesTransform(coverMatrix, g);
+        canvas.save();
+        canvas.translate(dx, dy);
+        canvas.transform(sideMatrix.storage);
+        final sideRect = Rect.fromLTWH(0, 0, spine, h);
+        canvas.drawRect(sideRect, sideFill);
+        canvas.drawRect(sideRect, rule);
+        canvas.restore();
+      }
       canvas.save();
-      canvas.transform(
-        (Matrix4.identity()
-              ..setEntry(0, 0, ArchiveShelfGeometry.depthX)
-              ..setEntry(1, 0, ArchiveShelfGeometry.depthY)
-              ..setEntry(0, 3, origin.dx + spine)
-              ..setEntry(1, 3, origin.dy + spine * .1))
-            .storage,
-      );
+      canvas.translate(dx, dy);
+      canvas.transform(coverMatrix.storage);
+      canvas.drawRRect(cardRRect, Paint()..color = base);
       canvas.drawRect(Rect.fromLTWH(10, 10, g - 20, h - 54), placeholder);
       canvas.drawRect(Rect.fromLTWH(10, h - 31, (g - 20) * .7, 5), placeholder);
       canvas.drawRect(
         Rect.fromLTWH(10, h - 18, (g - 20) * .45, 4),
         placeholder,
       );
+      if (shadeAlpha > 0.004) {
+        canvas.drawRRect(
+          cardRRect,
+          Paint()..color = Color.fromRGBO(0, 0, 0, shadeAlpha),
+        );
+      }
+      canvas.drawRRect(cardRRect, rule);
       canvas.restore();
-      final top = Path()
-        ..addPolygon([
-          origin,
-          origin + front,
-          origin + front + depth,
-          origin + depth,
-        ], true);
-      canvas.drawPath(top, Paint()..color = Color.lerp(base, ink, .035)!);
-      canvas.drawPath(top, rule);
-      final face = Path()
-        ..addPolygon([
-          origin,
-          origin + front,
-          origin + front + Offset(0, h),
-          origin + Offset(0, h),
-        ], true);
-      canvas.drawPath(face, Paint()..color = Color.lerp(base, ink, .065)!);
-      canvas.drawPath(face, rule);
     }
     canvas.restore();
   }

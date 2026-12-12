@@ -1,27 +1,31 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 
-/// One display interval plus a small delivery margin, not Flutter's fixed
-/// -38ms default. This is input alignment, not an FPS limiter or extrapolator.
+/// 1.5 display intervals of lookback (e.g. -12.5 ms at 120 Hz, -16.7 ms at
+/// 90 Hz) instead of Flutter's fixed -38 ms default: wide enough to bracket
+/// Android touch-IC/driver jitter for true linear interpolation on every frame
+/// while remaining imperceptible to the finger.
 Duration touchSamplingOffset(double refreshHz) {
   final rate = refreshHz.isFinite && refreshHz >= 30 ? refreshHz : 60.0;
-  final microseconds = (1000000 / rate + 2000).round().clamp(6000, 20000);
+  final microseconds = (1500000 / rate).round().clamp(9000, 22000);
   return Duration(microseconds: -microseconds);
 }
 
-/// Flutter's Dart pointer resampler (`GestureBinding._Resampler`) hardcodes a
-/// 60 Hz (16.667 ms) sampling interval when waking from idle. On 90–120+ Hz
-/// Android displays (where native `InputEventReceiver` already aligns touch
-/// packets to VSYNC), enabling the 60 Hz Dart resampler stalls the first drag
-/// frame after idle. Keep it only on ~60 Hz panels.
-bool shouldEnableFlutterTouchResampling(double refreshHz) =>
-    !refreshHz.isFinite || refreshHz < 75.0;
+/// Enable Flutter's timestamp-based touch resampler across all Android refresh
+/// rates. Because [TouchSamplingPolicy] actively wakes VSYNC on raw touch
+/// packets, `GestureBinding._Resampler` runs its `addPostFrameCallback` at the
+/// true display refresh rate (90/120+ Hz) rather than its hardcoded 60 Hz idle
+/// fallback timer, smoothing phase-beat micro-judder during continuous drags.
+bool shouldEnableFlutterTouchResampling(double refreshHz) => true;
 
-/// Android touch packets can arrive in bursts between render frames. Resample
-/// their positions at the frame clock on 60 Hz panels; high-refresh-rate panels
-/// rely on native VSYNC-aligned delivery so idle-to-drag wake never quantizes
-/// to Flutter's hardcoded 16.667 ms timer.
+/// Android touch packets can arrive with slight phase jitter relative to
+/// display VSYNC (e.g. 180/240 Hz or jittery 120 Hz digitizers on 90/120 Hz
+/// panels). Resample touch coordinates onto exact VSYNC timestamps using a
+/// tight per-rate lookback while actively waking VSYNC on raw touch packets so
+/// high-refresh panels never slip onto Flutter's 16.667 ms idle fallback timer.
 class TouchSamplingPolicy with WidgetsBindingObserver {
   TouchSamplingPolicy(
     this.binding, {
@@ -37,6 +41,8 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
     _refresh();
     binding.addObserver(this);
     binding.pointerRouter.addGlobalRoute(_pointer);
+    _previousPacketCallback = binding.platformDispatcher.onPointerDataPacket;
+    binding.platformDispatcher.onPointerDataPacket = _onPointerDataPacket;
   }
 
   final WidgetsBinding binding;
@@ -44,20 +50,90 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
   final bool _previousEnabled;
   final Duration _previousOffset;
   final Set<int> _touches = {};
+  final Set<int> _rawTouchDevices = {};
+  ui.PointerDataPacketCallback? _previousPacketCallback;
+  int? _followUpFrame;
   bool _highRefresh = false;
   bool? _pendingResampling;
   Duration? _pendingOffset;
   bool _disposed = false;
+
+  void _cancelFollowUp() {
+    final pending = _followUpFrame;
+    if (pending != null) {
+      binding.cancelFrameCallbackWithId(pending);
+      _followUpFrame = null;
+    }
+  }
+
+  void _scheduleFollowUp() {
+    _followUpFrame ??= binding.scheduleFrameCallback((_) {
+      _followUpFrame = null;
+      if (!_disposed && _highRefresh && _rawTouchDevices.isNotEmpty) {
+        binding.scheduleFrame();
+      }
+    });
+  }
+
+  void _onPointerDataPacket(ui.PointerDataPacket packet) {
+    var wake = false;
+    var activeMotion = false;
+    for (final data in packet.data) {
+      if (data.kind != ui.PointerDeviceKind.touch) continue;
+      switch (data.change) {
+        case ui.PointerChange.down:
+          _rawTouchDevices.add(data.device);
+          wake = true;
+          activeMotion = true;
+        case ui.PointerChange.move:
+          if (data.physicalDeltaX != 0 || data.physicalDeltaY != 0) {
+            _rawTouchDevices.add(data.device);
+            wake = true;
+            activeMotion = true;
+          }
+        case ui.PointerChange.up:
+        case ui.PointerChange.cancel:
+        case ui.PointerChange.remove:
+          _rawTouchDevices.remove(data.device);
+          wake = true;
+        case ui.PointerChange.add:
+        case ui.PointerChange.hover:
+        case ui.PointerChange.panZoomStart:
+        case ui.PointerChange.panZoomUpdate:
+        case ui.PointerChange.panZoomEnd:
+          break;
+      }
+    }
+    if (_rawTouchDevices.isEmpty) {
+      _cancelFollowUp();
+    }
+    if (_highRefresh) {
+      if (wake) {
+        // Wake VSYNC immediately before GestureBinding._Resampler queues the
+        // packet so addPostFrameCallback samples at 90/120+ Hz instead of
+        // waiting on Flutter's 16.667 ms idle fallback timer.
+        binding.scheduleFrame();
+      }
+      if (activeMotion && _rawTouchDevices.isNotEmpty) {
+        // Reserve one follow-up frame while finger motion is arriving so a
+        // late hardware touch packet never stalls _Resampler or lets an LTPO
+        // panel dip mid-drag. Expires after a single frame once motion stops.
+        _scheduleFollowUp();
+      }
+    }
+    _previousPacketCallback?.call(packet);
+  }
 
   void _refresh() {
     final view = binding.platformDispatcher.implicitView;
     final refreshHz = view?.display.refreshRate ?? 60.0;
     final useResampling = shouldEnableFlutterTouchResampling(refreshHz);
     final offset = touchSamplingOffset(refreshHz);
-    _highRefresh = !useResampling;
+    _highRefresh = refreshHz.isFinite && refreshHz >= 75.0;
+    if (!_highRefresh) _cancelFollowUp();
     // A refresh-mode change during contact must not shift the sampling time
     // underneath a finger. Apply it once all touch contacts have ended.
-    if (_touches.isEmpty) {
+    if (_touches.isEmpty && _rawTouchDevices.isEmpty) {
       binding.resamplingEnabled = useResampling;
       binding.samplingOffset = offset;
       _pendingResampling = null;
@@ -74,13 +150,11 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
       final firstTouch = _touches.isEmpty;
       _touches.add(event.pointer);
       if (firstTouch && _highRefresh) {
-        // Wake VSYNC and LTPO refresh ramp on touch-down before the finger
-        // crosses kTouchSlop so the first drag frame lands at full rate.
         binding.scheduleFrame();
       }
     } else if (event is PointerUpEvent || event is PointerCancelEvent) {
       _touches.remove(event.pointer);
-      if (_touches.isEmpty) {
+      if (_touches.isEmpty && _rawTouchDevices.isEmpty) {
         if (_pendingResampling != null) {
           binding.resamplingEnabled = _pendingResampling!;
           _pendingResampling = null;
@@ -104,6 +178,8 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
       // Some devices terminate contact while the activity is suspended. Do
       // not let an undelivered up event pin an old display cadence forever.
       _touches.clear();
+      _rawTouchDevices.clear();
+      _cancelFollowUp();
       _pendingResampling = null;
       _pendingOffset = null;
     }
@@ -112,6 +188,13 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
   void dispose() {
     if (!_enabled || _disposed) return;
     _disposed = true;
+    _cancelFollowUp();
+    if (identical(
+      binding.platformDispatcher.onPointerDataPacket,
+      _onPointerDataPacket,
+    )) {
+      binding.platformDispatcher.onPointerDataPacket = _previousPacketCallback;
+    }
     binding.removeObserver(this);
     binding.pointerRouter.removeGlobalRoute(_pointer);
     binding.resamplingEnabled = _previousEnabled;
@@ -123,7 +206,8 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
 /// on Android by reserving the next vsync while drag deltas are arriving.
 /// Expires automatically after a single frame once the finger pauses or lifts.
 class HighRefreshDragPacer extends StatefulWidget {
-  const HighRefreshDragPacer({super.key, required this.child});
+  const HighRefreshDragPacer({super.key, this.axis, required this.child});
+  final Axis? axis;
   final Widget child;
 
   @override
@@ -145,6 +229,9 @@ class _HighRefreshDragPacerState extends State<HighRefreshDragPacer> {
 
   bool _handleScroll(ScrollNotification event) {
     if (!_isAndroid) return false;
+    if (widget.axis != null && event.metrics.axis != widget.axis) {
+      return false;
+    }
     final binding = WidgetsBinding.instance;
     final refreshHz =
         binding.platformDispatcher.implicitView?.display.refreshRate ?? 60.0;

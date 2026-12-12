@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'app_ui.dart';
+import 'touch_sampling.dart';
 import 'cover_thumbnail_cache.dart';
 import 'app_window_insets.dart';
 import 'app_search_field.dart';
@@ -574,16 +575,23 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                             onNotification: _filterContentAwareMetrics,
                             child: NotificationListener<ScrollNotification>(
                               onNotification: _filterContentAwareScroll,
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  for (var i = 0; i < _pageWidgets.length; i++)
-                                    if (i != _tab && i != _outgoingTab)
-                                      _tabPlane(i),
-                                  if (_outgoingTab case final outgoing?)
-                                    _tabPlane(outgoing),
-                                  _tabPlane(_tab),
-                                ],
+                              child: HighRefreshDragPacer(
+                                axis: Axis.vertical,
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    for (
+                                      var i = 0;
+                                      i < _pageWidgets.length;
+                                      i++
+                                    )
+                                      if (i != _tab && i != _outgoingTab)
+                                        _tabPlane(i),
+                                    if (_outgoingTab case final outgoing?)
+                                      _tabPlane(outgoing),
+                                    _tabPlane(_tab),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
