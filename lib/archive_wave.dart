@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data' show Float64List;
+import 'dart:typed_data' show Float32List;
 import 'dart:ui' as ui;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -76,6 +76,22 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   @visibleForTesting
   AnimationController get debugEntranceClock => _entrance;
 
+  static final _glowProgram = ui.FragmentProgram.fromAsset(
+    'shaders/cover_glow.frag',
+  );
+
+  Future<void> _loadGlow() async {
+    try {
+      final program = await _glowProgram;
+      if (!mounted) return;
+      _pose.glowProgram = program;
+      _pose.inkChanged();
+    } catch (error) {
+      // Unsupported backends retain the neutral gradient under each book.
+      debugPrint('Cover glow unavailable: $error');
+    }
+  }
+
   void _finishEntrance() {
     if (!_entrance.isCompleted) _entrance.value = 1;
   }
@@ -92,6 +108,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       _entrance,
       repeatFill: widget.repeatFill,
     );
+    unawaited(_loadGlow());
     _entrance.addListener(_pose.inkChanged);
     _active = ValueNotifier(initialIndex);
   }
@@ -1143,23 +1160,16 @@ class _LazyArchiveCover extends StatefulWidget {
 }
 
 class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
-  bool get _near {
-    final delta = (widget.index - widget.pose.focus.round()).abs();
-    if (widget.pose.poolCount <= 24) {
-      return delta <= widget.pose.edgeSlots + 2;
-    }
-    return delta <= 7;
-  }
-
-  bool get _warm {
-    if (_near) return true;
-    final delta = (widget.index - widget.pose.focus.round()).abs();
-    return delta <= 9;
-  }
+  // Keep the phone's buffer and expand it with the visible stack on tablets.
+  int get _radius => math.max(7, widget.pose.edgeSlots);
+  int get _delta => (widget.index - widget.pose.focus.round()).abs();
+  bool get _near => _delta <= _radius;
+  bool get _warm => _delta <= _radius + 2;
 
   bool get _focused => widget.pose.focus.round() == widget.index;
   late bool _lastNear, _lastFocused, _lastWarm;
   Object? _warming;
+  Widget? _face;
   ImageProvider<Object>? _reflectionProvider;
   ImageStream? _reflectionStream;
   ImageStreamListener? _reflectionListener;
@@ -1173,14 +1183,13 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
     _lastNear = _near;
     _lastFocused = _focused;
     _lastWarm = _warm;
-    widget.pose.addListener(_changed);
+    widget.pose.windowRevision.addListener(_changed);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _locale =
-        Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
+    _locale = Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
     _dpr = MediaQuery.devicePixelRatioOf(context);
     _prewarm();
     _syncReflection();
@@ -1246,30 +1255,26 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
 
   void _prewarm() {
     final book = widget.book;
-    if (_near ||
-        !_warm ||
-        book.coverUrl == null ||
-        !TickerMode.valuesOf(context).enabled) {
+    if (_near || !_warm || !TickerMode.valuesOf(context).enabled) {
       return;
     }
     final pixelRatio = novelCoverEffectivePixelRatio(
       widget.width,
       MediaQuery.devicePixelRatioOf(context),
     );
-    final width = novelCoverDecodeWidth(widget.width, pixelRatio);
-    final provider = novelCoverImageProvider(
+    final provider = novelDisplayCoverImageProvider(
       book,
       width: widget.width,
       pixelRatio: pixelRatio,
+      locale: _locale,
     );
     if (provider == null) return;
-    final key = (book.id, book.coverUrl, width);
-    if (_warming == key) return;
-    _warming = key;
+    if (_warming == provider) return;
+    _warming = provider;
     unawaited(() async {
       try {
-        if (!mounted || !_warm || _warming != key) return;
-        // Decode one detent before the face is mounted, at exactly the same
+        if (!mounted || !_warm || _warming != provider) return;
+        // Decode ahead of the visible window, at exactly the same
         // resolution/key as NovelCover. No extra image widgets or tickers.
         await precacheImage(provider, context, onError: (_, _) {});
       } catch (_) {
@@ -1281,9 +1286,10 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
   @override
   void didUpdateWidget(_LazyArchiveCover oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _face = null;
     if (oldWidget.pose != widget.pose) {
-      oldWidget.pose.removeListener(_changed);
-      widget.pose.addListener(_changed);
+      oldWidget.pose.windowRevision.removeListener(_changed);
+      widget.pose.windowRevision.addListener(_changed);
     }
     if (oldWidget.reflectionImage != widget.reflectionImage) {
       oldWidget.reflectionImage.value = null;
@@ -1309,6 +1315,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
     if (!nearChanged && _focused == _lastFocused) return;
     setState(() {
       _lastNear = _near;
+      if (!_lastNear) _face = null;
       _lastFocused = _focused;
     });
     if (nearChanged) _syncReflection();
@@ -1316,7 +1323,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
 
   @override
   void dispose() {
-    widget.pose.removeListener(_changed);
+    widget.pose.windowRevision.removeListener(_changed);
     _clearReflection();
     super.dispose();
   }
@@ -1340,7 +1347,8 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
                 // Hero for a plain cover would restart a partly loaded fade.
                 child: HeroMode(
                   enabled: _focused,
-                  child: NovelCover(
+                  // Focus changes only the Hero wrapper, not the decoded face.
+                  child: _face ??= NovelCover(
                     widget.book,
                     width: widget.width,
                     height: widget.height,
@@ -1437,6 +1445,17 @@ class _WavePose extends ChangeNotifier {
     if (_repeatFill == value) return;
     _repeatFill = value;
     revision++;
+  }
+
+  // Only the scene needs fractional scroll updates. Cover loading and Hero
+  // selection change at whole-slot boundaries, including wrap-around.
+  final windowRevision = ValueNotifier<int>(0);
+  ui.FragmentProgram? glowProgram;
+
+  @override
+  void dispose() {
+    windowRevision.dispose();
+    super.dispose();
   }
 
   int revision = 0;
@@ -1553,9 +1572,13 @@ class _WavePose extends ChangeNotifier {
     if (count < 2) next = 0;
     if (!repeatFill && count > 1) next = next.clamp(0, count - 1).toDouble();
     if ((logicalFocus - next).abs() < .000001) return;
+    final oldSlot = focus.round();
     logicalFocus = next;
     revision++;
-    if (notify) notifyListeners();
+    if (notify) {
+      if (oldSlot != focus.round()) windowRevision.value++;
+      notifyListeners();
+    }
   }
 
   double railY(int slot) {
@@ -1629,7 +1652,7 @@ class ArchiveShelfSceneRender extends RenderBox
   final _clipLayer = LayerHandle<ClipRectLayer>();
   int debugLayoutCount = 0;
 
-  /// Retained for test compatibility; replaced by zero-saveLayer center reflection.
+  /// Retained for test compatibility. Each book now owns its glow.
   @visibleForTesting
   int debugFloorShaderBuildCount = 0;
 
@@ -1671,6 +1694,14 @@ class ArchiveShelfSceneRender extends RenderBox
     return occluded ? mask : null;
   }
 
+  // Isolate per-frame shelf transforms from the title, buttons and glass
+  // around them. Include the lateral bleed in this layer's culling bounds.
+  @override
+  bool get isRepaintBoundary => true;
+
+  @override
+  Rect get paintBounds => _viewport;
+
   Rect get _viewport =>
       Rect.fromLTRB(-_bleed, 0, size.width + _bleed, size.height);
   Offset _offset(int i) => Offset(
@@ -1687,9 +1718,10 @@ class ArchiveShelfSceneRender extends RenderBox
     final halfSpan = _pose.edgeSlots + 1;
     final minSlot = math.max(0, _pose.focus.floor() - halfSpan);
     final maxSlot = math.min(_boxes.length - 1, _pose.focus.ceil() + halfSpan);
+    final viewport = _viewport;
     final slots = <int>[
       for (var i = minSlot; i <= maxSlot; i++)
-        if (_viewport.overlaps(_boxes[i].paintBounds.shift(_offset(i)))) i,
+        if (viewport.overlaps(_boxes[i].paintBounds.shift(_offset(i)))) i,
     ];
     final focus = _pose.focus;
     // Draw farthest flanking covers first and the centered cover last.
@@ -1792,14 +1824,26 @@ class ArchiveShelfSceneRender extends RenderBox
 
   @override
   void paint(PaintingContext context, Offset offset) {
+    // The volumes are direct non-boundary children. A scene repaint draws
+    // every visible transform without dirtying the entire offscreen pool.
     final visible = _visible;
     _clipLayer.layer = context.pushClipRect(
       needsCompositing,
       offset,
       _viewport,
       (context, offset) {
+        // Paint the entire floor first so a spreading glow never washes over
+        // another book. Share the same projected origin with the cover pass.
+        final entrance = Curves.easeOut.transform(_pose.entrance.value);
         for (final i in visible) {
-          context.paintChild(_boxes[i], offset + _offset(i));
+          final book = _boxes[i] as ArchiveBoxDepthRender;
+          final data = book.parentData! as _ShelfParentData;
+          data.offset = _offset(i);
+          book._paintGlow(context.canvas, offset + data.offset, entrance);
+        }
+        for (final i in visible) {
+          final data = _boxes[i].parentData! as _ShelfParentData;
+          context.paintChild(_boxes[i], offset + data.offset);
         }
       },
       oldLayer: _clipLayer.layer,
@@ -1831,6 +1875,13 @@ class ArchiveShelfSceneRender extends RenderBox
 
   @override
   Rect describeApproximatePaintClip(RenderObject child) => _viewport;
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    for (final i in _visible.reversed) {
+      visitor(_boxes[i]);
+    }
+  }
 
   @override
   void dispose() {
@@ -1894,8 +1945,7 @@ class _BookVolume extends MultiChildRenderObjectWidget {
   );
 }
 
-/// Projects a single hardcover book (cover, 3D spine/pages, and zero-gap
-/// perspective reflection) into the Cover Flow plane with zero `saveLayer`.
+/// Projects a hardcover and its shallow pool of light without a saveLayer.
 class ArchiveBoxDepthRender extends RenderBox
     with ContainerRenderObjectMixin<RenderBox, _ShelfParentData> {
   ArchiveBoxDepthRender._(
@@ -1920,8 +1970,14 @@ class ArchiveBoxDepthRender extends RenderBox
   VoidCallback _onTap;
   final _spineLayer = LayerHandle<TransformLayer>();
   final _coverLayer = LayerHandle<TransformLayer>();
-  ui.ImageShader? _reflectionShader;
-  ui.Image? _reflectionShaderImage;
+  ui.FragmentShader? _glowShader;
+  final _glowPaint = Paint();
+  Paint? _neutralGlow;
+  Paint? _leftShade, _rightShade;
+  Paint? _focusShadow;
+  final _edgeShade = Paint();
+  late RRect _pages, _back;
+  late Float32List _pageLines;
   int debugLayoutCount = 0;
 
   @visibleForTesting
@@ -1931,6 +1987,7 @@ class ArchiveBoxDepthRender extends RenderBox
   @visibleForTesting
   int debugGeometryCount = 0;
   int _geometryRevision = -1;
+  double? _resolvedDistance;
   Matrix4? _resolvedCover;
   Matrix4? _resolvedSide;
   Rect? _resolvedBounds;
@@ -1945,32 +2002,63 @@ class ArchiveBoxDepthRender extends RenderBox
   Matrix4 get debugSpineTransform => (_resolvedSide ?? _coverTransform).clone();
   double get debugFootprint => _cover;
 
-  static const _reflectionHeight = 25.0;
-  static const _reflectionIndices = <int>[0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4];
-  static final _identityMatrix = Float64List.fromList(const <double>[
-    1, 0, 0, 0,
-    0, 1, 0, 0,
-    0, 0, 1, 0,
-    0, 0, 0, 1,
-  ]);
+  // Extend just beyond the corners and keep the arc proportional to the book.
+  double get _glowRadius => _cover * .54;
+  double get _glowHeight => _cover * .08;
+  Rect get _glowRect =>
+      Rect.fromLTWH(_cover / 2 - _glowRadius, 0, 2 * _glowRadius, _glowHeight);
+  double get _glowTop => _height - .5;
   static const _hardcoverRadius = BorderRadius.only(
     topLeft: Radius.circular(2.0),
     bottomLeft: Radius.circular(2.0),
     topRight: Radius.circular(4.5),
     bottomRight: Radius.circular(4.5),
   );
-  static const _reflectionTopClip = BorderRadius.only(
-    topLeft: Radius.circular(2.0),
-    topRight: Radius.circular(4.5),
-  );
-
   void _ensurePagePaints() {
     if (_pagesFillPaint != null) return;
+    const radius = Radius.circular(1.8);
+    final backWidth = (_spine * 0.13).clamp(1.8, 2.4);
+    _pages = RRect.fromRectAndCorners(
+      Rect.fromLTWH(0, 0.8, _spine, _height - 1.6),
+      topRight: radius,
+      bottomRight: radius,
+    );
+    _back = RRect.fromRectAndCorners(
+      Rect.fromLTRB(_spine - backWidth, 0.4, _spine, _height - 0.4),
+      topRight: radius,
+      bottomRight: radius,
+    );
     _pagesFillPaint = Paint()
-      ..color = _dark ? const Color(0xFFC8CDD6) : const Color(0xFFF8F9FB);
+      ..shader = ui.Gradient.linear(
+        Offset.zero,
+        Offset(_spine - backWidth, 0),
+        _dark
+            ? const [
+                Color(0xFF88898E),
+                Color(0xFFC9C7C3),
+                Color(0xFFDEDBD4),
+                Color(0xFFAAA9AA),
+              ]
+            : const [
+                Color(0xFFB7B5B1),
+                Color(0xFFF2EEE7),
+                Color(0xFFFFFCF5),
+                Color(0xFFD6D2CC),
+              ],
+        const [0, .31, .74, 1],
+      );
     _pageLinePaint = Paint()
-      ..color = _dark ? const Color(0x220F131A) : const Color(0x181E293B)
-      ..strokeWidth = 0.6;
+      ..color = _dark ? const Color(0x240F131A) : const Color(0x201E293B)
+      ..strokeWidth = 0.5;
+    final step = (_spine - backWidth - 2) / 6;
+    _pageLines = Float32List.fromList([
+      for (var i = 1; i <= 5; i++) ...[
+        2 + step * i,
+        1.4,
+        2 + step * i,
+        _height - 1.4,
+      ],
+    ]);
     _backCoverEdgePaint = Paint()
       ..color = _dark ? const Color(0xFF1D1F24) : const Color(0xFF23262C);
     debugTopShaderBuildCount++;
@@ -1979,17 +2067,21 @@ class ArchiveBoxDepthRender extends RenderBox
   void _ensureGeometry() {
     if (_geometryRevision == _pose.revision && _resolvedCover != null) return;
     _geometryRevision = _pose.revision;
+    // Beyond five slots both angle and scale are constant. The parent still
+    // moves each book along the rail independently of its local transform.
+    final d = _distance.clamp(-5.0, 5.0);
+    if (_resolvedCover != null && _resolvedDistance == d) return;
+    _resolvedDistance = d;
     debugGeometryCount++;
-    final d = _distance;
     final matrix = ArchiveShelfGeometry.coverFlowTransform(_cover, _height, d);
     _resolvedCover = matrix;
     var bounds = MatrixUtils.transformRect(
       matrix,
       Rect.fromLTWH(0, 0, _cover, _height),
     );
-    var paintRect = MatrixUtils.transformRect(
+    final glowBounds = MatrixUtils.transformRect(
       matrix,
-      Rect.fromLTWH(0, 0, _cover, _height + _reflectionHeight),
+      _glowRect.translate(0, _glowTop),
     );
     if (d.abs() > 0.015) {
       final sideMatrix = d < 0
@@ -2001,19 +2093,11 @@ class ArchiveBoxDepthRender extends RenderBox
         Rect.fromLTWH(0, 0, _spine, _height),
       );
       bounds = bounds.expandToInclude(sideBounds);
-      paintRect = paintRect.expandToInclude(
-        d < 0
-            ? MatrixUtils.transformRect(
-                sideMatrix,
-                Rect.fromLTWH(0, 0, _spine, _height + _reflectionHeight),
-              )
-            : sideBounds,
-      );
     } else {
       _resolvedSide = null;
     }
     _resolvedBounds = bounds;
-    _resolvedPaintBounds = paintRect;
+    _resolvedPaintBounds = bounds.expandToInclude(glowBounds);
   }
 
   Matrix4 get _coverTransform {
@@ -2066,23 +2150,32 @@ class ArchiveBoxDepthRender extends RenderBox
     _resolvedSide = null;
     _resolvedBounds = null;
     _resolvedPaintBounds = null;
+    if (_cover != cover ||
+        _height != height ||
+        _dark != dark ||
+        _reflectionImage != reflectionImage) {
+      _neutralGlow = null;
+      _disposeGlow();
+    }
     if (_spine != spine || _height != height || _dark != dark) {
       _pagesFillPaint = null;
       _pageLinePaint = null;
       _backCoverEdgePaint = null;
     }
     if (_pose != pose) {
-      if (attached) _pose.removeListener(_changed);
+      if (attached) {
+        _pose.windowRevision.removeListener(markNeedsSemanticsUpdate);
+      }
       _pose = pose;
-      if (attached) _pose.addListener(_changed);
+      if (attached) _pose.windowRevision.addListener(markNeedsSemanticsUpdate);
     }
     if (_reflectionImage != reflectionImage) {
       if (attached) _reflectionImage.removeListener(_onReflectionChanged);
       _reflectionImage = reflectionImage;
       if (attached) _reflectionImage.addListener(_onReflectionChanged);
-      _disposeReflectionShader();
     }
     if (_spine != spine || _cover != cover || _height != height) {
+      _leftShade = _rightShade = _focusShadow = null;
       _spine = spine;
       _cover = cover;
       _height = height;
@@ -2097,32 +2190,14 @@ class ArchiveBoxDepthRender extends RenderBox
   }
 
   void _onReflectionChanged() {
-    if (!identical(_reflectionShaderImage, _reflectionImage.value)) {
-      _disposeReflectionShader();
-    }
+    _disposeGlow();
     markNeedsPaint();
   }
 
-  void _disposeReflectionShader() {
-    _reflectionShader?.dispose();
-    _reflectionShader = null;
-    _reflectionShaderImage = null;
-  }
-
-  ui.ImageShader? _shaderForReflection(ui.Image? image) {
-    if (image == null) return null;
-    if (_reflectionShader != null && identical(_reflectionShaderImage, image)) {
-      return _reflectionShader;
-    }
-    _reflectionShader?.dispose();
-    _reflectionShaderImage = image;
-    return _reflectionShader = ui.ImageShader(
-      image,
-      TileMode.clamp,
-      TileMode.clamp,
-      _identityMatrix,
-      filterQuality: FilterQuality.low,
-    );
+  void _disposeGlow() {
+    _glowPaint.shader = null;
+    _glowShader?.dispose();
+    _glowShader = null;
   }
 
   void _changed() {
@@ -2133,15 +2208,15 @@ class ArchiveBoxDepthRender extends RenderBox
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    _pose.addListener(_changed);
+    _pose.windowRevision.addListener(markNeedsSemanticsUpdate);
     _reflectionImage.addListener(_onReflectionChanged);
   }
 
   @override
   void detach() {
-    _pose.removeListener(_changed);
+    _pose.windowRevision.removeListener(markNeedsSemanticsUpdate);
     _reflectionImage.removeListener(_onReflectionChanged);
-    _disposeReflectionShader();
+    _disposeGlow();
     _spineLayer.layer = null;
     _coverLayer.layer = null;
     super.detach();
@@ -2159,218 +2234,124 @@ class ArchiveBoxDepthRender extends RenderBox
     final sideMatrix = _resolvedSide;
     if (sideMatrix == null) return;
     _ensurePagePaints();
-    final shadeAlpha = ArchiveShelfGeometry.coverFlowShadeAlpha(
-      d,
-      dark: _dark,
-    );
+    final shadeAlpha = ArchiveShelfGeometry.coverFlowShadeAlpha(d, dark: _dark);
     canvas.save();
     canvas.translate(offset.dx, offset.dy);
     canvas.transform(sideMatrix.storage);
-    // Clean, seamless pale-grey page block aligned to the cover's 4.5px corner
-    // curve (0.8px inset at x = cover - 2.0), textured with subtle paper-sheet
-    // hairlines and terminated by a slim dark trailing hardcover back board.
-    final pageRect = Rect.fromLTWH(0.0, 0.8, _spine, _height - 1.6);
-    final pageRRect = RRect.fromRectAndCorners(
-      pageRect,
-      topRight: const Radius.circular(1.8),
-      bottomRight: const Radius.circular(1.8),
-    );
-    canvas.drawRRect(pageRRect, _pagesFillPaint!);
-    final backW = (_spine * 0.13).clamp(1.8, 2.4);
-    const visibleStart = 2.0;
-    final visibleWidth = _spine - backW - visibleStart;
-    if (visibleWidth > 4.0) {
-      const lineCount = 5;
-      final step = visibleWidth / (lineCount + 1);
-      for (var i = 1; i <= lineCount; i++) {
-        final x = visibleStart + step * i;
-        canvas.drawLine(
-          Offset(x, 1.4),
-          Offset(x, _height - 1.4),
-          _pageLinePaint!,
-        );
-      }
-    }
-    final backRRect = RRect.fromRectAndCorners(
-      Rect.fromLTRB(_spine - backW, 0.4, _spine, _height - 0.4),
-      topRight: const Radius.circular(1.8),
-      bottomRight: const Radius.circular(1.8),
-    );
-    canvas.drawRRect(backRRect, _backCoverEdgePaint!);
+    canvas.drawRRect(_pages, _pagesFillPaint!);
+    canvas.drawRawPoints(ui.PointMode.lines, _pageLines, _pageLinePaint!);
+    canvas.drawRRect(_back, _backCoverEdgePaint!);
     if (shadeAlpha > 0.004) {
-      canvas.drawRRect(
-        pageRRect,
-        Paint()..color = Color.fromRGBO(0, 0, 0, shadeAlpha * 0.42),
+      _edgeShade.color = Color.fromRGBO(0, 0, 0, shadeAlpha * 0.42);
+      canvas.drawRRect(_pages, _edgeShade);
+    }
+    canvas.restore();
+  }
+
+  void _paintGlow(Canvas canvas, Offset offset, double entrance) {
+    if (entrance <= 0) return;
+    final depth = ArchiveShelfGeometry.coverFlowFlankFactor(_distance);
+    final opacity = (_dark ? .14 : .09) * (1 - .60 * depth) * entrance;
+    final image = _reflectionImage.value;
+    final program = _pose.glowProgram;
+    canvas
+      ..save()
+      ..translate(offset.dx, offset.dy)
+      ..transform(_coverTransform.storage)
+      ..translate(_cover / 2, _glowTop)
+      ..scale(_glowRadius, _glowHeight);
+    const bounds = Rect.fromLTRB(-1, 0, 1, 1);
+    if (image != null && program != null) {
+      // Only opacity changes while scrolling. Retain the texture binding.
+      if (_glowShader == null) {
+        // Match the centered BoxFit.cover crop of the actual book face.
+        final source = Size(image.width.toDouble(), image.height.toDouble());
+        final crop = applyBoxFit(
+          BoxFit.cover,
+          source,
+          Size(_cover, _height),
+        ).source;
+        _glowShader = program.fragmentShader()
+          ..setFloat(0, _dark ? 1 : 0)
+          ..setFloat(2, crop.width / source.width)
+          ..setFloat(3, crop.height / source.height)
+          ..setFloat(4, _glowRadius / _cover)
+          ..setImageSampler(0, image, filterQuality: FilterQuality.low);
+        _glowPaint.shader = _glowShader;
+      }
+      _glowShader!.setFloat(1, opacity);
+      canvas.drawRect(bounds, _glowPaint);
+    } else {
+      final paint = _neutralGlow ??= Paint()
+        ..shader = ui.Gradient.radial(
+          Offset.zero, 1,
+          _dark
+              ? const [Color(0x66828BA0), Color(0x52828BA0), Color(0x00828BA0)]
+              : const [Color(0x66283345), Color(0x52283345), Color(0x00283345)],
+          const [0, .68, 1],
+        );
+      paint.color = Color.fromRGBO(255, 255, 255, opacity);
+      canvas.drawRect(bounds, paint);
+    }
+    canvas.restore();
+  }
+
+  Paint _wingShade(bool left) {
+    final edge = Offset(_cover, 0);
+    return Paint()
+      ..shader = ui.Gradient.linear(
+        left ? edge : Offset.zero,
+        left ? Offset.zero : edge,
+        const [
+          Color(0xFF000000),
+          Color(0xCA050713),
+          Color(0x46060810),
+          Color(0x18FFFFFF),
+        ],
+        const [0, .26, .92, 1],
       );
-    }
-    canvas.restore();
   }
 
-  void _paintSideReflection(
-    Canvas canvas,
-    Offset offset,
-    double d,
-    double peakAlpha,
-  ) {
-    final sideMatrix = _resolvedSide;
-    if (sideMatrix == null || d >= -0.015 || peakAlpha <= 0.004) return;
-    canvas.save();
-    canvas.translate(offset.dx, offset.dy);
-    canvas.transform(sideMatrix.storage);
-    final rect = Rect.fromLTWH(
-      0,
-      _height - 0.5,
-      math.max(0.0, _spine - 0.6),
-      _reflectionHeight,
-    );
-    final base = _dark ? const Color(0xFF1F2127) : const Color(0xFF23262C);
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            base.withValues(alpha: peakAlpha * 0.90),
-            base.withValues(alpha: peakAlpha * 0.25),
-            base.withValues(alpha: 0.0),
-          ],
-          stops: const [0.0, 0.42, 1.0],
-        ).createShader(rect),
-    );
-    canvas.restore();
-  }
-
-  void _paintCoverReflection(
-    Canvas canvas,
-    Offset offset,
-    Matrix4 matrix,
-    double peakAlpha,
-  ) {
-    final img = _reflectionImage.value;
-    if (img == null || img.width <= 0 || img.height <= 0 || peakAlpha <= 0.004) {
-      return;
-    }
-    final imgShader = _shaderForReflection(img);
-    if (imgShader == null) return;
-
-    // Sample the bottom 25dp strip matching NovelCover's BoxFit.cover layout
-    // and draw it flipped at y = _height - 0.3 directly inside the cover's 3D
-    // perspective matrix so there is zero gap on center and flanking books.
-    final iw = img.width.toDouble();
-    final ih = img.height.toDouble();
-    final fitScale = math.max(_cover / iw, _height / ih);
-    final fitDx = (_cover - iw * fitScale) * 0.5;
-    final fitDy = (_height - ih * fitScale) * 0.5;
-    final u0 = (-fitDx / fitScale).clamp(0.0, iw);
-    final u1 = ((_cover - fitDx) / fitScale).clamp(0.0, iw);
-    final vBottom = ((_height - fitDy) / fitScale).clamp(0.0, ih);
-    final vTop = ((_height - _reflectionHeight - fitDy) / fitScale).clamp(
-      0.0,
-      ih,
-    );
-    const midFrac = 0.42;
-    final vMid = vBottom + (vTop - vBottom) * midFrac;
-    final y0 = _height - 0.3;
-    final yMid = y0 + _reflectionHeight * midFrac;
-    final y1 = y0 + _reflectionHeight;
-
-    final topColor = Color.fromRGBO(255, 255, 255, peakAlpha);
-    final midColor = Color.fromRGBO(255, 255, 255, peakAlpha * 0.28);
-    const botColor = Color.fromRGBO(255, 255, 255, 0.0);
-
-    final vertices = ui.Vertices(
-      ui.VertexMode.triangles,
-      <Offset>[
-        Offset(0, y0),
-        Offset(_cover, y0),
-        Offset(0, yMid),
-        Offset(_cover, yMid),
-        Offset(0, y1),
-        Offset(_cover, y1),
+  // Two soft contact shadows in one local gradient. The cover hides the
+  // middle, avoiding a blurred mask on each frame of the handover.
+  Paint _buildFocusShadow() => Paint()
+    ..shader = ui.Gradient.linear(
+      const Offset(-16, 0),
+      Offset(_cover + 16, 0),
+      const [
+        Color(0x00000000),
+        Color(0x44000000),
+        Color(0xFF000000),
+        Color(0xFF000000),
+        Color(0x44000000),
+        Color(0x00000000),
       ],
-      textureCoordinates: <Offset>[
-        Offset(u0, vBottom),
-        Offset(u1, vBottom),
-        Offset(u0, vMid),
-        Offset(u1, vMid),
-        Offset(u0, vTop),
-        Offset(u1, vTop),
-      ],
-      colors: <Color>[
-        topColor,
-        topColor,
-        midColor,
-        midColor,
-        botColor,
-        botColor,
-      ],
-      indices: _reflectionIndices,
+      const [0, .055, .11, .89, .945, 1],
     );
-
-    canvas.save();
-    canvas.translate(offset.dx, offset.dy);
-    canvas.transform(matrix.storage);
-    canvas.clipRRect(
-      _reflectionTopClip.toRRect(Rect.fromLTWH(0, y0, _cover, _reflectionHeight)),
-      doAntiAlias: false,
-    );
-    try {
-      canvas.drawVertices(
-        vertices,
-        BlendMode.modulate,
-        Paint()
-          ..shader = imgShader
-          ..filterQuality = FilterQuality.low,
-      );
-    } finally {
-      vertices.dispose();
-    }
-    canvas.restore();
-  }
 
   @override
   void paint(PaintingContext context, Offset offset) {
     final matrix = _coverTransform;
     final d = _distance;
     final absD = d.abs();
-    final shadeAlpha = ArchiveShelfGeometry.coverFlowShadeAlpha(
-      d,
-      dark: _dark,
-    );
-    final entrance = Curves.easeOut.transform(
-      _pose.entrance.value.clamp(0.0, 1.0),
-    );
-    final reflectionPeak =
-        (_dark ? 0.28 : 0.22) *
-        (1.0 - shadeAlpha * 0.85).clamp(0.35, 1.0) *
-        entrance;
-
-    // Paint a single crisp separation shadow behind the centered hero book so
-    // it visibly floats in front of the flanking wings (only 1 blur per frame),
-    // kept vertically tight so it never muddies the zero-gap reflection below.
-    if (absD < 0.72) {
-      final elevation = 1.0 - (absD / 0.72);
-      final shadowAlpha = (_dark ? 0.46 : 0.20) * elevation * elevation;
-      final shadowCanvas = context.canvas;
-      shadowCanvas.save();
-      shadowCanvas.translate(offset.dx, offset.dy);
-      shadowCanvas.transform(matrix.storage);
-      shadowCanvas.drawRRect(
-        _hardcoverRadius.toRRect(Rect.fromLTWH(0, 1.5, _cover, _height - 1.5)),
-        Paint()
-          ..color = (_dark ? const Color(0xFF000000) : const Color(0xFF142033))
-              .withValues(alpha: shadowAlpha)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12.0),
-      );
-      shadowCanvas.restore();
-    }
-
-    // Zero-gap 3D reflections drawn directly inside the book's exact perspective
-    // matrices BEFORE compositing the book itself (zero saveLayer / ShaderMask).
-    if (reflectionPeak > 0.004) {
-      _paintSideReflection(context.canvas, offset, d, reflectionPeak);
-      _paintCoverReflection(context.canvas, offset, matrix, reflectionPeak);
+    final shadeAlpha = ArchiveShelfGeometry.coverFlowShadeAlpha(d, dark: _dark);
+    if (absD < 0.8) {
+      final elevation =
+          1.0 - ArchiveShelfGeometry.coverFlowFlankFactor(absD / .8);
+      final shadow = _focusShadow ??= _buildFocusShadow();
+      shadow.color = Color.fromRGBO(0, 0, 0, (_dark ? .52 : .24) * elevation);
+      context.canvas
+        ..save()
+        ..translate(offset.dx, offset.dy)
+        ..transform(matrix.storage)
+        ..drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(-16, 3, _cover + 32, _height - 6),
+            const Radius.elliptical(16, 38),
+          ),
+          shadow,
+        )
+        ..restore();
     }
 
     // Left wing: composite the real titled spine widget in 3D perspective.
@@ -2386,7 +2367,7 @@ class ArchiveBoxDepthRender extends RenderBox
             final rect = offset & Size(_spine, _height);
             context.canvas.drawRect(
               rect,
-              Paint()..color = Color.fromRGBO(0, 0, 0, shadeAlpha * 0.45),
+              _edgeShade..color = Color.fromRGBO(0, 0, 0, shadeAlpha * 0.45),
             );
           }
         },
@@ -2406,28 +2387,18 @@ class ArchiveBoxDepthRender extends RenderBox
       (context, offset) {
         context.paintChild(lastChild!, offset);
         if (shadeAlpha > 0.004) {
-          final rect = offset & Size(_cover, _height);
-          // Directional ambient occlusion: inner edge tucked behind the center
-          // book receives stronger shade while the outer edge catches light.
-          final innerAlpha = (shadeAlpha * 1.45).clamp(0.0, 0.62);
-          final outerAlpha = (shadeAlpha * 0.40).clamp(0.0, 0.30);
-          final gradient = LinearGradient(
-            begin: Alignment.centerLeft,
-            end: Alignment.centerRight,
-            colors: d < 0
-                ? [
-                    Color.fromRGBO(0, 0, 0, outerAlpha),
-                    Color.fromRGBO(0, 0, 0, innerAlpha),
-                  ]
-                : [
-                    Color.fromRGBO(0, 0, 0, innerAlpha),
-                    Color.fromRGBO(0, 0, 0, outerAlpha),
-                  ],
-          );
-          context.canvas.drawRRect(
-            _hardcoverRadius.toRRect(rect),
-            Paint()..shader = gradient.createShader(rect),
-          );
+          final shade = d < 0
+              ? (_leftShade ??= _wingShade(true))
+              : (_rightShade ??= _wingShade(false));
+          shade.color = Color.fromRGBO(255, 255, 255, shadeAlpha * 1.55);
+          context.canvas
+            ..save()
+            ..translate(offset.dx, offset.dy)
+            ..drawRRect(
+              _hardcoverRadius.toRRect(Rect.fromLTWH(0, 0, _cover, _height)),
+              shade,
+            )
+            ..restore();
         }
       },
       oldLayer: _coverLayer.layer,
@@ -2442,8 +2413,8 @@ class ArchiveBoxDepthRender extends RenderBox
         hitTest: (result, position) =>
             lastChild!.hitTest(result, position: position),
       ) ||
-      (_distance < -0.015 &&
-          _resolvedSide != null &&
+      // The painted page edge shares the spine's size and tap handler.
+      (_resolvedSide != null &&
           result.addWithPaintTransform(
             transform: _resolvedSide!,
             position: position,
@@ -2462,10 +2433,14 @@ class ArchiveBoxDepthRender extends RenderBox
   }
 
   @override
-  void applyPaintTransform(RenderBox child, Matrix4 transform) =>
-      transform.multiply(
-        child == firstChild ? (_resolvedSide ?? _coverTransform) : _coverTransform,
-      );
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    _ensureGeometry();
+    transform.multiply(
+      child == firstChild
+          ? (_resolvedSide ?? _coverTransform)
+          : _coverTransform,
+    );
+  }
 
   @override
   Rect get paintBounds {
@@ -2493,7 +2468,7 @@ class ArchiveBoxDepthRender extends RenderBox
 
   @override
   void dispose() {
-    _disposeReflectionShader();
+    _disposeGlow();
     _spineLayer.layer = null;
     _coverLayer.layer = null;
     super.dispose();

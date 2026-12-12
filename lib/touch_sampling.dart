@@ -42,7 +42,7 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
     binding.addObserver(this);
     binding.pointerRouter.addGlobalRoute(_pointer);
     _previousPacketCallback = binding.platformDispatcher.onPointerDataPacket;
-    binding.platformDispatcher.onPointerDataPacket = _onPointerDataPacket;
+    binding.platformDispatcher.onPointerDataPacket = _packetHandler;
   }
 
   final WidgetsBinding binding;
@@ -52,6 +52,7 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
   final Set<int> _touches = {};
   final Set<int> _rawTouchDevices = {};
   ui.PointerDataPacketCallback? _previousPacketCallback;
+  late final ui.PointerDataPacketCallback _packetHandler = _onPointerDataPacket;
   int? _followUpFrame;
   bool _highRefresh = false;
   bool? _pendingResampling;
@@ -76,6 +77,10 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
   }
 
   void _onPointerDataPacket(ui.PointerDataPacket packet) {
+    if (_disposed) {
+      _previousPacketCallback?.call(packet);
+      return;
+    }
     var wake = false;
     var activeMotion = false;
     for (final data in packet.data) {
@@ -191,7 +196,7 @@ class TouchSamplingPolicy with WidgetsBindingObserver {
     _cancelFollowUp();
     if (identical(
       binding.platformDispatcher.onPointerDataPacket,
-      _onPointerDataPacket,
+      _packetHandler,
     )) {
       binding.platformDispatcher.onPointerDataPacket = _previousPacketCallback;
     }
