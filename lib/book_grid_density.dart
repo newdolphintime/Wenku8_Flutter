@@ -68,19 +68,23 @@ class BookGridViewport {
        authorHeight = textScaler.scale(12) * 1.4,
        progressHeight = textScaler.scale(12) * 1.4,
        minimumCellWidth = math.max(56.0, textScaler.scale(14) * 4),
-       retryHeight = math.max(48.0, textScaler.scale(12) * 1.4 + 16),
+       retryHeight = math.max(30.0, textScaler.scale(12) * 1.4 + 8),
        statusHeight = textScaler.scale(12) * 1.4 * 2 + 8;
 
-  static const gap = 16.0, coverAspectRatio = 30 / 41;
+  static const gap = 16.0, twoColumnGap = 21.0, coverAspectRatio = 30 / 41;
+  static const mediumCoverScale = 0.80;
+  static const _pageHorizontalPadding = 24.0;
+  static double gapForColumns(int columns) =>
+      columns == 2 ? twoColumnGap : gap;
   // Cover artwork and the metadata action lane have separate hit areas.
   static const minimumCoverWidth = 48.0;
   final double width, height;
   final double titleHeight, authorHeight, progressHeight, minimumCellWidth;
   final double retryHeight, statusHeight;
-  double get footerHeight => math.max(48.0, progressHeight);
+  double get footerHeight => math.max(32.0, progressHeight + 10);
   double get metadataHeight => math.max(
-    10 + titleHeight + 2 + footerHeight,
-    10 + titleHeight + 4 + retryHeight,
+    9 + titleHeight + 2 + footerHeight,
+    9 + titleHeight + 4 + retryHeight,
   );
   double get minimumRowHeight =>
       metadataHeight + minimumCoverWidth / coverAspectRatio;
@@ -153,13 +157,40 @@ class BookGridGeometry {
   bool get fixed => effective != null || responsiveColumns != null;
   bool get adjusted =>
       requested.size == null && !requested.automatic && requested != effective;
-  double get cellWidth =>
-      (viewport.width - (columns! - 1) * BookGridViewport.gap) / columns!;
+  bool get _isMediumSized =>
+      requested.size == BookGridSize.medium &&
+      responsiveColumns != null &&
+      columns! >= 2;
+  double get _baseColumnGap => BookGridViewport.gapForColumns(columns!);
+  double get cellWidth {
+    final base = (viewport.width - (columns! - 1) * _baseColumnGap) / columns!;
+    if (!_isMediumSized) return base;
+    return math.max(
+      viewport.minimumCellWidth,
+      base * BookGridViewport.mediumCoverScale,
+    );
+  }
+
+  double get columnGap {
+    if (!_isMediumSized) return _baseColumnGap;
+    final free = math.max(0.0, viewport.width - columns! * cellWidth);
+    final equal =
+        (free + BookGridViewport._pageHorizontalPadding * 2) / (columns! + 1);
+    return math.min(equal, free / (columns! - 1));
+  }
+
+  double get horizontalInset {
+    if (!_isMediumSized) return 0.0;
+    final remaining =
+        viewport.width - columns! * cellWidth - (columns! - 1) * columnGap;
+    return math.max(0.0, remaining * 0.5);
+  }
+
   double get rowHeight => responsiveColumns != null
       ? viewport.metadataHeight + cellWidth / BookGridViewport.coverAspectRatio
       : (viewport.height -
                 viewport.statusHeight -
-                (effective!.rows - 1) * BookGridViewport.gap) /
+                (effective!.rows - 1) * columnGap) /
             effective!.rows;
   double get coverWidth => math.min(
     cellWidth,

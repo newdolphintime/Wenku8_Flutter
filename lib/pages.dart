@@ -1321,6 +1321,8 @@ class DiscoverPage extends StatelessWidget {
                   gridDensity: state.discoveryGridDensity,
                   gridBottomInset: DockLayout.scrollPaddingOf(context),
                   itemCount: books.length - rowOffset,
+                  itemAspectRatio: (index) =>
+                      novelCoverAspectRatio(books[index + rowOffset]),
                   itemBuilder: (context, index) {
                     final book = books[index + rowOffset];
                     return LoadedContentItem(
@@ -1851,11 +1853,14 @@ class NovelRow extends StatelessWidget {
               Semantics(
                 label: novel.title,
                 image: true,
-                child: NovelCover(
-                  novel,
-                  width: 56,
-                  height: 76,
-                  heroTag: coverHeroTag,
+                child: ValueListenableBuilder<int>(
+                  valueListenable: CoverThumbnailCache.aspectRatioChanges,
+                  builder: (_, _, _) => NovelCover(
+                    novel,
+                    width: 56,
+                    height: coverHeightFor(56, novelCoverAspectRatio(novel)),
+                    heroTag: coverHeroTag,
+                  ),
                 ),
               ),
               if (sourceLabel != null)
@@ -2477,6 +2482,14 @@ class _ShelfPageState extends State<ShelfPage>
                           controller: primaryScroll,
                         ),
                         leadingCount: 1 + previewRows,
+                        itemAspectRatio: saved.isEmpty
+                            ? null
+                            : (index) {
+                                final book = _known(saved[index]);
+                                return book == null
+                                    ? defaultCoverAspectRatio
+                                    : novelCoverAspectRatio(book);
+                              },
                   padding: EdgeInsets.fromLTRB(
                     24,
                     MediaQuery.paddingOf(context).top +
@@ -4453,6 +4466,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     super.initState();
     state.readerSettingsChanges.addListener(_catalogueSettingsChanged);
     _localStore?.addListener(_localStoreChanged);
+    CoverThumbnailCache.aspectRatioChanges.addListener(_localStoreChanged);
     _catalogueOrder.addStatusListener((status) {
       if (status == AnimationStatus.completed &&
           _directoryReflow.active &&
@@ -4615,6 +4629,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   void dispose() {
     state.readerSettingsChanges.removeListener(_catalogueSettingsChanged);
     _localStore?.removeListener(_localStoreChanged);
+    CoverThumbnailCache.aspectRatioChanges.removeListener(_localStoreChanged);
     _routeAnimation?.removeStatusListener(_routeChanged);
     _intro.dispose();
     _contentIntro.dispose();
@@ -4846,6 +4861,10 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                   novel.coverUrl != transitionNovel!.coverUrl)
           ? novel
           : (transitionNovel ?? novel);
+      final coverHeight = coverHeightFor(
+        coverWidth,
+        novelCoverAspectRatio(coverNovel),
+      );
       final cover = Semantics(
         button: novel.coverUrl != null,
         label: '查看小说封面',
@@ -4855,7 +4874,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
           child: NovelCover(
             coverNovel,
             width: coverWidth,
-            height: coverWidth * 1.4,
+            height: coverHeight,
             heroTag: coverHeroTag,
             isDetailCover: true,
           ),

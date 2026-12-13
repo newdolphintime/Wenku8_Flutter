@@ -13,6 +13,7 @@ import 'archive_shelf_geometry.dart';
 import 'archive_shelf_loading.dart';
 import 'catalog.dart';
 import 'book_source_badge.dart';
+import 'cover_thumbnail_cache.dart';
 import 'performance_preferences.dart';
 import 'library_reflow.dart';
 import 'archive_spine_title.dart';
@@ -62,6 +63,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   late final _WavePose _pose;
   late final ValueNotifier<int> _active;
   final _slotReflections = <int, ValueNotifier<ui.Image?>>{};
+  List<double>? _lastBookRatios;
   int? _targetIndex;
   int _command = 0;
   bool _reduced = false;
@@ -110,7 +112,25 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     );
     unawaited(_loadGlow());
     _entrance.addListener(_pose.inkChanged);
+    CoverThumbnailCache.aspectRatioChanges.addListener(_onAspectRatioChanged);
     _active = ValueNotifier(initialIndex);
+  }
+
+  void _onAspectRatioChanged() {
+    if (!mounted) return;
+    final previous = _lastBookRatios;
+    if (previous != null && previous.length == widget.books.length) {
+      var changed = false;
+      for (var i = 0; i < widget.books.length; i++) {
+        if ((novelCoverAspectRatio(widget.books[i]) - previous[i]).abs() >=
+            0.005) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return;
+    }
+    setState(() {});
   }
 
   @override
@@ -254,6 +274,10 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
 
   @override
   void dispose() {
+    CoverThumbnailCache.scrollActivity(this, false);
+    CoverThumbnailCache.aspectRatioChanges.removeListener(
+      _onAspectRatioChanged,
+    );
     _scroll?.removeListener(_scrolled);
     _scroll?.dispose();
     _parentScrolling?.removeListener(_syncEntrance);
@@ -313,7 +337,16 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
           final spine = _WavePose.spineFor(metricWidth);
           final pitch = _WavePose.pitchFor(metricWidth);
           final cover = _WavePose.coverFor(metricWidth);
-          final height = ArchiveShelfGeometry.bodyHeight(cover);
+          final ratios = List<double>.filled(widget.books.length, 0.0);
+          var shelfHeight = 0.0;
+          for (var i = 0; i < widget.books.length; i++) {
+            final ratio = novelCoverAspectRatio(widget.books[i]);
+            ratios[i] = ratio;
+            final bookHeight = coverHeightFor(cover, ratio);
+            if (bookHeight > shelfHeight) shelfHeight = bookHeight;
+          }
+          _lastBookRatios = ratios;
+          shelfHeight = math.max(shelfHeight, cover * 0.65);
           _pose.configure(
             shelfWidth,
             pitch,
@@ -327,7 +360,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
             // must not restore vertical feed pixels into the horizontal bank.
             keepScrollOffset: false,
           )..addListener(_scrolled);
-          final rowHeight = ArchiveShelfGeometry.rowHeight(cover, height);
+          final rowHeight = ArchiveShelfGeometry.rowHeight(cover, shelfHeight);
           final dark = Theme.of(context).brightness == Brightness.dark;
           final shelf = SizedBox(
             width: shelfWidth,
@@ -345,17 +378,19 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                     onNotification: (_) => true,
                     child: NotificationListener<ScrollNotification>(
                       onNotification: (notification) {
-                        if (notification is ScrollStartNotification &&
-                            notification.dragDetails != null) {
-                          _finishEntrance();
-                          _targetIndex = null;
-                          _command++;
-                          _hapticGesture = true;
-                          _lastDetent = _pose.logicalFocus.round();
-                        } else if (notification is ScrollStartNotification &&
-                            _targetIndex != null) {
-                          _hapticGesture = true;
+                        if (notification is ScrollStartNotification) {
+                          CoverThumbnailCache.scrollActivity(this, true);
+                          if (notification.dragDetails != null) {
+                            _finishEntrance();
+                            _targetIndex = null;
+                            _command++;
+                            _hapticGesture = true;
+                            _lastDetent = _pose.logicalFocus.round();
+                          } else if (_targetIndex != null) {
+                            _hapticGesture = true;
+                          }
                         } else if (notification is ScrollEndNotification) {
+                          CoverThumbnailCache.scrollActivity(this, false);
                           _hapticGesture = false;
                         }
                         return true;
@@ -372,7 +407,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                           pose: _pose,
                           spine: spine,
                           cover: cover,
-                          height: height,
+                          height: shelfHeight,
                           dark: dark,
                           bleed: horizontalBleed,
                           children: [
@@ -383,7 +418,13 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                                 i,
                                 spine,
                                 cover,
-                                height,
+                                coverHeightFor(
+                                  cover,
+                                  novelCoverAspectRatio(
+                                    widget.books[_pose.bookIndex(i)],
+                                  ),
+                                ),
+                                shelfHeight,
                               ),
                           ],
                         ),
@@ -837,6 +878,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     double spine,
     double cover,
     double height,
+    double shelfHeight,
   ) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final number = _pose.bookIndex(index) + 1;
@@ -855,13 +897,13 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     final spineFontSize = (spine * .50).clamp(8.2, 9.5);
     final spineIconSize = (spine * .42).clamp(6.4, 7.8);
     final spineTitleHeight = math.max(
-      48.0,
+      36.0,
       height - 18.0 - 12.5 - 8.0 - 6.0 - spineIconSize,
     );
     final spineMaxUnits =
         ((spineTitleHeight / (spineFontSize * 1.12)) - 0.5).floor().clamp(
-          9,
-          13,
+          4,
+          15,
         );
     final reflectionImage = _reflectionForSlot(index);
     return _BookVolume(
@@ -871,6 +913,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       spine: spine,
       cover: cover,
       height: height,
+      shelfHeight: shelfHeight,
       dark: dark,
       label: book.title,
       direction: Directionality.of(context),
@@ -1014,15 +1057,48 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
     previous.dispose();
   }
 
+  List<double>? _lastBookRatios;
+
+  @override
+  void initState() {
+    super.initState();
+    CoverThumbnailCache.aspectRatioChanges.addListener(_onAspectRatioChanged);
+  }
+
+  void _onAspectRatioChanged() {
+    if (!mounted) return;
+    final previous = _lastBookRatios;
+    if (previous != null && previous.length == widget.books.length) {
+      var changed = false;
+      for (var i = 0; i < widget.books.length; i++) {
+        if ((novelCoverAspectRatio(widget.books[i]) - previous[i]).abs() >=
+            0.005) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return;
+    }
+    setState(() {});
+  }
+
   @override
   void dispose() {
+    CoverThumbnailCache.scrollActivity(this, false);
+    CoverThumbnailCache.aspectRatioChanges.removeListener(
+      _onAspectRatioChanged,
+    );
     _pages.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    key: const ValueKey('archive-flat-carousel'),
+  Widget build(BuildContext context) {
+    _lastBookRatios = [
+      for (final book in widget.books) novelCoverAspectRatio(book),
+    ];
+    return SizedBox(
+      key: const ValueKey('archive-flat-carousel'),
     height: 300,
     child: Center(
       child: ConstrainedBox(
@@ -1065,7 +1141,8 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
-                          child: Center(
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
                             child: FittedBox(
                               fit: BoxFit.contain,
                               child: Stack(
@@ -1073,7 +1150,10 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
                                   NovelCover(
                                     book,
                                     width: 154,
-                                    height: 220,
+                                    height: coverHeightFor(
+                                      154,
+                                      novelCoverAspectRatio(book),
+                                    ),
                                     heroTag: tag,
                                   ),
                                   if (widget.sourceLabel?.call(book)
@@ -1134,6 +1214,7 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
       ),
     ),
   );
+  }
 }
 
 /// Keep only the crest and its two neighbours mounted as actual image widgets.
@@ -1189,8 +1270,14 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _locale = Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
-    _dpr = MediaQuery.devicePixelRatioOf(context);
+    final nextLocale =
+        Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
+    final nextDpr = MediaQuery.devicePixelRatioOf(context);
+    if (nextLocale != _locale || nextDpr != _dpr) {
+      _locale = nextLocale;
+      _dpr = nextDpr;
+      _face = null;
+    }
     _prewarm();
     _syncReflection();
   }
@@ -1286,7 +1373,14 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
   @override
   void didUpdateWidget(_LazyArchiveCover oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _face = null;
+    if (oldWidget.book.id != widget.book.id ||
+        oldWidget.book.coverUrl != widget.book.coverUrl ||
+        oldWidget.width != widget.width ||
+        oldWidget.height != widget.height ||
+        oldWidget.heroTag != widget.heroTag ||
+        oldWidget.reduced != widget.reduced) {
+      _face = null;
+    }
     if (oldWidget.pose != widget.pose) {
       oldWidget.pose.windowRevision.removeListener(_changed);
       widget.pose.windowRevision.addListener(_changed);
@@ -1336,27 +1430,29 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
           child: SizedBox(
             width: widget.width,
             height: widget.height,
-            child: MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                disableAnimations:
-                    widget.reduced || MediaQuery.disableAnimationsOf(context),
-              ),
-              child: TickerMode(
-                enabled: _near,
-                // Keep the face mounted as focus crosses a detent. Swapping
-                // Hero for a plain cover would restart a partly loaded fade.
-                child: HeroMode(
-                  enabled: _focused,
-                  // Focus changes only the Hero wrapper, not the decoded face.
-                  child: _face ??= NovelCover(
-                    widget.book,
-                    width: widget.width,
-                    height: widget.height,
-                    heroTag: widget.heroTag,
-                    fadeIn: true,
-                    showShadow: false,
-                    hardcover: true,
+            child: TickerMode(
+              enabled: _near,
+              // Keep the face mounted as focus crosses a detent. Swapping
+              // Hero for a plain cover would restart a partly loaded fade.
+              child: HeroMode(
+                enabled: _focused,
+                // Focus changes only the Hero wrapper, not the decoded face.
+                // Pass disableAnimations/decodePixelRatio/locale directly so
+                // each visible slot avoids subscribing to full MediaQueryData.
+                child: _face ??= NovelCover(
+                  widget.book,
+                  width: widget.width,
+                  height: widget.height,
+                  heroTag: widget.heroTag,
+                  fadeIn: true,
+                  showShadow: false,
+                  hardcover: true,
+                  disableAnimations: widget.reduced,
+                  decodePixelRatio: novelCoverEffectivePixelRatio(
+                    widget.width,
+                    _dpr,
                   ),
+                  locale: _locale,
                 ),
               ),
             ),
@@ -1704,12 +1800,20 @@ class ArchiveShelfSceneRender extends RenderBox
 
   Rect get _viewport =>
       Rect.fromLTRB(-_bleed, 0, size.width + _bleed, size.height);
-  Offset _offset(int i) => Offset(
-    size.width * 0.5 -
-        _cover * 0.5 +
-        ArchiveShelfGeometry.coverFlowOffsetX(_cover, i - _pose.focus),
-    ArchiveShelfGeometry.coverFlowTopPad + _pose.loadingLift(i),
-  );
+  Offset _offset(int i) {
+    final child = _boxes[i];
+    final bookHeight = child is ArchiveBoxDepthRender
+        ? child.bookHeight
+        : _height;
+    return Offset(
+      size.width * 0.5 -
+          _cover * 0.5 +
+          ArchiveShelfGeometry.coverFlowOffsetX(_cover, i - _pose.focus),
+      ArchiveShelfGeometry.coverFlowTopPad +
+          (_height - bookHeight) +
+          _pose.loadingLift(i),
+    );
+  }
   List<int> get _visible {
     if (_visibleRevision == _pose.revision) return _visibleSlots;
     _visibleRevision = _pose.revision;
@@ -1758,9 +1862,15 @@ class ArchiveShelfSceneRender extends RenderBox
     final inkChanged = _dark != dark;
     _scrollOffset = offset;
     if (_pose != pose) {
-      if (attached) _pose.removeListener(_changed);
+      if (attached) {
+        _pose.removeListener(_onPosePaint);
+        _pose.windowRevision.removeListener(markNeedsSemanticsUpdate);
+      }
       _pose = pose;
-      if (attached) _pose.addListener(_changed);
+      if (attached) {
+        _pose.addListener(_onPosePaint);
+        _pose.windowRevision.addListener(markNeedsSemanticsUpdate);
+      }
     }
     _spine = spine;
     _cover = cover;
@@ -1775,20 +1885,21 @@ class ArchiveShelfSceneRender extends RenderBox
     }
   }
 
-  void _changed() {
+  void _onPosePaint() {
     markNeedsPaint();
-    markNeedsSemanticsUpdate();
   }
 
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    _pose.addListener(_changed);
+    _pose.addListener(_onPosePaint);
+    _pose.windowRevision.addListener(markNeedsSemanticsUpdate);
   }
 
   @override
   void detach() {
-    _pose.removeListener(_changed);
+    _pose.removeListener(_onPosePaint);
+    _pose.windowRevision.removeListener(markNeedsSemanticsUpdate);
     super.detach();
   }
 
@@ -1815,7 +1926,10 @@ class ArchiveShelfSceneRender extends RenderBox
     _boxes.clear();
     var child = firstChild;
     while (child != null) {
-      child.layout(BoxConstraints.tight(Size(_cover, _height)));
+      final bookHeight = child is ArchiveBoxDepthRender
+          ? child.bookHeight
+          : _height;
+      child.layout(BoxConstraints.tight(Size(_cover, bookHeight)));
       _boxes.add(child);
       child = childAfter(child);
     }
@@ -1898,6 +2012,7 @@ class _BookVolume extends MultiChildRenderObjectWidget {
     required this.spine,
     required this.cover,
     required this.height,
+    required this.shelfHeight,
     required this.dark,
     required this.label,
     required this.direction,
@@ -1907,7 +2022,7 @@ class _BookVolume extends MultiChildRenderObjectWidget {
   });
   final _WavePose pose;
   final int index;
-  final double spine, cover, height;
+  final double spine, cover, height, shelfHeight;
   final bool dark;
   final String label;
   final TextDirection direction;
@@ -1921,6 +2036,7 @@ class _BookVolume extends MultiChildRenderObjectWidget {
         spine,
         cover,
         height,
+        shelfHeight,
         dark,
         label,
         direction,
@@ -1937,6 +2053,7 @@ class _BookVolume extends MultiChildRenderObjectWidget {
     spine,
     cover,
     height,
+    shelfHeight,
     dark,
     label,
     direction,
@@ -1954,6 +2071,7 @@ class ArchiveBoxDepthRender extends RenderBox
     this._spine,
     this._cover,
     this._height,
+    this._shelfHeight,
     this._dark,
     this._label,
     this._direction,
@@ -1962,7 +2080,8 @@ class ArchiveBoxDepthRender extends RenderBox
   );
   _WavePose _pose;
   int _index;
-  double _spine, _cover, _height;
+  double _spine, _cover, _height, _shelfHeight;
+  double get bookHeight => _height;
   bool _dark;
   String _label;
   TextDirection _direction;
@@ -1976,6 +2095,7 @@ class ArchiveBoxDepthRender extends RenderBox
   Paint? _leftShade, _rightShade;
   Paint? _focusShadow;
   RRect? _focusShadowRRect;
+  RRect? _coverRRect;
   final _edgeShade = Paint();
   late RRect _pages, _back;
   late Float32List _pageLines;
@@ -2074,7 +2194,12 @@ class ArchiveBoxDepthRender extends RenderBox
     if (_resolvedCover != null && _resolvedDistance == d) return;
     _resolvedDistance = d;
     debugGeometryCount++;
-    final matrix = ArchiveShelfGeometry.coverFlowTransform(_cover, _height, d);
+    final matrix = ArchiveShelfGeometry.coverFlowTransform(
+      _cover,
+      _height,
+      d,
+      pivotY: _height - _shelfHeight * 0.5,
+    );
     _resolvedCover = matrix;
     var bounds = MatrixUtils.transformRect(
       matrix,
@@ -2144,17 +2269,35 @@ class ArchiveBoxDepthRender extends RenderBox
     double spine,
     double cover,
     double height,
+    double shelfHeight,
     bool dark,
     String label,
     TextDirection direction,
     ValueNotifier<ui.Image?> reflectionImage,
     VoidCallback onTap,
   ) {
-    _geometryRevision = -1;
-    _resolvedCover = null;
-    _resolvedSide = null;
-    _resolvedBounds = null;
-    _resolvedPaintBounds = null;
+    final geometryChanged =
+        _pose != pose ||
+        _index != index ||
+        _spine != spine ||
+        _cover != cover ||
+        _height != height ||
+        _shelfHeight != shelfHeight;
+    final visualChanged =
+        geometryChanged ||
+        _dark != dark ||
+        _reflectionImage != reflectionImage;
+    final semanticsChanged =
+        geometryChanged || _label != label || _direction != direction;
+    _onTap = onTap;
+    if (!visualChanged && !semanticsChanged) return;
+    if (geometryChanged) {
+      _geometryRevision = -1;
+      _resolvedCover = null;
+      _resolvedSide = null;
+      _resolvedBounds = null;
+      _resolvedPaintBounds = null;
+    }
     if (_cover != cover ||
         _height != height ||
         _dark != dark ||
@@ -2180,19 +2323,25 @@ class ArchiveBoxDepthRender extends RenderBox
       if (attached) _reflectionImage.addListener(_onReflectionChanged);
     }
     if (_spine != spine || _cover != cover || _height != height) {
+      final heightChanged = _height != height;
       _leftShade = _rightShade = null;
       _focusShadowRRect = null;
+      _coverRRect = null;
       _spine = spine;
       _cover = cover;
       _height = height;
       markNeedsLayout();
+      if (heightChanged && parent is RenderObject) {
+        (parent as RenderObject).markNeedsLayout();
+      }
     }
+    _shelfHeight = shelfHeight;
     _index = index;
     _dark = dark;
     _label = label;
     _direction = direction;
-    _onTap = onTap;
-    _changed();
+    if (visualChanged) markNeedsPaint();
+    if (semanticsChanged) markNeedsSemanticsUpdate();
   }
 
   void _onReflectionChanged() {
@@ -2204,11 +2353,6 @@ class ArchiveBoxDepthRender extends RenderBox
     _glowPaint.shader = null;
     _glowShader?.dispose();
     _glowShader = null;
-  }
-
-  void _changed() {
-    markNeedsPaint();
-    markNeedsSemanticsUpdate();
   }
 
   @override
@@ -2387,13 +2531,13 @@ class ArchiveBoxDepthRender extends RenderBox
               ? (_leftShade ??= _wingShade(true))
               : (_rightShade ??= _wingShade(false));
           shade.color = Color.fromRGBO(255, 255, 255, shadeAlpha * 1.55);
+          final coverRRect = _coverRRect ??= _hardcoverRadius.toRRect(
+            Rect.fromLTWH(0, 0, _cover, _height),
+          );
           context.canvas
             ..save()
             ..translate(offset.dx, offset.dy)
-            ..drawRRect(
-              _hardcoverRadius.toRRect(Rect.fromLTWH(0, 0, _cover, _height)),
-              shade,
-            )
+            ..drawRRect(coverRRect, shade)
             ..restore();
         }
       },

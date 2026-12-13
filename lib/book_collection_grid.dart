@@ -4,6 +4,7 @@ import 'app_ui.dart';
 import 'book_collection_layout.dart';
 import 'book_source_badge.dart';
 import 'catalog.dart';
+import 'cover_thumbnail_cache.dart';
 import 'book_grid_density.dart';
 
 /// The cover is an uninterrupted reading target; actions live below the title.
@@ -70,10 +71,10 @@ class BookGridTile extends StatelessWidget {
               ],
             ),
           );
-    if (flat) return Center(child: face);
+    if (flat) return Align(alignment: Alignment.bottomCenter, child: face);
     if (BookCollectionLayout.optimizedGrid.value) {
       return SizedBox(
-        height: height + 10,
+        height: height + 9,
         child: Align(alignment: Alignment.topCenter, child: face),
       );
     }
@@ -82,9 +83,9 @@ class BookGridTile extends StatelessWidget {
       children: [
         SizedBox(
           height: height,
-          child: Center(child: face),
+          child: Align(alignment: Alignment.bottomCenter, child: face),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 9),
       ],
     );
   }
@@ -163,6 +164,7 @@ class BookGridTile extends StatelessWidget {
     BuildContext context, {
     required double width,
     required double coverHeight,
+    required double slotHeight,
     required double rowHeight,
     required double titleHeight,
     required double footerHeight,
@@ -190,7 +192,8 @@ class BookGridTile extends StatelessWidget {
     final resolvedDpr =
         devicePixelRatio ?? MediaQuery.devicePixelRatioOf(context);
     final decodePixelRatio = novelCoverEffectivePixelRatio(width, resolvedDpr);
-    final openHeight = coverHeight + 10 + titleHeight;
+    final coverTop = (slotHeight - coverHeight).clamp(0.0, slotHeight);
+    final openHeight = slotHeight + 9 + titleHeight;
     return SizedBox(
       height: rowHeight,
       child: Stack(
@@ -199,8 +202,8 @@ class BookGridTile extends StatelessWidget {
           Positioned(
             left: 0,
             right: 0,
-            top: 0,
-            height: openHeight,
+            top: coverTop,
+            height: openHeight - coverTop,
             child: GestureDetector(
               key: ValueKey('grid-open-${book.id}'),
               behavior: HitTestBehavior.opaque,
@@ -228,7 +231,7 @@ class BookGridTile extends StatelessWidget {
                   Positioned(
                     left: 0,
                     right: 0,
-                    top: coverHeight + 10,
+                    top: coverHeight + 9,
                     height: titleHeight,
                     child: _title(
                       resolvedLocale,
@@ -262,12 +265,14 @@ class BookGridTile extends StatelessWidget {
     BuildContext context, {
     required double coverWidth,
     required double coverHeight,
+    double? slotHeight,
     double? rowHeight,
     double? titleHeight,
     double? footerHeight,
   }) {
     final locale =
         Localizations.maybeLocaleOf(context) ?? const Locale('zh', 'CN');
+    final effectiveSlot = slotHeight ?? coverHeight;
     return SizedBox(
       height: rowHeight,
       child: Column(
@@ -281,7 +286,21 @@ class BookGridTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                _cover(context, coverWidth, coverHeight),
+                SizedBox(
+                  height: effectiveSlot + 9,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 9),
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: _cover(
+                        context,
+                        coverWidth,
+                        coverHeight,
+                        flat: true,
+                      ),
+                    ),
+                  ),
+                ),
                 SizedBox(height: titleHeight, child: _title(locale)),
               ],
             ),
@@ -295,14 +314,24 @@ class BookGridTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final rowCoverH = BookCollectionLayout.rowCoverHeightOf(context);
+    final ratio = novelCoverAspectRatio(book);
     if (BookCollectionLayout.optimizedGrid.value) {
       final resolved = BookCollectionLayout.resolvedTileOf(context);
       if (resolved != null) {
+        final ownCoverH = rowCoverH != null
+            ? coverHeightFor(resolved.width, ratio)
+            : resolved.coverHeight;
+        final slotH = rowCoverH ?? resolved.coverHeight;
+        final tileRowH = rowCoverH != null
+            ? slotH + 9 + resolved.titleHeight + 2 + resolved.footerHeight
+            : resolved.rowHeight;
         return _fixedTile(
           context,
           width: resolved.width,
-          coverHeight: resolved.coverHeight,
-          rowHeight: resolved.rowHeight,
+          coverHeight: ownCoverH,
+          slotHeight: slotH,
+          rowHeight: tileRowH,
           titleHeight: resolved.titleHeight,
           footerHeight: resolved.footerHeight,
           dark: resolved.dark,
@@ -318,34 +347,48 @@ class BookGridTile extends StatelessWidget {
     }
     final geometry = BookGridScope.of(context);
     if (geometry?.fixed == true) {
+      final ownCoverH = rowCoverH != null
+          ? coverHeightFor(geometry!.coverWidth, ratio)
+          : geometry!.coverHeight;
+      final slotH = rowCoverH ?? geometry.coverHeight;
+      final tileRowH = rowCoverH != null
+          ? slotH + geometry.viewport.metadataHeight
+          : geometry.rowHeight;
       if (BookCollectionLayout.optimizedGrid.value) {
         return _fixedTile(
           context,
-          width: geometry!.coverWidth,
-          coverHeight: geometry.coverHeight,
-          rowHeight: geometry.rowHeight,
+          width: geometry.coverWidth,
+          coverHeight: ownCoverH,
+          slotHeight: slotH,
+          rowHeight: tileRowH,
           titleHeight: geometry.viewport.titleHeight,
           footerHeight: geometry.viewport.footerHeight,
         );
       }
       return _tile(
         context,
-        coverWidth: geometry!.coverWidth,
-        coverHeight: geometry.coverHeight,
-        rowHeight: geometry.rowHeight,
+        coverWidth: geometry.coverWidth,
+        coverHeight: ownCoverH,
+        slotHeight: slotH,
+        rowHeight: tileRowH,
         titleHeight: geometry.viewport.titleHeight,
         footerHeight: geometry.viewport.footerHeight,
       );
     }
     final auto = BookCollectionLayout.autoMetricsOf(context);
     if (auto != null) {
+      final ownCoverH = coverHeightFor(auto.cellWidth, ratio);
+      final slotH = rowCoverH ?? ownCoverH;
+      final tileRowH = rowCoverH != null
+          ? slotH + 9 + auto.titleHeight + 2 + auto.footerHeight
+          : auto.rowHeight;
       if (BookCollectionLayout.optimizedGrid.value) {
         return _fixedTile(
           context,
           width: auto.cellWidth,
-          coverHeight:
-              auto.cellWidth / BookCollectionLayout.gridCoverAspectRatio,
-          rowHeight: auto.rowHeight,
+          coverHeight: ownCoverH,
+          slotHeight: slotH,
+          rowHeight: tileRowH,
           titleHeight: auto.titleHeight,
           footerHeight: auto.footerHeight,
         );
@@ -353,8 +396,9 @@ class BookGridTile extends StatelessWidget {
       return _tile(
         context,
         coverWidth: auto.cellWidth,
-        coverHeight: auto.cellWidth / BookCollectionLayout.gridCoverAspectRatio,
-        rowHeight: auto.rowHeight,
+        coverHeight: ownCoverH,
+        slotHeight: slotH,
+        rowHeight: tileRowH,
         titleHeight: auto.titleHeight,
         footerHeight: auto.footerHeight,
       );
@@ -363,8 +407,8 @@ class BookGridTile extends StatelessWidget {
       builder: (context, constraints) => _tile(
         context,
         coverWidth: constraints.maxWidth,
-        coverHeight:
-            constraints.maxWidth / BookCollectionLayout.gridCoverAspectRatio,
+        coverHeight: coverHeightFor(constraints.maxWidth, ratio),
+        slotHeight: rowCoverH,
       ),
     );
   }
@@ -416,6 +460,7 @@ class BookGridFailure extends StatelessWidget {
     BuildContext context, {
     required double coverWidth,
     required double coverHeight,
+    double? slotHeight,
     double? rowHeight,
     double? titleHeight,
     double? footerHeight,
@@ -425,8 +470,14 @@ class BookGridFailure extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _cover(context, coverWidth, coverHeight),
-        const SizedBox(height: 10),
+        SizedBox(
+          height: slotHeight ?? coverHeight,
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: _cover(context, coverWidth, coverHeight),
+          ),
+        ),
+        const SizedBox(height: 9),
         SizedBox(
           height: titleHeight,
           child: AppText(
@@ -436,7 +487,7 @@ class BookGridFailure extends StatelessWidget {
             style: const TextStyle(fontSize: 14, height: 1.4),
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 2),
         SizedBox(
           height: footerHeight,
           child: Align(alignment: Alignment.centerRight, child: trailing),
@@ -447,24 +498,35 @@ class BookGridFailure extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final rowCoverH = BookCollectionLayout.rowCoverHeightOf(context);
     final geometry = BookGridScope.of(context);
     if (geometry?.fixed == true) {
+      final slotH = rowCoverH ?? geometry!.coverHeight;
       return _tile(
         context,
         coverWidth: geometry!.coverWidth,
         coverHeight: geometry.coverHeight,
-        rowHeight: geometry.rowHeight,
+        slotHeight: slotH,
+        rowHeight: rowCoverH != null
+            ? slotH + geometry.viewport.metadataHeight
+            : geometry.rowHeight,
         titleHeight: geometry.viewport.titleHeight,
         footerHeight: geometry.viewport.footerHeight,
       );
     }
     final auto = BookCollectionLayout.autoMetricsOf(context);
     if (auto != null) {
+      final defaultH =
+          auto.cellWidth / BookCollectionLayout.gridCoverAspectRatio;
+      final slotH = rowCoverH ?? defaultH;
       return _tile(
         context,
         coverWidth: auto.cellWidth,
-        coverHeight: auto.cellWidth / BookCollectionLayout.gridCoverAspectRatio,
-        rowHeight: auto.rowHeight,
+        coverHeight: defaultH,
+        slotHeight: slotH,
+        rowHeight: rowCoverH != null
+            ? slotH + 9 + auto.titleHeight + 2 + auto.footerHeight
+            : auto.rowHeight,
         titleHeight: auto.titleHeight,
         footerHeight: auto.footerHeight,
       );
@@ -475,6 +537,7 @@ class BookGridFailure extends StatelessWidget {
         coverWidth: constraints.maxWidth,
         coverHeight:
             constraints.maxWidth / BookCollectionLayout.gridCoverAspectRatio,
+        slotHeight: rowCoverH,
       ),
     );
   }

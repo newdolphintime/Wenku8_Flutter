@@ -609,34 +609,44 @@ class BookCollectionSkeleton extends StatelessWidget {
                 BookCollectionLayout.gridColumnsFor(constraints.maxWidth)
           : BookCollectionLayout.columnsFor(constraints.maxWidth);
       final gap = grid
-          ? BookCollectionLayout.gridGap
+          ? (geometry?.fixed == true
+                ? geometry!.columnGap
+                : BookCollectionLayout.gridGapForColumns(columns))
           : BookCollectionLayout.gap;
-      final collection = Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var row = 0; row < rows; row++)
-            Padding(
-              padding: EdgeInsets.only(
-                bottom: !grid
-                    ? 0
-                    : geometry?.fixed == true
-                    ? BookCollectionLayout.gridGap
-                    : BookCollectionLayout.gap,
-              ),
-              child: Row(
-                children: [
-                  for (var column = 0; column < columns; column++) ...[
-                    if (column != 0) SizedBox(width: gap),
-                    Expanded(
-                      child: grid
-                          ? BookGridSkeleton(label: label)
-                          : BookRowSkeleton(label: label),
-                    ),
+      final sideInset = grid && geometry?.fixed == true
+          ? geometry!.horizontalInset
+          : 0.0;
+      final collection = Padding(
+        padding: EdgeInsets.symmetric(horizontal: sideInset),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var row = 0; row < rows; row++)
+              Padding(
+                padding: EdgeInsets.only(
+                  bottom: !grid
+                      ? 0
+                      : BookCollectionLayout.gridRowGapForColumns(
+                          columns,
+                          fixed: geometry?.fixed == true,
+                          size: gridDensity.size,
+                        ),
+                ),
+                child: Row(
+                  children: [
+                    for (var column = 0; column < columns; column++) ...[
+                      if (column != 0) SizedBox(width: gap),
+                      Expanded(
+                        child: grid
+                            ? BookGridSkeleton(label: label)
+                            : BookRowSkeleton(label: label),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       );
       return geometry?.fixed == true
           ? BookGridScope(geometry: geometry!, child: collection)

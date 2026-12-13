@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui show Image;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'app_ui.dart';
 import 'app_interactions.dart' show pushNovelPage, showNovelFeedback;
 import 'catalog.dart';
+import 'cover_thumbnail_cache.dart';
 import 'glass_choices.dart';
 import 'library_state.dart';
 import 'local_books.dart';
@@ -73,7 +75,11 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
               onPressed: () => Navigator.pop(sheet, volume.id),
               child: Row(
                 children: [
-                  NovelCover(volume, width: 48, height: 68),
+                  NovelCover(
+                    volume,
+                    width: 48,
+                    height: coverHeightFor(48, novelCoverAspectRatio(volume)),
+                  ),
                   const SizedBox(width: 16),
                   Expanded(child: AppText(volume.title)),
                 ],
@@ -94,6 +100,9 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
       bool textShadow,
       bool showAuthor,
       String displayTitle,
+      Rect sourceRect,
+      double aspectRatio,
+      bool needsBake,
     })?
   >
   _previewCustomCover({
@@ -115,11 +124,14 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
         bool textShadow,
         bool showAuthor,
         String displayTitle,
+        Rect sourceRect,
+        double aspectRatio,
+        bool needsBake,
       })
     >(
       context: context,
       reduceMotion: widget.library.reduceMotion,
-      heightFactor: .88,
+      heightFactor: .90,
       maxWidth: 520,
       builder: (sheet) {
         sheetMounted = true;
@@ -158,7 +170,19 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
         ui.Image? decoded;
         try {
           decoded = await decodePersonalCoverImage(selected.path!);
-          final autoLightInk = await detectLightCoverTypographyInk(decoded);
+          final initialRatio = clampCoverAspectRatio(
+            decoded.height > 0 ? decoded.width / decoded.height : null,
+          );
+          final initialSrc = _computeCropSourceRect(
+            decoded,
+            targetRatio: initialRatio,
+            zoom: 1.0,
+            pan: Offset.zero,
+          );
+          final autoLightInk = await detectLightCoverTypographyInk(
+            decoded,
+            sourceRect: initialSrc,
+          );
           if (!mounted) return;
           final currentBook = widget.books.book(widget.book.id) ?? widget.book;
           final locale =
@@ -178,9 +202,12 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
             locale: locale,
           );
           if (choice == null || !mounted) return;
-          if (choice.overlay) {
-            final baked = await bakeCustomCoverWithTypography(
+          if (choice.needsBake) {
+            final baked = await bakeCustomCover(
               image: decoded,
+              sourceRect: choice.sourceRect,
+              aspectRatio: choice.aspectRatio,
+              overlayTypography: choice.overlay,
               useLightInk: choice.useLightInk,
               textShadow: choice.textShadow,
               displayTitle: choice.displayTitle,
@@ -188,7 +215,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
               locale: locale,
             );
             await widget.books.setCoverBytes(widget.book.id, baked);
-            feedback = '已生成并固化封面';
+            feedback = choice.overlay ? '已生成并固化封面' : '已按比例裁剪并保存封面';
           } else {
             await widget.books.setCover(widget.book.id, selected.path!);
             feedback = '封面已更新';
@@ -227,6 +254,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
   void initState() {
     super.initState();
     widget.books.addListener(_booksChanged);
+    CoverThumbnailCache.aspectRatioChanges.addListener(_booksChanged);
     _load();
   }
 
@@ -255,6 +283,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
   @override
   void dispose() {
     widget.books.removeListener(_booksChanged);
+    CoverThumbnailCache.aspectRatioChanges.removeListener(_booksChanged);
     _title.dispose();
     _author.dispose();
     super.dispose();
@@ -460,7 +489,12 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        NovelCover(book, width: 88, height: 124, fadeIn: true),
+        NovelCover(
+          book,
+          width: 88,
+          height: coverHeightFor(88, novelCoverAspectRatio(book)),
+          fadeIn: true,
+        ),
         const SizedBox(width: 20),
         Expanded(
           child: Column(
@@ -742,6 +776,62 @@ class _LinkedOriginalPathViewState extends State<_LinkedOriginalPathView> {
   }
 }
 
+enum _CoverCropPreset {
+  original('原图', null),
+  classic('30:41', defaultCoverAspectRatio),
+  ratio2x3('2:3', 2 / 3),
+  ratio3x4('3:4', 3 / 4),
+  square('1:1', 1.0),
+  ratio4x3('4:3', 4 / 3);
+
+  const _CoverCropPreset(this.label, this.ratio);
+  final String label;
+  final double? ratio;
+}
+
+({double srcW, double srcH, double maxDx, double maxDy}) _cropBoundsFor(
+  ui.Image image, {
+  required double targetRatio,
+  required double zoom,
+}) {
+  final iw = image.width.toDouble();
+  final ih = image.height.toDouble();
+  final imageRatio = iw / ih;
+  final double baseW;
+  final double baseH;
+  if (imageRatio > targetRatio) {
+    baseH = ih;
+    baseW = ih * targetRatio;
+  } else {
+    baseW = iw;
+    baseH = iw / targetRatio;
+  }
+  final clampedZoom = zoom.clamp(1.0, 4.0);
+  final srcW = baseW / clampedZoom;
+  final srcH = baseH / clampedZoom;
+  final maxDx = math.max(0.0, (iw - srcW) * 0.5);
+  final maxDy = math.max(0.0, (ih - srcH) * 0.5);
+  return (srcW: srcW, srcH: srcH, maxDx: maxDx, maxDy: maxDy);
+}
+
+Rect _computeCropSourceRect(
+  ui.Image image, {
+  required double targetRatio,
+  required double zoom,
+  required Offset pan,
+}) {
+  final iw = image.width.toDouble();
+  final ih = image.height.toDouble();
+  final bounds = _cropBoundsFor(image, targetRatio: targetRatio, zoom: zoom);
+  final dx = pan.dx.clamp(-bounds.maxDx, bounds.maxDx);
+  final dy = pan.dy.clamp(-bounds.maxDy, bounds.maxDy);
+  return Rect.fromCenter(
+    center: Offset(iw * 0.5 - dx, ih * 0.5 - dy),
+    width: bounds.srcW,
+    height: bounds.srcH,
+  );
+}
+
 class _CustomCoverComposerSheet extends StatefulWidget {
   const _CustomCoverComposerSheet({
     required this.image,
@@ -765,13 +855,132 @@ class _CustomCoverComposerSheet extends StatefulWidget {
 }
 
 class _CustomCoverComposerSheetState extends State<_CustomCoverComposerSheet> {
+  _CoverCropPreset _preset = _CoverCropPreset.original;
   late bool _overlay = widget.defaultOverlay;
   CoverOverlayInkMode _inkMode = CoverOverlayInkMode.auto;
+  late bool _autoLightInk = widget.autoLightInk;
   bool _textShadow = true;
   late bool _showAuthor = widget.displayAuthor.trim().isNotEmpty;
   late final _titleController = TextEditingController(
     text: widget.initialTitle,
   );
+  double _zoom = 1.0;
+  Offset _pan = Offset.zero;
+  double _gestureStartZoom = 1.0;
+  Offset _gestureStartPan = Offset.zero;
+  Offset _gestureStartFocal = Offset.zero;
+  int _activePointers = 0;
+  bool get _interacting => _activePointers > 0;
+  int _inkTicket = 0;
+
+  double get _naturalRatio => widget.image.height > 0
+      ? widget.image.width / widget.image.height
+      : defaultCoverAspectRatio;
+
+  double get _targetRatio =>
+      clampCoverAspectRatio(_preset.ratio ?? _naturalRatio);
+
+  bool get _naturalClamped =>
+      _naturalRatio < minCoverAspectRatio || _naturalRatio > maxCoverAspectRatio;
+
+  bool get _hasCropAdjustment => _zoom > 1.001 || _pan.distance > 0.5;
+
+  bool get _needsBake =>
+      _overlay ||
+      _preset != _CoverCropPreset.original ||
+      _hasCropAdjustment ||
+      _naturalClamped;
+
+  Size _previewSize(double ratio) {
+    const maxW = 216.0;
+    const maxH = 224.0;
+    final width = math.min(maxW, maxH * ratio);
+    return Size(width, width / ratio);
+  }
+
+  Rect get _sourceRect => _computeCropSourceRect(
+    widget.image,
+    targetRatio: _targetRatio,
+    zoom: _zoom,
+    pan: _pan,
+  );
+
+  void _refreshAutoInk() {
+    final ticket = ++_inkTicket;
+    final src = _sourceRect;
+    detectLightCoverTypographyInk(widget.image, sourceRect: src).then((light) {
+      if (mounted && ticket == _inkTicket && light != _autoLightInk) {
+        setState(() => _autoLightInk = light);
+      }
+    });
+  }
+
+  void _selectPreset(_CoverCropPreset preset) {
+    if (_preset == preset) return;
+    setState(() {
+      _preset = preset;
+      _zoom = 1.0;
+      _pan = Offset.zero;
+    });
+    _refreshAutoInk();
+  }
+
+  void _resetCrop() {
+    setState(() {
+      _zoom = 1.0;
+      _pan = Offset.zero;
+    });
+    _refreshAutoInk();
+  }
+
+  void _onScaleStart(ScaleStartDetails details) {
+    _gestureStartZoom = _zoom;
+    _gestureStartPan = _pan;
+    _gestureStartFocal = details.localFocalPoint;
+  }
+
+  void _onScaleUpdate(ScaleUpdateDetails details, Size frameSize) {
+    final nextZoom = (_gestureStartZoom * details.scale).clamp(1.0, 4.0);
+    final startBounds = _cropBoundsFor(
+      widget.image,
+      targetRatio: _targetRatio,
+      zoom: _gestureStartZoom,
+    );
+    final nextBounds = _cropBoundsFor(
+      widget.image,
+      targetRatio: _targetRatio,
+      zoom: nextZoom,
+    );
+    final focalDelta = details.localFocalPoint - _gestureStartFocal;
+    final frameCenter = Offset(frameSize.width * 0.5, frameSize.height * 0.5);
+    final focalOffsetFromCenter = _gestureStartFocal - frameCenter;
+    // Keep the image point under the focal center steady while zooming.
+    final zoomShiftX =
+        focalOffsetFromCenter.dx *
+        ((nextBounds.srcW - startBounds.srcW) / frameSize.width);
+    final zoomShiftY =
+        focalOffsetFromCenter.dy *
+        ((nextBounds.srcH - startBounds.srcH) / frameSize.height);
+    final rawPan = Offset(
+      _gestureStartPan.dx +
+          focalDelta.dx * (nextBounds.srcW / frameSize.width) +
+          zoomShiftX,
+      _gestureStartPan.dy +
+          focalDelta.dy * (nextBounds.srcH / frameSize.height) +
+          zoomShiftY,
+    );
+    setState(() {
+      _zoom = nextZoom;
+      _pan = Offset(
+        rawPan.dx.clamp(-nextBounds.maxDx, nextBounds.maxDx),
+        rawPan.dy.clamp(-nextBounds.maxDy, nextBounds.maxDy),
+      );
+    });
+  }
+
+  void _onScaleEnd(ScaleEndDetails details) {
+    _refreshAutoInk();
+  }
 
   @override
   void dispose() {
@@ -784,7 +993,7 @@ class _CustomCoverComposerSheetState extends State<_CustomCoverComposerSheet> {
   Widget build(BuildContext context) {
     final hasAuthor = widget.displayAuthor.trim().isNotEmpty;
     final useLightInk = switch (_inkMode) {
-      CoverOverlayInkMode.auto => widget.autoLightInk,
+      CoverOverlayInkMode.auto => _autoLightInk,
       CoverOverlayInkMode.light => true,
       CoverOverlayInkMode.dark => false,
     };
@@ -795,34 +1004,88 @@ class _CustomCoverComposerSheetState extends State<_CustomCoverComposerSheet> {
     final previewAuthor = _showAuthor ? widget.displayAuthor : '';
     final hintColor = Theme.of(context).colorScheme.onSurfaceVariant;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final ratio = _targetRatio;
+    final previewSize = _previewSize(ratio);
+    final srcRect = _sourceRect;
+    final dimLabel = '${widget.image.width}×${widget.image.height}';
+    final presetHint = _preset == _CoverCropPreset.original
+        ? (_naturalClamped ? '原图 $dimLabel（已适配展示比例）' : '原图比例 $dimLabel')
+        : '原图 $dimLabel · 裁剪比例 ${_preset.label}';
     return ListView(
+      physics: _interacting ? const NeverScrollableScrollPhysics() : null,
       padding: EdgeInsets.fromLTRB(24, 8, 24, 24 + keyboardInset),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: [
         const ArchiveSection(title: '自定义封面预览', code: 'LOCAL / COVER'),
         const SizedBox(height: 16),
         Center(
-          child: CustomCoverPreview(
-            image: widget.image,
-            overlayTypography: _overlay,
-            useLightInk: useLightInk,
-            textShadow: _textShadow,
-            displayTitle: previewTitle,
-            displayAuthor: previewAuthor,
-            locale: widget.locale,
-            width: 150,
-            height: 205,
+          child: Listener(
+            onPointerDown: (_) => setState(() => _activePointers++),
+            onPointerUp: (_) {
+              if (_activePointers > 0) {
+                setState(() => _activePointers = math.max(0, _activePointers - 1));
+              }
+            },
+            onPointerCancel: (_) {
+              if (_activePointers > 0) {
+                setState(() => _activePointers = math.max(0, _activePointers - 1));
+              }
+            },
+            child: GestureDetector(
+              key: const ValueKey('local-cover-crop-viewport'),
+              behavior: HitTestBehavior.opaque,
+              onScaleStart: _onScaleStart,
+              onScaleUpdate: (d) => _onScaleUpdate(d, previewSize),
+              onScaleEnd: _onScaleEnd,
+              child: CustomCoverPreview(
+                image: widget.image,
+                sourceRect: srcRect,
+                overlayTypography: _overlay,
+                useLightInk: useLightInk,
+                textShadow: _textShadow,
+                showCropGrid: _interacting,
+                displayTitle: previewTitle,
+                displayAuthor: previewAuthor,
+                locale: widget.locale,
+                width: previewSize.width,
+                height: previewSize.height,
+              ),
+            ),
           ),
         ),
         const SizedBox(height: 10),
-        Center(
-          child: AppText(
-            _overlay ? '按 30:41 比例裁切并固化为本地封面，滑动零额外开销' : '直接使用原图，不叠加竖排书名',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 11.5, color: hintColor),
-          ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Flexible(
+              child: AppText(
+                '$presetHint · 拖动或双指缩放裁剪',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11.5, color: hintColor),
+              ),
+            ),
+            if (_hasCropAdjustment) ...[
+              const SizedBox(width: 8),
+              GlassTextButton(
+                key: const ValueKey('local-cover-crop-reset'),
+                compact: true,
+                onPressed: _resetCrop,
+                child: const AppText('重置', style: TextStyle(fontSize: 11.5)),
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 4),
+        GlassChoiceGroup<_CoverCropPreset>(
+          name: 'custom-cover-aspect',
+          label: '封面比例',
+          value: _preset,
+          options: {
+            for (final preset in _CoverCropPreset.values) preset: preset.label,
+          },
+          optionName: (preset) => preset.name,
+          onChanged: _selectPreset,
+        ),
         GlassChoiceGroup<bool>(
           name: 'custom-cover-style',
           label: '封面样式',
@@ -849,7 +1112,7 @@ class _CustomCoverComposerSheetState extends State<_CustomCoverComposerSheet> {
                 label: '文字颜色',
                 value: _inkMode,
                 options: {
-                  CoverOverlayInkMode.auto: widget.autoLightInk
+                  CoverOverlayInkMode.auto: _autoLightInk
                       ? '自动（浅色字）'
                       : '自动（深色字）',
                   CoverOverlayInkMode.light: '浅色字',
@@ -904,9 +1167,16 @@ class _CustomCoverComposerSheetState extends State<_CustomCoverComposerSheet> {
                     textShadow: _textShadow,
                     showAuthor: _showAuthor,
                     displayTitle: previewTitle,
+                    sourceRect: srcRect,
+                    aspectRatio: ratio,
+                    needsBake: _needsBake,
                   ));
                 },
-                child: AppText(_overlay ? '生成并保存' : '保存原图封面'),
+                child: AppText(
+                  _overlay
+                      ? '生成并保存'
+                      : (_needsBake ? '裁剪并保存' : '保存原图封面'),
+                ),
               ),
             ),
           ],

@@ -2146,6 +2146,46 @@ Future<Map<int, String>> _loadLocalCovers(String path) async {
   return records;
 }
 
+double? _probeCoverHeaderRatioSync(String path) {
+  RandomAccessFile? raf;
+  try {
+    final file = File(path);
+    if (!file.existsSync()) return null;
+    raf = file.openSync();
+    final len = raf.lengthSync();
+    if (len <= 0) return null;
+    final prefix = raf.readSync(len > 65536 ? 65536 : len);
+    final dims = probeImageDimensionsFromHeader(prefix);
+    if (dims == null || dims.width <= 0 || dims.height <= 0) return null;
+    return dims.width / dims.height;
+  } catch (_) {
+    return null;
+  } finally {
+    try {
+      raf?.closeSync();
+    } catch (_) {}
+  }
+}
+
+List<({int bookId, String url, int revision, double ratio})>
+_probeLocalCoverAspectRatios(
+  List<({int bookId, String url, int revision, String path})> jobs,
+) {
+  final results = <({int bookId, String url, int revision, double ratio})>[];
+  for (final job in jobs) {
+    final ratio = _probeCoverHeaderRatioSync(job.path);
+    if (ratio != null) {
+      results.add((
+        bookId: job.bookId,
+        url: job.url,
+        revision: job.revision,
+        ratio: ratio,
+      ));
+    }
+  }
+  return results;
+}
+
 /// Durable originals are separate from disposable network caches.
 class LocalBookStore extends ChangeNotifier
     implements LocalBookImportWarningAccess {
@@ -2427,6 +2467,19 @@ class LocalBookStore extends ChangeNotifier
         if (await previous.exists()) await previous.delete();
       }
       result = book(id)!;
+      if (result.coverUrl case final coverUrl?) {
+        final dims = probeImageDimensionsFromHeader(bytes);
+        if (dims != null && dims.width > 0 && dims.height > 0) {
+          CoverThumbnailCache.recordAspectRatio(
+            id,
+            coverUrl,
+            LocalBookMedia.revisionOf(coverUrl),
+            dims.width / dims.height,
+            immediate: true,
+            overwrite: true,
+          );
+        }
+      }
       _prewarmCoverThumbnail(result);
       if (!_disposed) notifyListeners();
     });
@@ -2449,6 +2502,24 @@ class LocalBookStore extends ChangeNotifier
         if (await file.exists()) await file.delete();
       }
       result = book(id)!;
+      if (result.coverUrl case final coverUrl?
+          when coverUrl.startsWith('wenku-local:')) {
+        final uri = Uri.tryParse(coverUrl);
+        if (uri != null && LocalBookMedia.valid(uri)) {
+          final coverPath = '${directory.path}/${uri.host}${uri.path}';
+          final ratio = _probeCoverHeaderRatioSync(coverPath);
+          if (ratio != null) {
+            CoverThumbnailCache.recordAspectRatio(
+              id,
+              coverUrl,
+              LocalBookMedia.revisionOf(coverUrl),
+              ratio,
+              immediate: true,
+              overwrite: true,
+            );
+          }
+        }
+      }
       _prewarmCoverThumbnail(result);
       if (!_disposed) notifyListeners();
     });
@@ -2483,10 +2554,25 @@ class LocalBookStore extends ChangeNotifier
     final uri = Uri.tryParse(coverUrl);
     if (uri == null || !LocalBookMedia.valid(uri)) return;
     final path = '${directory.path}/${uri.host}${uri.path}';
+    final revision = LocalBookMedia.revisionOf(coverUrl);
+    if (CoverThumbnailCache.peekAspectRatio(novel.id, coverUrl, revision) ==
+        null) {
+      unawaited(
+        compute(
+          _probeLocalCoverAspectRatios,
+          [(bookId: novel.id, url: coverUrl, revision: revision, path: path)],
+          debugLabel: 'local-cover-aspect-probe-single',
+        ).then((found) {
+          if (!_disposed && found.isNotEmpty) {
+            CoverThumbnailCache.recordAspectRatiosBatch(found);
+          }
+        }).catchError((Object _) {}),
+      );
+    }
     CoverThumbnailCache.scheduleThumbnail(
       bookId: novel.id,
       url: coverUrl,
-      revision: LocalBookMedia.revisionOf(coverUrl),
+      revision: revision,
       resolveSourcePath: () async {
         try {
           final stat = await File(path).stat();
@@ -2740,6 +2826,46 @@ class LocalBookStore extends ChangeNotifier
         _scheduleIndexFlush(delay: const Duration(milliseconds: 800));
       }
       notifyListeners();
+      unawaited(_probeMissingCoverAspectRatios());
+    }
+  }
+
+  Future<void> _probeMissingCoverAspectRatios() async {
+    try {
+      await CoverThumbnailCache.warmGlowColors();
+    } catch (_) {}
+    if (_disposed) return;
+    final jobs = <({int bookId, String url, int revision, String path})>[];
+    final seen = <int>{};
+    for (final novel in [...books, ..._books.values]) {
+      if (!seen.add(novel.id)) continue;
+      final url = novel.coverUrl;
+      if (url == null || !url.startsWith('wenku-local:')) continue;
+      final revision = LocalBookMedia.revisionOf(url);
+      if (CoverThumbnailCache.peekAspectRatio(novel.id, url, revision) != null) {
+        continue;
+      }
+      final uri = Uri.tryParse(url);
+      if (uri == null || !LocalBookMedia.valid(uri)) continue;
+      jobs.add((
+        bookId: novel.id,
+        url: url,
+        revision: revision,
+        path: '${directory.path}/${uri.host}${uri.path}',
+      ));
+    }
+    if (jobs.isEmpty) return;
+    try {
+      final found = await compute(
+        _probeLocalCoverAspectRatios,
+        jobs,
+        debugLabel: 'local-cover-aspect-probe',
+      );
+      if (!_disposed && found.isNotEmpty) {
+        CoverThumbnailCache.recordAspectRatiosBatch(found);
+      }
+    } catch (_) {
+      // Disposable ratio acceleration; covers also record ratio on decode.
     }
   }
 

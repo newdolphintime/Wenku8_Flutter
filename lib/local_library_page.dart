@@ -1114,6 +1114,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
                           controller: primaryScroll,
                         ),
                         itemCount: rows.length,
+                        itemAspectRatio: (index) =>
+                            novelCoverAspectRatio(rows[index]),
                         itemBuilder: (context, index) {
                           final book = rows[index],
                               tag = ValueKey('local-cover-${rows[index].id}');

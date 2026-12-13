@@ -96,14 +96,17 @@ abstract final class ArchiveShelfGeometry {
 
   /// Centered projective 3D transform for the book's front cover plane (`z = 0`):
   /// `T(cx, cy) * P * Ry(angleY) * S(scale, scale, scale) * T(-cx, -cy)`.
+  /// Passing [pivotY] lets bottom-aligned books of different heights share one
+  /// camera horizon so every bottom edge and reflection sits on the same plane.
   static Matrix4 coverFlowTransform(
     double cover,
     double height,
-    double distance,
-  ) {
+    double distance, {
+    double? pivotY,
+  }) {
     if (distance.abs() < 0.0001) return Matrix4.identity();
     final cx = cover * 0.5;
-    final cy = height * 0.5;
+    final cy = pivotY ?? height * 0.5;
     final angleY = coverFlowAngleY(distance);
     final scale = coverFlowScale(distance);
     return Matrix4.identity()

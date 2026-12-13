@@ -7,6 +7,27 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
+/// Default hardcover aspect ratio (`30:41`) used for typographic covers and
+/// covers whose natural dimensions have not yet been observed.
+const defaultCoverAspectRatio = 30 / 41;
+
+/// Bounds displayed cover aspect ratios (`width / height`) so extremely tall
+/// strips or panoramic banners stay clean across Cover Flow, grids, and detail.
+const minCoverAspectRatio = 0.55;
+const maxCoverAspectRatio = 1.60;
+
+/// Normalizes a raw cover `width / height` ratio into the displayable range.
+double clampCoverAspectRatio(double? ratio) {
+  if (ratio == null || !ratio.isFinite || ratio <= 0) {
+    return defaultCoverAspectRatio;
+  }
+  return ratio.clamp(minCoverAspectRatio, maxCoverAspectRatio).toDouble();
+}
+
+/// Computes the proportional height for a fixed [width] and cover [aspectRatio].
+double coverHeightFor(double width, double? aspectRatio) =>
+    width / clampCoverAspectRatio(aspectRatio);
+
 class _PendingThumbJob {
   _PendingThumbJob({
     required this.key,
@@ -27,6 +48,7 @@ class _PendingThumbJob {
 abstract final class CoverThumbnailCache {
   static const _channel = MethodChannel('org.mewx.wenku8/cover_thumbnail');
   static const _maxGlowEntries = 512;
+  static const _maxAspectRatioEntries = 2000;
   static const _maxThumbEntries = 1000;
   static const _maxPendingThumbJobs = 128;
   static const _maxPendingThumbBytes = 12 * 1024 * 1024;
@@ -64,6 +86,15 @@ abstract final class CoverThumbnailCache {
   static bool _glowDirty = false;
   static bool _glowWriting = false;
   static Timer? _glowTimer;
+
+  // Persistent cover aspect ratio index: key -> width / height.
+  static final _aspectRatios = <String, double>{};
+  static bool _aspectRatioDirty = false;
+  static bool _aspectRatioWriting = false;
+  static Timer? _aspectRatioTimer;
+  static Timer? _aspectRatioNotifyTimer;
+  static bool _aspectRatioNotifyPending = false;
+  static final aspectRatioChanges = ValueNotifier<int>(0);
 
   // Compact disk thumbnail index: key -> relative filename ("<hash>.webp").
   static final _thumbs = <String, String>{};
@@ -151,6 +182,11 @@ abstract final class CoverThumbnailCache {
         await _loadGlowIndex(File('${dir.path}/glow_colors.json'));
       } catch (_) {
         // Disposable cache; ignore corrupt or unavailable glow color index.
+      }
+      try {
+        await _loadAspectRatioIndex(File('${dir.path}/cover_ratios.json'));
+      } catch (_) {
+        // Disposable cache; ignore corrupt or unavailable aspect ratio index.
       }
       unawaited(_purgeLegacyV1Thumbs(dir));
       await typoWarm;
@@ -314,6 +350,31 @@ abstract final class CoverThumbnailCache {
     }
   }
 
+  static Future<void> _loadAspectRatioIndex(File file) async {
+    if (!await file.exists()) return;
+    final raw = jsonDecode(await file.readAsString());
+    if (raw is! Map) return;
+    var added = false;
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      if (key is String &&
+          value is num &&
+          value.isFinite &&
+          value > 0 &&
+          !_aspectRatios.containsKey(key)) {
+        _aspectRatios[key] = value.toDouble();
+        added = true;
+      }
+    }
+    while (_aspectRatios.length > _maxAspectRatioEntries) {
+      _aspectRatios.remove(_aspectRatios.keys.first);
+    }
+    if (added) {
+      _notifyAspectRatioChange(immediate: true);
+    }
+  }
+
   static Future<void> _loadThumbIndex(File file) async {
     if (!await file.exists()) return;
     final raw = jsonDecode(await file.readAsString());
@@ -351,6 +412,99 @@ abstract final class CoverThumbnailCache {
     _glowColors[key] = argb;
     _glowDirty = true;
     _scheduleGlowFlush();
+  }
+
+  // ---- Cover aspect ratio cache ----
+
+  /// O(1) synchronous memory lookup for a cover's natural `width / height`.
+  static double? peekAspectRatio(int bookId, String url, int revision) =>
+      _aspectRatios[_entryKey(bookId, url, revision)];
+
+  static void recordAspectRatio(
+    int bookId,
+    String url,
+    int revision,
+    double ratio, {
+    bool immediate = false,
+    bool overwrite = false,
+  }) {
+    if (!ratio.isFinite || ratio <= 0) return;
+    final key = _entryKey(bookId, url, revision);
+    final quantized = (ratio.clamp(0.1, 10.0) * 10000).round() / 10000.0;
+    final previous = _aspectRatios[key];
+    // Downscaled grid/shelf decodes can differ from the exact header ratio by
+    // ~1-2% due to integer pixel rounding. Never overwrite an existing cached
+    // ratio from a downscaled decode unless there is a major orientation shift.
+    if (previous != null && !overwrite && (previous - quantized).abs() < 0.08) {
+      return;
+    }
+    if (previous != null && (previous - quantized).abs() < 0.0005) {
+      return;
+    }
+    final prevClamped = clampCoverAspectRatio(previous);
+    final nextClamped = clampCoverAspectRatio(quantized);
+    final visuallyChanged = (nextClamped - prevClamped).abs() >= 0.01;
+    _aspectRatios.remove(key);
+    while (_aspectRatios.length >= _maxAspectRatioEntries) {
+      _aspectRatios.remove(_aspectRatios.keys.first);
+    }
+    _aspectRatios[key] = quantized;
+    _aspectRatioDirty = true;
+    _scheduleAspectRatioFlush();
+    if (visuallyChanged) {
+      _notifyAspectRatioChange(immediate: immediate);
+    }
+  }
+
+  static void recordAspectRatiosBatch(
+    Iterable<({int bookId, String url, int revision, double ratio})> entries,
+  ) {
+    var wrote = false;
+    var visuallyChanged = false;
+    for (final entry in entries) {
+      if (!entry.ratio.isFinite || entry.ratio <= 0) continue;
+      final key = _entryKey(entry.bookId, entry.url, entry.revision);
+      final quantized =
+          (entry.ratio.clamp(0.1, 10.0) * 10000).round() / 10000.0;
+      final previous = _aspectRatios[key];
+      if (previous != null && (previous - quantized).abs() < 0.0005) continue;
+      if ((clampCoverAspectRatio(quantized) - clampCoverAspectRatio(previous))
+              .abs() >=
+          0.01) {
+        visuallyChanged = true;
+      }
+      _aspectRatios.remove(key);
+      while (_aspectRatios.length >= _maxAspectRatioEntries) {
+        _aspectRatios.remove(_aspectRatios.keys.first);
+      }
+      _aspectRatios[key] = quantized;
+      wrote = true;
+    }
+    if (!wrote) return;
+    _aspectRatioDirty = true;
+    _scheduleAspectRatioFlush();
+    if (visuallyChanged) {
+      _notifyAspectRatioChange(immediate: false);
+    }
+  }
+
+  static void _notifyAspectRatioChange({required bool immediate}) {
+    if (immediate) {
+      _aspectRatioNotifyTimer?.cancel();
+      _aspectRatioNotifyTimer = null;
+      _aspectRatioNotifyPending = false;
+      aspectRatioChanges.value++;
+      return;
+    }
+    _aspectRatioNotifyPending = true;
+    if (scrolling) return;
+    if (_aspectRatioNotifyTimer?.isActive == true) return;
+    _aspectRatioNotifyTimer = Timer(const Duration(milliseconds: 140), () {
+      _aspectRatioNotifyTimer = null;
+      if (!_aspectRatioNotifyPending || scrolling) return;
+      _aspectRatioNotifyPending = false;
+      aspectRatioChanges.value++;
+    });
   }
 
   // ---- Disk thumbnail cache ----
@@ -459,6 +613,9 @@ abstract final class CoverThumbnailCache {
       if (!_scrollOwners.add(owner) || wasScrolling) return;
       _thumbReadyAt = null;
       _glowTimer?.cancel();
+      _aspectRatioTimer?.cancel();
+      _aspectRatioNotifyTimer?.cancel();
+      _aspectRatioNotifyTimer = null;
       _thumbFlushTimer?.cancel();
       _thumbEncodeTimer?.cancel();
       _thumbEncodeTimer = null;
@@ -467,6 +624,10 @@ abstract final class CoverThumbnailCache {
       if (!scrolling) {
         _thumbReadyAt = DateTime.now().add(_idleEncodeDelay);
         if (_glowDirty) _scheduleGlowFlush();
+        if (_aspectRatioDirty) _scheduleAspectRatioFlush();
+        if (_aspectRatioNotifyPending) {
+          _notifyAspectRatioChange(immediate: false);
+        }
         if (_thumbDirty || _staleThumbFiles.isNotEmpty) _scheduleThumbFlush();
         if (_pendingThumbs.isNotEmpty && !_encoderUnavailable) {
           _scheduleThumbEncode(_idleEncodeDelay, reset: true);
@@ -649,6 +810,35 @@ abstract final class CoverThumbnailCache {
     } finally {
       _glowWriting = false;
       if (_glowDirty && !scrolling) _scheduleGlowFlush();
+    }
+  }
+
+  static void _scheduleAspectRatioFlush() {
+    _aspectRatioTimer?.cancel();
+    if (!scrolling && _aspectRatioDirty) {
+      _aspectRatioTimer = Timer(
+        const Duration(milliseconds: 1200),
+        _flushAspectRatios,
+      );
+    }
+  }
+
+  static Future<void> _flushAspectRatios() async {
+    if (_aspectRatioWriting || !_aspectRatioDirty || scrolling) return;
+    _aspectRatioWriting = true;
+    _aspectRatioDirty = false;
+    final snapshot = Map<String, double>.of(_aspectRatios);
+    try {
+      final dir = await _rootDir();
+      final target = File('${dir.path}/cover_ratios.json');
+      final stage = File('${target.path}.tmp');
+      await stage.writeAsString(jsonEncode(snapshot));
+      await stage.rename(target.path);
+    } catch (_) {
+      // Disposable cache; ignore write failures.
+    } finally {
+      _aspectRatioWriting = false;
+      if (_aspectRatioDirty && !scrolling) _scheduleAspectRatioFlush();
     }
   }
 

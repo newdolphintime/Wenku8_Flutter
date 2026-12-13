@@ -1747,10 +1747,33 @@ double novelCoverEffectivePixelRatio(
   double width,
   double pixelRatio, {
   bool isDetailCover = false,
-}) => !isDetailCover && width <= 180 ? math.min(pixelRatio, 2.25) : pixelRatio;
+}) => !isDetailCover && width <= 220 ? math.min(pixelRatio, 2.25) : pixelRatio;
 
-int novelCoverDecodeWidth(double width, double pixelRatio) =>
-    (width * pixelRatio).ceil().clamp(1, 1536);
+/// Quantizes photo-cover decode widths into coarse shared buckets so the same
+/// book shown in Cover Flow, 2/3-column grids, list rows, and search hits the
+/// exact same decoded `ui.Image` in [ImageCache] instead of re-decoding at
+/// slightly different pixel widths.
+///
+/// Non-detail browsing covers snap to `160` (compact rows) or
+/// [CoverThumbnailCache.thumbMaxWidth] (`384`, exact 1:1 native width of WebP
+/// disk thumbnails, skipping decode-time downscaling). Detail covers snap to
+/// `512 / 768 / 1024 / 1536`.
+int novelCoverDecodeWidth(
+  double width,
+  double pixelRatio, {
+  bool isDetailCover = false,
+}) {
+  final raw = (width * pixelRatio).ceil().clamp(1, 1536);
+  if (!isDetailCover) {
+    if (raw <= 160) return 160;
+    if (raw <= 460) return CoverThumbnailCache.thumbMaxWidth;
+  }
+  if (raw <= 384) return CoverThumbnailCache.thumbMaxWidth;
+  if (raw <= 512) return 512;
+  if (raw <= 768) return 768;
+  if (raw <= 1024) return 1024;
+  return 1536;
+}
 
 class _CancellableCoverStreamCompleter extends MultiFrameImageStreamCompleter {
   _CancellableCoverStreamCompleter({
@@ -2024,7 +2047,11 @@ ImageProvider<Object>? novelCoverImageProvider(
   final revision = url.startsWith('wenku-local:')
       ? LocalBookMedia.revisionOf(url)
       : 0;
-  final decodeWidth = novelCoverDecodeWidth(width, pixelRatio);
+  final decodeWidth = novelCoverDecodeWidth(
+    width,
+    pixelRatio,
+    isDetailCover: isDetailCover,
+  );
   return NovelCoverImage(
     bookId: novel.id,
     coverUrl: url,
@@ -2073,17 +2100,15 @@ ImageProvider<Object>? novelDisplayCoverImageProvider(
 }
 
 int _typographicDecodeBucket(double width, double pixelRatio) {
-  final raw = novelCoverDecodeWidth(width, pixelRatio);
-  if (raw <= 160) return 160;
-  if (raw <= 288) return 288;
-  return CoverThumbnailCache.typoCoverWidth;
+  final bucket = novelCoverDecodeWidth(width, pixelRatio);
+  return bucket <= 160 ? 160 : CoverThumbnailCache.typoCoverWidth;
 }
 
 /// Unified [ImageProvider] for coverless books backed by persistent native-
 /// rendered vertical Songti WebP covers (`ApplicationSupport/typo-covers-v1`).
 /// Zero Flutter UI-thread font shaping and zero GPU `toImage` / `toByteData`
-/// readbacks during scrolling; shares Flutter's unified [ImageCache] with real
-/// image covers via 3 quantized decode buckets (`160` / `288` / `420`).
+/// readbacks during scrolling; shares Flutter's unified [ImageCache] across
+/// compact rows (`160`) and Cover Flow / grids / detail (`420` native 1:1).
 @immutable
 class TypographicCoverImage extends ImageProvider<TypographicCoverImage> {
   const TypographicCoverImage({
@@ -2705,6 +2730,20 @@ class _CoverBottomGlowPainter extends CustomPainter {
       oldDelegate.color != color || oldDelegate.peakAlpha != peakAlpha;
 }
 
+/// Returns the clamped display aspect ratio (`width / height`) for [novel]'s
+/// cover from the synchronous startup-warmed ratio cache, falling back to the
+/// default `30:41` hardcover ratio when uncached or typographic.
+double novelCoverAspectRatio(Novel novel) {
+  final url = novel.coverUrl;
+  if (url == null) return defaultCoverAspectRatio;
+  final revision = url.startsWith('wenku-local:')
+      ? LocalBookMedia.revisionOf(url)
+      : 0;
+  return clampCoverAspectRatio(
+    CoverThumbnailCache.peekAspectRatio(novel.id, url, revision),
+  );
+}
+
 class NovelCover extends StatelessWidget {
   const NovelCover(
     this.novel, {
@@ -2981,7 +3020,11 @@ class NovelCover extends StatelessWidget {
     const noCoverBg = Color(0xFF23252A);
     final radius = hardcover ? _hardcoverRadius : BorderRadius.zero;
     final url = novel.coverUrl;
-    final compactShadow = !isDetailCover && width <= 160;
+    // Only detail covers need a two-pass elevation shadow; browsing covers
+    // (including 2-column and Large sizes > 160dp) stay on the single-pass
+    // light / zero-pass dark shadow so 120Hz scrolling never pays double
+    // Gaussian blur passes per tile.
+    final compactShadow = !isDetailCover;
     Widget buildFallback({
       BorderRadius? borderRadius,
       bool includeChrome = false,
@@ -3072,7 +3115,7 @@ class NovelCover extends StatelessWidget {
       decoration: BoxDecoration(
         color: url == null
             ? noCoverBg
-            : (dark ? const Color(0xFF1A1B1E) : Colors.white),
+            : (dark ? const Color(0xFF1A1B1E) : const Color(0xFFE9EEF5)),
         borderRadius: radius,
         boxShadow: showShadow
             ? (compactShadow
@@ -3228,6 +3271,14 @@ class _RoundedCoverImageState extends State<_RoundedCoverImage> {
       info.dispose();
       return;
     }
+    final iw = info.image.width;
+    final ih = info.image.height;
+    if (iw > 0 && ih > 0) {
+      final id = widget.identity;
+      if (id is (int, String, int)) {
+        CoverThumbnailCache.recordAspectRatio(id.$1, id.$2, id.$3, iw / ih);
+      }
+    }
     void apply() {
       _shaderHolder.dispose();
       _imageInfo = info;
@@ -3361,19 +3412,19 @@ class _RoundedCoverPainter extends CustomPainter {
       } else {
         canvas.drawRect(rect, paint);
       }
-    }
-    if (hardcover) {
-      final stripW = size.width * 0.14;
-      if (stripW > 0) {
-        final creaseRect = Rect.fromLTWH(0, 0, stripW, size.height);
-        canvas.drawRRect(
-          RRect.fromRectAndCorners(
-            creaseRect,
-            topLeft: borderRadius.topLeft,
-            bottomLeft: borderRadius.bottomLeft,
-          ),
-          _creasePaintFor(stripW),
-        );
+      if (hardcover) {
+        final stripW = size.width * 0.14;
+        if (stripW > 0) {
+          final creaseRect = Rect.fromLTWH(0, 0, stripW, size.height);
+          canvas.drawRRect(
+            RRect.fromRectAndCorners(
+              creaseRect,
+              topLeft: borderRadius.topLeft,
+              bottomLeft: borderRadius.bottomLeft,
+            ),
+            _creasePaintFor(stripW),
+          );
+        }
       }
     }
   }
@@ -4102,6 +4153,7 @@ List<TextPainter> _paintCustomCoverCanvas(
   Canvas canvas,
   Size size, {
   required ui.Image image,
+  Rect? sourceRect,
   required bool overlayTypography,
   required bool useLightInk,
   bool textShadow = true,
@@ -4110,6 +4162,7 @@ List<TextPainter> _paintCustomCoverCanvas(
   required Locale locale,
   bool includeHardcoverChrome = false,
   bool darkTheme = false,
+  bool showCropGrid = false,
 }) {
   if (size.isEmpty) return const <TextPainter>[];
   final rect = Offset.zero & size;
@@ -4118,7 +4171,7 @@ List<TextPainter> _paintCustomCoverCanvas(
     canvas.save();
     canvas.clipRRect(NovelCover._hardcoverRadius.toRRect(rect));
   }
-  final src = _centerCoverSourceRect(image, size);
+  final src = sourceRect ?? _centerCoverSourceRect(image, size);
   canvas.drawImageRect(
     image,
     src,
@@ -4187,30 +4240,49 @@ List<TextPainter> _paintCustomCoverCanvas(
           ).createShader(creaseRect),
       );
     }
+    if (showCropGrid) {
+      final gridPaint = Paint()
+        ..color = Colors.white.withValues(alpha: 0.48)
+        ..strokeWidth = 0.85
+        ..style = PaintingStyle.stroke;
+      for (var i = 1; i <= 2; i++) {
+        final gx = size.width * i / 3;
+        final gy = size.height * i / 3;
+        canvas.drawLine(Offset(gx, 0), Offset(gx, size.height), gridPaint);
+        canvas.drawLine(Offset(0, gy), Offset(size.width, gy), gridPaint);
+      }
+    }
     canvas.restore();
     final insetRect = rect.deflate(0.325);
     canvas.drawRRect(
       NovelCover._hardcoverRadius.toRRect(insetRect),
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.65
-        ..color = Colors.white.withValues(alpha: darkTheme ? .16 : .10)
+        ..strokeWidth = showCropGrid ? 1.2 : 0.65
+        ..color = Colors.white.withValues(
+          alpha: showCropGrid ? .55 : (darkTheme ? .16 : .10),
+        )
         ..isAntiAlias = true,
     );
   }
   return painters;
 }
 
-/// Samples the upper-right vertical-title region of the center-cropped `30:41`
-/// cover image and returns `true` when light ivory typography reads better than
-/// dark ink typography.
-Future<bool> detectLightCoverTypographyInk(ui.Image image) async {
+/// Samples the upper-right vertical-title region of [sourceRect] (or the
+/// center-cropped `30:41` cover image when omitted) and returns `true` when
+/// light ivory typography reads better than dark ink typography.
+Future<bool> detectLightCoverTypographyInk(
+  ui.Image image, {
+  Rect? sourceRect,
+}) async {
   const sampleW = 18;
   const sampleH = 24;
-  final fullSrc = _centerCoverSourceRect(
-    image,
-    const Size(_kBakedLogicalWidth, _kBakedLogicalHeight),
-  );
+  final fullSrc =
+      sourceRect ??
+      _centerCoverSourceRect(
+        image,
+        const Size(_kBakedLogicalWidth, _kBakedLogicalHeight),
+      );
   final titleSrc = Rect.fromLTRB(
     fullSrc.left + fullSrc.width * 0.46,
     fullSrc.top + fullSrc.height * 0.06,
@@ -4271,25 +4343,49 @@ Future<bool> detectLightCoverTypographyInk(ui.Image image) async {
   }
 }
 
-/// Bakes a center-cropped `30:41` (`900x1230`) custom cover image with the
-/// editorial vertical Songti title/author permanently flattened into PNG bytes
-/// so shelf scrolling incurs zero runtime text-overlay cost.
-Future<Uint8List> bakeCustomCoverWithTypography({
+/// Bakes a proportionally cropped custom cover image (optionally flattening the
+/// editorial vertical Songti title/author into PNG bytes) preserving the exact
+/// chosen [aspectRatio] so shelf scrolling incurs zero runtime overlay cost.
+Future<Uint8List> bakeCustomCover({
   required ui.Image image,
-  required bool useLightInk,
+  Rect? sourceRect,
+  double? aspectRatio,
+  required bool overlayTypography,
+  bool useLightInk = true,
   bool textShadow = true,
-  required String displayTitle,
-  required String displayAuthor,
-  required Locale locale,
+  String displayTitle = '',
+  String displayAuthor = '',
+  Locale locale = const Locale('zh', 'CN'),
 }) async {
+  final effectiveRatio = clampCoverAspectRatio(
+    aspectRatio ??
+        (sourceRect != null && sourceRect.height > 0
+            ? sourceRect.width / sourceRect.height
+            : (image.height > 0 ? image.width / image.height : null)),
+  );
+  final srcWidth = sourceRect?.width ?? image.width.toDouble();
+  final srcHeight = sourceRect?.height ?? image.height.toDouble();
+  final maxEdge = overlayTypography
+      ? 1230.0
+      : math.max(srcWidth, srcHeight).clamp(640.0, 1440.0);
+  final int outW;
+  final int outH;
+  if (effectiveRatio >= 1.0) {
+    outW = maxEdge.round().clamp(1, 1440);
+    outH = (outW / effectiveRatio).round().clamp(1, 1440);
+  } else {
+    outH = maxEdge.round().clamp(1, 1440);
+    outW = (outH * effectiveRatio).round().clamp(1, 1440);
+  }
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
-  const size = Size(900, 1230);
+  final size = Size(outW.toDouble(), outH.toDouble());
   final painters = _paintCustomCoverCanvas(
     canvas,
     size,
     image: image,
-    overlayTypography: true,
+    sourceRect: sourceRect,
+    overlayTypography: overlayTypography,
     useLightInk: useLightInk,
     textShadow: textShadow,
     displayTitle: displayTitle,
@@ -4300,7 +4396,7 @@ Future<Uint8List> bakeCustomCoverWithTypography({
   final picture = recorder.endRecording();
   ui.Image? baked;
   try {
-    baked = await picture.toImage(_kBakedCoverWidth, _kBakedCoverHeight);
+    baked = await picture.toImage(outW, outH);
     final data = await baked.toByteData(format: ImageByteFormat.png);
     if (data == null || data.lengthInBytes > 16 * 1024 * 1024) {
       throw const FormatException('封面生成未完成，请选择较小的图片');
@@ -4315,15 +4411,38 @@ Future<Uint8List> bakeCustomCoverWithTypography({
   }
 }
 
+/// Bakes a center-cropped `30:41` (`900x1230`) custom cover image with the
+/// editorial vertical Songti title/author permanently flattened into PNG bytes
+/// so shelf scrolling incurs zero runtime text-overlay cost.
+Future<Uint8List> bakeCustomCoverWithTypography({
+  required ui.Image image,
+  required bool useLightInk,
+  bool textShadow = true,
+  required String displayTitle,
+  required String displayAuthor,
+  required Locale locale,
+}) => bakeCustomCover(
+  image: image,
+  aspectRatio: _kBakedCoverWidth / _kBakedCoverHeight,
+  overlayTypography: true,
+  useLightInk: useLightInk,
+  textShadow: textShadow,
+  displayTitle: displayTitle,
+  displayAuthor: displayAuthor,
+  locale: locale,
+);
+
 /// Pixel-exact live hardcover preview sharing the exact same canvas renderer as
-/// [bakeCustomCoverWithTypography].
+/// [bakeCustomCover].
 class CustomCoverPreview extends StatelessWidget {
   const CustomCoverPreview({
     super.key,
     required this.image,
+    this.sourceRect,
     required this.overlayTypography,
     required this.useLightInk,
     this.textShadow = true,
+    this.showCropGrid = false,
     required this.displayTitle,
     required this.displayAuthor,
     required this.locale,
@@ -4332,9 +4451,11 @@ class CustomCoverPreview extends StatelessWidget {
   });
 
   final ui.Image image;
+  final Rect? sourceRect;
   final bool overlayTypography;
   final bool useLightInk;
   final bool textShadow;
+  final bool showCropGrid;
   final String displayTitle;
   final String displayAuthor;
   final Locale locale;
@@ -4357,9 +4478,11 @@ class CustomCoverPreview extends StatelessWidget {
         child: CustomPaint(
           painter: _CustomCoverPreviewPainter(
             image: image,
+            sourceRect: sourceRect,
             overlayTypography: overlayTypography,
             useLightInk: useLightInk,
             textShadow: textShadow,
+            showCropGrid: showCropGrid,
             displayTitle: displayTitle,
             displayAuthor: displayAuthor,
             locale: locale,
@@ -4374,9 +4497,11 @@ class CustomCoverPreview extends StatelessWidget {
 class _CustomCoverPreviewPainter extends CustomPainter {
   const _CustomCoverPreviewPainter({
     required this.image,
+    required this.sourceRect,
     required this.overlayTypography,
     required this.useLightInk,
     required this.textShadow,
+    required this.showCropGrid,
     required this.displayTitle,
     required this.displayAuthor,
     required this.locale,
@@ -4384,9 +4509,11 @@ class _CustomCoverPreviewPainter extends CustomPainter {
   });
 
   final ui.Image image;
+  final Rect? sourceRect;
   final bool overlayTypography;
   final bool useLightInk;
   final bool textShadow;
+  final bool showCropGrid;
   final String displayTitle;
   final String displayAuthor;
   final Locale locale;
@@ -4398,6 +4525,7 @@ class _CustomCoverPreviewPainter extends CustomPainter {
       canvas,
       size,
       image: image,
+      sourceRect: sourceRect,
       overlayTypography: overlayTypography,
       useLightInk: useLightInk,
       textShadow: textShadow,
@@ -4406,6 +4534,7 @@ class _CustomCoverPreviewPainter extends CustomPainter {
       locale: locale,
       includeHardcoverChrome: true,
       darkTheme: darkTheme,
+      showCropGrid: showCropGrid,
     );
     for (final painter in painters) {
       painter.dispose();
@@ -4415,9 +4544,11 @@ class _CustomCoverPreviewPainter extends CustomPainter {
   @override
   bool shouldRepaint(_CustomCoverPreviewPainter oldDelegate) =>
       !identical(oldDelegate.image, image) ||
+      oldDelegate.sourceRect != sourceRect ||
       oldDelegate.overlayTypography != overlayTypography ||
       oldDelegate.useLightInk != useLightInk ||
       oldDelegate.textShadow != textShadow ||
+      oldDelegate.showCropGrid != showCropGrid ||
       oldDelegate.displayTitle != displayTitle ||
       oldDelegate.displayAuthor != displayAuthor ||
       oldDelegate.locale != locale ||
