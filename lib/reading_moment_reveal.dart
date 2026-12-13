@@ -77,7 +77,7 @@ class ReadingMomentRevealPainter extends CustomPainter {
   const ReadingMomentRevealPainter(this.progress, this.accent);
   final double progress;
   final Color accent;
-  static const _paper = Color(0xfffff5df);
+  static const _paper = Color(0xFFF5F6FA);
 
   double _phase(double start, double end) =>
       ((progress - start) / (end - start)).clamp(0.0, 1.0);

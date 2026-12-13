@@ -17,6 +17,7 @@ class ReadingVisualThemePresentation {
     required this.secondary,
     this.alignment = Alignment.centerRight,
     this.prefersSerif = false,
+    this.previewBuilder,
   });
 
   factory ReadingVisualThemePresentation.fromTheme(ReadingVisualTheme theme) =>
@@ -50,6 +51,7 @@ class ReadingVisualThemePresentation {
   final Color background, foreground, secondary;
   final Alignment alignment;
   final bool prefersSerif;
+  final WidgetBuilder? previewBuilder;
 }
 
 /// Stable theme choices, optionally using a surface's own art direction.
@@ -291,6 +293,8 @@ class _ExportThemeGalleryState extends State<_ExportThemeGallery> {
     final p = widget.presentationFor(theme);
     final selected = theme == widget.value;
     final ink = Theme.of(context).colorScheme.onSurface;
+    final isCustom = p.previewBuilder != null;
+    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
     return Semantics(
       selected: selected,
       button: true,
@@ -312,18 +316,29 @@ class _ExportThemeGalleryState extends State<_ExportThemeGallery> {
                   duration: duration,
                   padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(isCustom ? 14 : 10),
                     border: Border.all(
                       color: selected ? ink : Colors.transparent,
                       width: 1.5,
                     ),
+                    boxShadow: isCustom && !isDarkMode
+                        ? const [
+                            BoxShadow(
+                              color: Color(0x12000000),
+                              blurRadius: 12,
+                              offset: Offset(0, 4),
+                            ),
+                          ]
+                        : const [],
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(isCustom ? 11 : 6),
                     child: SizedBox(
                       height: 114,
                       width: 101,
-                      child: _art(p, width: 300),
+                      child:
+                          p.previewBuilder?.call(context) ??
+                          _art(p, width: 300),
                     ),
                   ),
                 ),
@@ -355,17 +370,19 @@ class _ThemePreview extends StatelessWidget {
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(6),
     child: SizedBox.expand(
-      child: Image.asset(
-        presentation.artAsset,
-        fit: BoxFit.cover,
-        alignment: presentation.alignment,
-        cacheWidth: 420,
-        excludeFromSemantics: true,
-        errorBuilder: (context, error, stackTrace) => ColoredBox(
-          color: presentation.secondary,
-          child: Icon(CupertinoIcons.photo, color: presentation.foreground),
-        ),
-      ),
+      child:
+          presentation.previewBuilder?.call(context) ??
+          Image.asset(
+            presentation.artAsset,
+            fit: BoxFit.cover,
+            alignment: presentation.alignment,
+            cacheWidth: 420,
+            excludeFromSemantics: true,
+            errorBuilder: (context, error, stackTrace) => ColoredBox(
+              color: presentation.secondary,
+              child: Icon(CupertinoIcons.photo, color: presentation.foreground),
+            ),
+          ),
     ),
   );
 }

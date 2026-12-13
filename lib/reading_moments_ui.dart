@@ -14,7 +14,6 @@ import 'reading_moment_export.dart';
 import 'reading_moment_reveal.dart';
 import 'reading_moments.dart';
 import 'reading_visual_theme.dart';
-import 'reading_export_theme.dart';
 
 /// This presenter never records, consumes or marks an event. The automatic
 /// reader path alone takes a pending event before invoking the dialog.
@@ -295,6 +294,8 @@ class _ReadingMomentDialogState extends State<ReadingMomentDialog>
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
+    final momentStyle = readingMomentStyle(widget.theme);
     return SafeArea(
       child: LayoutBuilder(
         builder: (context, available) => Center(
@@ -307,90 +308,127 @@ class _ReadingMomentDialogState extends State<ReadingMomentDialog>
               ),
               child: ReadingMomentReveal(
                 animation: _reveal,
-                accent: readingExportTheme(widget.theme).accent,
-                child: Material(
-                  color: scheme.surface,
-                  shape: const BeveledRectangleBorder(
-                    borderRadius: BorderRadius.only(
-                      topRight: Radius.circular(14),
-                      bottomLeft: Radius.circular(14),
-                    ),
+                accent: momentStyle.revealAccent,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(24),
+                    boxShadow: [
+                      BoxShadow(
+                        color: isDarkMode
+                            ? const Color(0x66000000)
+                            : const Color(0x1C000000),
+                        blurRadius: 28,
+                        offset: const Offset(0, 12),
+                      ),
+                    ],
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
-                    child: Column(
-                      key: const ValueKey('reading-moment-popup'),
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _MomentSheetHeader(
-                          title: widget.isPreview ? '效果预览' : '阅读纪念',
-                          subtitle:
-                              '${widget.moment.earnedAt.year}年'
-                              '${widget.moment.earnedAt.month}月${widget.moment.earnedAt.day}日',
-                          closeKey: const ValueKey('reading-moment-close'),
-                        ),
-                        const SizedBox(height: 14),
-                        Flexible(
-                          child: SingleChildScrollView(
-                            key: const ValueKey('reading-moment-popup-content'),
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(14),
-                              child: Material(
-                                color: Colors.transparent,
-                                child: ReadingMomentContent(
-                                  presentation: _presentation,
-                                  compact: true,
+                  child: Material(
+                    color: scheme.surface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      side: BorderSide(
+                        color: isDarkMode
+                            ? const Color(0x24FFFFFF)
+                            : const Color(0x14000000),
+                        width: 0.9,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+                      child: Column(
+                        key: const ValueKey('reading-moment-popup'),
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _MomentSheetHeader(
+                            title: widget.isPreview ? '效果预览' : '阅读纪念',
+                            subtitle:
+                                '${widget.moment.earnedAt.year}年'
+                                '${widget.moment.earnedAt.month}月${widget.moment.earnedAt.day}日',
+                            closeKey: const ValueKey('reading-moment-close'),
+                          ),
+                          const SizedBox(height: 14),
+                          Flexible(
+                            child: SingleChildScrollView(
+                              key: const ValueKey('reading-moment-popup-content'),
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(18),
+                                  border: Border.all(
+                                    color: momentStyle.isDark
+                                        ? const Color(0x26FFFFFF)
+                                        : const Color(0x16000000),
+                                    width: 0.85,
+                                  ),
+                                  boxShadow: isDarkMode
+                                      ? const []
+                                      : const [
+                                          BoxShadow(
+                                            color: Color(0x10000000),
+                                            blurRadius: 14,
+                                            offset: Offset(0, 5),
+                                          ),
+                                        ],
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(18),
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: ReadingMomentContent(
+                                      presentation: _presentation,
+                                      compact: true,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 10),
-                        if (widget.moment.completion != null)
-                          Row(
-                            children: [
-                              const ArchiveIcon(CupertinoIcons.eye, size: 18),
-                              const SizedBox(width: 10),
-                              const Expanded(child: AppText('书籍信息')),
-                              AppControls.toggle(
-                                context,
-                                key: const ValueKey(
-                                  'reading-moment-book-details',
+                          const SizedBox(height: 10),
+                          if (widget.moment.completion != null)
+                            Row(
+                              children: [
+                                const ArchiveIcon(CupertinoIcons.eye, size: 18),
+                                const SizedBox(width: 10),
+                                const Expanded(child: AppText('书籍信息')),
+                                AppControls.toggle(
+                                  context,
+                                  key: const ValueKey(
+                                    'reading-moment-book-details',
+                                  ),
+                                  value: _showBookDetails,
+                                  onChanged: _exporting
+                                      ? null
+                                      : (value) => setState(
+                                          () => _showBookDetails = value,
+                                        ),
                                 ),
-                                value: _showBookDetails,
-                                onChanged: _exporting
-                                    ? null
-                                    : (value) => setState(
-                                        () => _showBookDetails = value,
-                                      ),
+                              ],
+                            ),
+                          if (LocalPlatform.fileActions) ...[
+                            const SizedBox(height: 8),
+                            _fileActions(context),
+                          ],
+                          if (_feedback != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Semantics(
+                                liveRegion: true,
+                                child: AppText(
+                                  _feedback!,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 1.5,
+                                    color: _failedExport
+                                        ? scheme.error
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                ),
                               ),
-                            ],
-                          ),
-                        if (LocalPlatform.fileActions) ...[
-                          const SizedBox(height: 8),
-                          _fileActions(context),
+                            ),
                         ],
-                        if (_feedback != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Semantics(
-                              liveRegion: true,
-                              child: AppText(
-                                _feedback!,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  height: 1.5,
-                                  color: _failedExport
-                                      ? scheme.error
-                                      : scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
+                      ),
                     ),
                   ),
                 ),

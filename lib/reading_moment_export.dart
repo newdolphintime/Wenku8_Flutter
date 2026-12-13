@@ -6,8 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import 'reading_moment_content.dart';
-import 'reading_keepsake_theme.dart';
-import 'reading_visual_theme.dart';
 
 /// Renders the complete artwork independently of popup size and scroll position.
 /// A compact popup is only a view of this immutable event, not the export canvas.
@@ -26,15 +24,7 @@ Future<Uint8List> renderReadingMomentPresentationPng(
   }
 
   await Future.wait([
-    warm(
-      AssetImage(
-        readingKeepsakeArt(
-          presentation.theme,
-          recordedAt: presentation.moment.earnedAt,
-          portrait: presentation.theme == ReadingVisualTheme.shelf,
-        ),
-      ),
-    ),
+    warm(const AssetImage('assets/branding/app-icon.png')),
     if (presentation.showBookDetails && presentation.coverBytes != null)
       warm(MemoryImage(presentation.coverBytes!)),
   ]);

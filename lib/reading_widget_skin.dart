@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 
 /// Decoration is independent of content. Null/old snapshots retain their look.
+/// Enum identifiers are preserved for persisted widget card compatibility.
 enum ReadingWidgetSkin {
-  original('原有配色'),
-  seasons('四季手帐'),
-  archive('读者档案'),
-  night('夜读之城'),
-  film('胶片三幕'),
-  paper('剪纸');
+  original('晶透液态'),
+  seasons('晶透液态'),
+  archive('极简纯境'),
+  night('冷光银玻'),
+  film('深邃黑玻'),
+  paper('柔雾磨砂');
 
   const ReadingWidgetSkin(this.label);
   final String label;
@@ -16,28 +17,27 @@ enum ReadingWidgetSkin {
       values.where((value) => value.name == id).firstOrNull ?? original;
 
   Color get background => switch (this) {
-    night => const Color(0xFF101419),
-    film => const Color(0xFF10100F),
-    paper => const Color(0xFFECECE5),
-    _ => const Color(0xFFF4F0E6),
+    film => const Color(0xFF0D0E12),
+    paper => const Color(0xFFF2F2F5),
+    night => const Color(0xFFF4F6FA),
+    _ => const Color(0xFFFFFFFF),
   };
   Color get ink => switch (this) {
-    night || film => const Color(0xFFF6F1E6),
-    _ => const Color(0xFF272C29),
+    film => const Color(0xFFF5F6F8),
+    _ => const Color(0xFF171717),
   };
   Color accent(DateTime date) => switch (this) {
-    seasons => seasonColors[seasonIndex(date)],
-    night || film => const Color(0xFFDCB65E),
-    paper => const Color(0xFF606D5D),
-    _ => const Color(0xFF4F8985),
+    film => const Color(0xFFFFFFFF),
+    night => const Color(0xFF2B3442),
+    _ => const Color(0xFF171717),
   };
 }
 
 const seasonColors = [
-  Color(0xFFAF7D8B),
-  Color(0xFF5786A2),
-  Color(0xFFB18842),
-  Color(0xFF4F8985),
+  Color(0xFF171717),
+  Color(0xFF171717),
+  Color(0xFF171717),
+  Color(0xFF171717),
 ];
 int seasonIndex(DateTime date) => switch (date.month) {
   >= 3 && <= 5 => 0,

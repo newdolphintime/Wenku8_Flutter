@@ -5,7 +5,6 @@ import 'app_interactions.dart';
 import 'app_ui.dart';
 import 'feature_pages.dart';
 import 'library_state.dart';
-import 'reading_keepsake_theme.dart';
 import 'reading_moment_content.dart';
 import 'reading_moments.dart';
 import 'reading_moments_ui.dart';
@@ -119,12 +118,7 @@ class ReadingMomentsSettingsPage extends StatelessWidget {
                 const SizedBox(height: 14),
                 ReadingVisualThemePicker(
                   value: visual,
-                  presentationFor: (theme) => readingKeepsakeThemePresentation(
-                    theme,
-                    recordedAt: ReadingMomentPresentation.preview(
-                      theme,
-                    ).moment.earnedAt,
-                  ),
+                  presentationFor: readingMomentThemePresentation,
                   onChanged: (theme) =>
                       _save(context, prefs.copyWith(themeId: theme.id)),
                 ),

@@ -56,6 +56,16 @@ class ReadingWidgetSkinPicker extends StatelessWidget {
                             color: value == skin ? color : Colors.transparent,
                             width: 2,
                           ),
+                          boxShadow:
+                              Theme.of(context).brightness == Brightness.dark
+                              ? const []
+                              : const [
+                                  BoxShadow(
+                                    color: Color(0x12000000),
+                                    blurRadius: 14,
+                                    offset: Offset(0, 5),
+                                  ),
+                                ],
                         ),
                         child: FittedBox(
                           child:

@@ -128,15 +128,31 @@ internal object ReadingWidgetCards {
                 val sx = width / (if (family == 0) 170f else 364f); val sy = height / (if (family == 2) 382f else 170f)
                 fun px(v: Float) = (v * c.resources.displayMetrics.density).toInt()
                 views.setViewVisibility(R.id.widget_quote_panel, View.VISIBLE)
-                views.setViewPadding(R.id.widget_quote_panel, px((if (family == 1) 30 else 16) * sx), px((if (family == 2) 230 else if (family == 0) 62 else 50) * sy), px(16 * sx), px((if (family == 2) 44 else 36) * sy))
+                views.setViewPadding(
+                    R.id.widget_quote_panel,
+                    px((if (family == 2) 28f else if (family == 1) 36f else 16f) * sx),
+                    px((if (family == 2) 112f else if (family == 0) 58f else 48f) * sy),
+                    px((if (family == 2) 28f else 18f) * sx),
+                    px((if (family == 2) 62f else if (family == 1) 34f else 36f) * sy),
+                )
                 views.setTextViewText(R.id.widget_quote_text, quote?.optString("text") ?: "在阅读中留下喜欢的句子")
                 views.setTextViewText(R.id.widget_quote_source, quote?.optString("source") ?: "")
-                views.setTextViewTextSize(R.id.widget_quote_text, TypedValue.COMPLEX_UNIT_DIP, (if (family == 2) 20 else if (family == 1) 16 else 14) * sx)
+                views.setInt(R.id.widget_quote_text, "setMaxLines", if (family == 2) 6 else 3)
+                views.setTextViewTextSize(R.id.widget_quote_text, TypedValue.COMPLEX_UNIT_DIP, (if (family == 2) 19f else if (family == 1) 15.5f else 13.5f) * sx)
                 if (family == 2 && quotes.length() > 0) { views.setViewVisibility(R.id.widget_quote_count, View.VISIBLE); views.setTextViewText(R.id.widget_quote_count, "共 ${quotes.length()} 条摘录") }
-                for (view in listOf(R.id.widget_quote_text, R.id.widget_quote_source, R.id.widget_quote_count)) {
-                    if (Build.VERSION.SDK_INT >= 31 && appearance == "system") views.setColorInt(view, "setTextColor", Color.rgb(32,35,41), Color.rgb(242,239,232))
-                    else views.setTextColor(view, if (dark) Color.rgb(242,239,232) else Color.rgb(32,35,41))
+                val alwaysDarkSkin = card.optString("skin") == "film"
+                val lightPrimary = Color.rgb(23, 23, 23)
+                val darkPrimary = Color.rgb(245, 246, 248)
+                val lightMuted = Color.rgb(110, 110, 115)
+                val darkMuted = Color.rgb(142, 146, 155)
+                fun applyColor(viewId: Int, lightColor: Int, darkColor: Int) {
+                    if (alwaysDarkSkin) views.setTextColor(viewId, darkColor)
+                    else if (Build.VERSION.SDK_INT >= 31 && appearance == "system") views.setColorInt(viewId, "setTextColor", lightColor, darkColor)
+                    else views.setTextColor(viewId, if (dark) darkColor else lightColor)
                 }
+                applyColor(R.id.widget_quote_text, lightPrimary, darkPrimary)
+                applyColor(R.id.widget_quote_source, lightMuted, darkMuted)
+                applyColor(R.id.widget_quote_count, lightMuted, darkMuted)
                 if (quotes.length() > 1) {
                     views.setViewVisibility(R.id.widget_quote_next, View.VISIBLE)
                     val intent = Intent(c.packageName + ".WIDGET_QUOTE_NEXT").setComponent(manager.getAppWidgetInfo(id).provider).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)

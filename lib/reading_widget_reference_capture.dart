@@ -4,25 +4,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'reading_widget_reference.dart';
-import 'reading_widget_skin.dart';
 import 'reading_widget_snapshot.dart';
 
-List<ImageProvider> readingDesktopImages(ReadingWidgetSnapshot data) {
-  final names = switch (data.skin) {
-    ReadingWidgetSkin.seasons => [
-      'char_season_${['spring', 'summer', 'autumn', 'winter'][seasonIndex(data.localDay)]}',
-    ],
-    ReadingWidgetSkin.night => ['char_night_desk', 'char_night_roof'],
-    ReadingWidgetSkin.film => ['char_pv_train', 'char_pv_open'],
-    ReadingWidgetSkin.paper => ['char_papercut'],
-    _ => ['char_cover'],
-  };
-  return [
-    ResizeImage(const AssetImage('assets/branding/app-icon.png'), width: 48),
-    for (final name in names)
-      ResizeImage(AssetImage('assets/report/$name.webp'), width: 1080),
-  ];
-}
+List<ImageProvider> readingDesktopImages(ReadingWidgetSnapshot data) => [
+  ResizeImage(const AssetImage('assets/branding/app-icon.png'), width: 48),
+];
 
 Future<void> warmReadingDesktopImages(ReadingWidgetSnapshot data) async {
   await Future.wait(

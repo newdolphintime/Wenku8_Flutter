@@ -264,7 +264,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
           );
     _headers = [
       localPage?.buildHeader ??
-          (_) => const ArchiveMasthead(title: '本地', code: '03 / LOCAL ARCHIVE'),
+          (_) => const ArchiveMasthead(title: '本地', code: 'LOCAL ARCHIVE'),
       settings.buildHeader,
     ];
     _pageWidgets =
@@ -1056,7 +1056,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                   alignment: Alignment.centerLeft,
                   child: const ArchiveMasthead(
                     title: '本地',
-                    code: '03 / LOCAL ARCHIVE',
+                    code: 'LOCAL ARCHIVE',
                   ),
                 ),
               ),
@@ -2082,7 +2082,7 @@ class ShelfPage extends StatefulWidget {
             Expanded(
               child: const ArchiveMasthead(
                 title: '书架',
-                code: '02 / PERSONAL ARCHIVE',
+                code: 'PERSONAL ARCHIVE',
               ),
             ),
             GlassIconButton(
@@ -2564,7 +2564,7 @@ class _ShelfPageState extends State<ShelfPage>
                   const Expanded(
                     child: ArchiveMasthead(
                       title: '书架',
-                      code: '02 / PERSONAL ARCHIVE',
+                      code: 'PERSONAL ARCHIVE',
                     ),
                   ),
                   GlassIconButton(
@@ -3263,7 +3263,7 @@ class SettingsPage extends StatelessWidget {
 
   Widget buildHeader(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
-    child: const ArchiveMasthead(title: '设置', code: '04 / SYSTEM PROFILE'),
+    child: const ArchiveMasthead(title: '设置', code: 'SYSTEM PROFILE'),
   );
 
   @override
