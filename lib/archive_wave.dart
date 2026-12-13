@@ -1975,6 +1975,7 @@ class ArchiveBoxDepthRender extends RenderBox
   Paint? _neutralGlow;
   Paint? _leftShade, _rightShade;
   Paint? _focusShadow;
+  RRect? _focusShadowRRect;
   final _edgeShade = Paint();
   late RRect _pages, _back;
   late Float32List _pageLines;
@@ -2097,7 +2098,11 @@ class ArchiveBoxDepthRender extends RenderBox
       _resolvedSide = null;
     }
     _resolvedBounds = bounds;
-    _resolvedPaintBounds = bounds.expandToInclude(glowBounds);
+    var paintBounds = bounds.expandToInclude(glowBounds);
+    if (d.abs() < 0.72) {
+      paintBounds = paintBounds.expandToInclude(bounds.inflate(20));
+    }
+    _resolvedPaintBounds = paintBounds;
   }
 
   Matrix4 get _coverTransform {
@@ -2175,7 +2180,8 @@ class ArchiveBoxDepthRender extends RenderBox
       if (attached) _reflectionImage.addListener(_onReflectionChanged);
     }
     if (_spine != spine || _cover != cover || _height != height) {
-      _leftShade = _rightShade = _focusShadow = null;
+      _leftShade = _rightShade = null;
+      _focusShadowRRect = null;
       _spine = spine;
       _cover = cover;
       _height = height;
@@ -2312,22 +2318,10 @@ class ArchiveBoxDepthRender extends RenderBox
       );
   }
 
-  // Two soft contact shadows in one local gradient. The cover hides the
-  // middle, avoiding a blurred mask on each frame of the handover.
-  Paint _buildFocusShadow() => Paint()
-    ..shader = ui.Gradient.linear(
-      const Offset(-16, 0),
-      Offset(_cover + 16, 0),
-      const [
-        Color(0x00000000),
-        Color(0x44000000),
-        Color(0xFF000000),
-        Color(0xFF000000),
-        Color(0x44000000),
-        Color(0x00000000),
-      ],
-      const [0, .055, .11, .89, .945, 1],
-    );
+  // Soft floating elevation shadow behind the focused book. Uses Impeller's
+  // analytic single-pass RRect blur with cached Paint/RRect (zero per-frame
+  // allocation) so all four edges and corners feather cleanly without seams.
+  static const _focusShadowSigma = 7.5;
 
   @override
   void paint(PaintingContext context, Offset offset) {
@@ -2335,22 +2329,24 @@ class ArchiveBoxDepthRender extends RenderBox
     final d = _distance;
     final absD = d.abs();
     final shadeAlpha = ArchiveShelfGeometry.coverFlowShadeAlpha(d, dark: _dark);
-    if (absD < 0.8) {
-      final elevation =
-          1.0 - ArchiveShelfGeometry.coverFlowFlankFactor(absD / .8);
-      final shadow = _focusShadow ??= _buildFocusShadow();
-      shadow.color = Color.fromRGBO(0, 0, 0, (_dark ? .52 : .24) * elevation);
+    if (absD < 0.72) {
+      final elevation = 1.0 - (absD / 0.72);
+      final alpha = (_dark ? 0.38 : 0.17) * elevation * elevation;
+      final shadow = _focusShadow ??= Paint()
+        ..maskFilter = const ui.MaskFilter.blur(
+          ui.BlurStyle.normal,
+          _focusShadowSigma,
+        );
+      shadow.color = (_dark ? const Color(0xFF000000) : const Color(0xFF18263E))
+          .withValues(alpha: alpha);
+      final shadowRRect = _focusShadowRRect ??= _hardcoverRadius.toRRect(
+        Rect.fromLTWH(0, 3.0, _cover, _height - 1.0),
+      );
       context.canvas
         ..save()
         ..translate(offset.dx, offset.dy)
         ..transform(matrix.storage)
-        ..drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromLTWH(-16, 3, _cover + 32, _height - 6),
-            const Radius.elliptical(16, 38),
-          ),
-          shadow,
-        )
+        ..drawRRect(shadowRRect, shadow)
         ..restore();
     }
 
