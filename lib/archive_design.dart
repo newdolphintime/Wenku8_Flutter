@@ -9,8 +9,8 @@ import 'library_reflow.dart';
 /// The archive vocabulary is foreground geometry, not another filter layer.
 /// Codes, rules and registration marks are static and carry no idle ticker.
 abstract final class ArchiveDesign {
-  static const background = Color(0xFFEBF2FC);
-  static const surface = Color(0xFFF5F8FE);
+  static const background = Color(0xFFFFFFFF);
+  static const surface = Color(0xFFFFFFFF);
   static const milk = Color(0xFFFFFFFF);
   static const darkBackground = Color(0xFF000000);
   static const darkSurface = Color(0xFF111214);

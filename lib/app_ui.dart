@@ -64,7 +64,7 @@ export 'control_material_scope.dart';
 const ink = Color(0xFF171717);
 const accent = Color(0xFF171717);
 const canvas = ArchiveDesign.background;
-const hairline = Color(0xFFDAE4F2);
+const hairline = Color(0xFFE8E8EC);
 
 /// Live appearance values are shared by controls, navigation and scroll edges.
 class GlassAppearance extends InheritedWidget {
@@ -131,7 +131,7 @@ ThemeData novelTheme(
     onPrimary: dark ? Colors.black : Colors.white,
     surface: dark ? ArchiveDesign.darkSurface : ArchiveDesign.surface,
     onSurface: dark ? ArchiveDesign.darkInk : ink,
-    onSurfaceVariant: dark ? ArchiveDesign.darkMuted : const Color(0xFF6B7B93),
+    onSurfaceVariant: dark ? ArchiveDesign.darkMuted : const Color(0xFF6E6E73),
   );
   late final classicScheme = dark
       ? baseScheme.copyWith(
@@ -148,11 +148,11 @@ ThemeData novelTheme(
         )
       : baseScheme.copyWith(
           surfaceContainerLowest: Colors.white,
-          surfaceContainerLow: const Color(0xFFF6F9FF),
-          surfaceContainer: const Color(0xFFEEF4FC),
-          surfaceContainerHigh: const Color(0xFFE4EEFA),
-          surfaceContainerHighest: const Color(0xFFDCE8F8),
-          outline: const Color(0xFF9FB0C8),
+          surfaceContainerLow: const Color(0xFFF7F7F8),
+          surfaceContainer: const Color(0xFFF2F2F4),
+          surfaceContainerHigh: const Color(0xFFEAEAEF),
+          surfaceContainerHighest: const Color(0xFFE2E2E7),
+          outline: const Color(0xFFAEAEB2),
           outlineVariant: hairline,
           surfaceTint: Colors.transparent,
         );
@@ -382,11 +382,13 @@ class Atmosphere extends StatelessWidget {
     this.headerBackground,
     this.shareGlass = false,
     this.archiveBackdrop = true,
+    this.plain = false,
   });
   final Widget child;
   final Widget? headerBackground;
   final bool shareGlass;
   final bool archiveBackdrop;
+  final bool plain;
 
   @override
   Widget build(BuildContext context) {
@@ -405,7 +407,7 @@ class Atmosphere extends StatelessWidget {
               child,
             ],
           );
-    final background = archiveBackdrop
+    final background = archiveBackdrop && !plain
         ? Stack(
             fit: StackFit.expand,
             children: [
@@ -422,6 +424,14 @@ class Atmosphere extends StatelessWidget {
     final body = NativeScrollEdgeGroup(
       child: shareGlass ? NativeGlassGroup(child: background) : background,
     );
+    if (plain) {
+      return ColoredBox(
+        color: dark
+            ? ArchiveDesign.darkBackground
+            : theme.scaffoldBackgroundColor,
+        child: body,
+      );
+    }
     return DecoratedBox(
       decoration: dark
           ? const BoxDecoration(color: ArchiveDesign.darkBackground)
@@ -3115,7 +3125,7 @@ class NovelCover extends StatelessWidget {
       decoration: BoxDecoration(
         color: url == null
             ? noCoverBg
-            : (dark ? const Color(0xFF1A1B1E) : const Color(0xFFE9EEF5)),
+            : (dark ? const Color(0xFF1A1B1E) : const Color(0xFFF0F0F2)),
         borderRadius: radius,
         boxShadow: showShadow
             ? (compactShadow

@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart'
     show ValueListenable, listEquals, setEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
@@ -176,8 +178,14 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     search: true,
   )..searchField = BookSearchField.title;
   final _localLibrary = LocalLibraryController();
-  final _contentAwareKey = GlobalKey<lgw.GlassContentAwareScopeState>();
-  final _themeDefaultBrightness = ValueNotifier<Brightness>(Brightness.light);
+  final _dockContentKey = GlobalKey();
+  final _dockBarKey = GlobalKey();
+  late final AnimationController _dockDarkAmount = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+  );
+  bool _dockDarkVerdict = false;
+  bool _dockSampling = false;
   Brightness? _lastThemeBrightness;
   bool _themeSettling = false;
   Timer? _scrollSampleTimer;
@@ -217,7 +225,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
           if (status == AnimationStatus.completed && mounted) {
             setState(() => _outgoingTab = null);
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) _contentAwareKey.currentState?.requestSample();
+              if (mounted) _requestDockContrastSample();
             });
           }
         });
@@ -266,10 +274,15 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
               (entry) => PrimaryScrollController(
                 controller: _tabScrolls[entry.$1],
                 automaticallyInheritForPlatforms: _scrollPlatforms,
-                child: RepaintBoundary(child: Atmosphere(child: entry.$2)),
+                child: RepaintBoundary(
+                  child: Atmosphere(plain: true, child: entry.$2),
+                ),
               ),
             )
             .toList(growable: false);
+    _scrollSampleTimer = Timer(const Duration(milliseconds: 320), () {
+      if (mounted) _requestDockContrastSample();
+    });
   }
 
   void _routeChanged(ModalRoute<dynamic>? route) {
@@ -294,14 +307,14 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     final brightness = Theme.of(context).brightness;
     if (_lastThemeBrightness == null) {
       _lastThemeBrightness = brightness;
-      _themeDefaultBrightness.value = brightness;
     } else if (_lastThemeBrightness != brightness) {
       // On theme switches, immediately anchor bottom bar icons to the theme
       // default (black in light mode, white in dark mode), wait for
       // AnimatedTheme to finish transitioning, then resume content-aware
       // contrast sampling on the settled page.
       _lastThemeBrightness = brightness;
-      _themeDefaultBrightness.value = brightness;
+      _dockDarkVerdict = false;
+      _dockDarkAmount.value = 0.0;
       _themeSampleTimer?.cancel();
       _themeSettling = true;
       final delay = _reduceMotion
@@ -311,7 +324,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         if (!mounted) return;
         setState(() => _themeSettling = false);
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _contentAwareKey.currentState?.requestSample();
+          if (mounted) _requestDockContrastSample();
         });
       });
     }
@@ -322,7 +335,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     CoverThumbnailCache.scrollActivity(this, false);
     _themeSampleTimer?.cancel();
     _scrollSampleTimer?.cancel();
-    _themeDefaultBrightness.dispose();
+    _dockDarkAmount.dispose();
     _pageTransition.dispose();
     _searchExpansion.dispose();
     _searchText.dispose();
@@ -442,7 +455,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     });
     if (reduceMotion) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _contentAwareKey.currentState?.requestSample();
+        if (mounted) _requestDockContrastSample();
       });
     }
   }
@@ -490,10 +503,120 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     );
   }
 
-  bool _filterContentAwareMetrics(ScrollMetricsNotification notification) {
-    if (notification.metrics.axis != Axis.vertical) return false;
-    return _lastThemeBrightness == Brightness.dark ||
-        CoverThumbnailCache.scrolling;
+  void _requestDockContrastSample() {
+    if (!mounted ||
+        _dockSampling ||
+        _themeSettling ||
+        _searchOpen ||
+        _lastThemeBrightness == Brightness.dark ||
+        CoverThumbnailCache.scrolling) {
+      return;
+    }
+    unawaited(_sampleDockContrast());
+  }
+
+  Future<void> _sampleDockContrast() async {
+    if (!mounted ||
+        _dockSampling ||
+        _themeSettling ||
+        _lastThemeBrightness == Brightness.dark ||
+        CoverThumbnailCache.scrolling) {
+      return;
+    }
+    final boundaryObj = _dockContentKey.currentContext?.findRenderObject();
+    final dockObj = _dockBarKey.currentContext?.findRenderObject();
+    if (boundaryObj is! RenderRepaintBoundary ||
+        dockObj is! RenderBox ||
+        !boundaryObj.hasSize ||
+        !dockObj.hasSize ||
+        boundaryObj.size.isEmpty ||
+        dockObj.size.isEmpty) {
+      return;
+    }
+    final origin = boundaryObj.globalToLocal(
+      dockObj.localToGlobal(Offset.zero),
+    );
+    final rawRect = origin & dockObj.size;
+    final vInset = rawRect.height * 0.12;
+    final hInset = rawRect.width * 0.04;
+    final sampleRect = Rect.fromLTRB(
+      rawRect.left + hInset,
+      rawRect.top + vInset,
+      rawRect.right - hInset,
+      rawRect.bottom - vInset,
+    ).intersect(Offset.zero & boundaryObj.size);
+    if (sampleRect.isEmpty) return;
+
+    _dockSampling = true;
+    ui.Image? image;
+    try {
+      const sampleRatio = 0.12;
+      image = await boundaryObj.toImage(pixelRatio: sampleRatio);
+      final byteData = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (!mounted ||
+          byteData == null ||
+          _lastThemeBrightness == Brightness.dark) {
+        return;
+      }
+      final imgW = image.width;
+      final imgH = image.height;
+      if (imgW <= 0 || imgH <= 0) return;
+      final rgba = byteData.buffer.asUint8List();
+      final x0 = (sampleRect.left * sampleRatio).floor().clamp(0, imgW - 1);
+      final x1 = (sampleRect.right * sampleRatio).ceil().clamp(x0 + 1, imgW);
+      final y0 = (sampleRect.top * sampleRatio).floor().clamp(0, imgH - 1);
+      final y1 = (sampleRect.bottom * sampleRatio).ceil().clamp(y0 + 1, imgH);
+
+      var darkPixels = 0;
+      var totalPixels = 0;
+      for (var y = y0; y < y1; y++) {
+        for (var x = x0; x < x1; x++) {
+          final i = (y * imgW + x) * 4;
+          final a = rgba[i + 3] / 255.0;
+          final double r, g, b;
+          if (a < 0.02) {
+            r = 1.0;
+            g = 1.0;
+            b = 1.0;
+          } else {
+            final invA = 1.0 - a;
+            r = (rgba[i] / 255.0).clamp(0.0, a) + invA;
+            g = (rgba[i + 1] / 255.0).clamp(0.0, a) + invA;
+            b = (rgba[i + 2] / 255.0).clamp(0.0, a) + invA;
+          }
+          // Treat dark / shaded covers (sRGB luma < 0.62) as dark backdrop so
+          // even a partial dark cover overlapping the dock reliably switches
+          // glyphs to crisp white, while plain text on white stays light.
+          final luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (luma < 0.62) darkPixels++;
+          totalPixels++;
+        }
+      }
+      if (totalPixels == 0) return;
+      final darkRatio = darkPixels / totalPixels;
+      final nextDark = _dockDarkVerdict ? darkRatio >= 0.10 : darkRatio >= 0.18;
+      if (nextDark != _dockDarkVerdict) {
+        _dockDarkVerdict = nextDark;
+        if (_reduceMotion) {
+          _dockDarkAmount.value = nextDark ? 1.0 : 0.0;
+        } else {
+          unawaited(
+            _dockDarkAmount.animateTo(
+              nextDark ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeInOut,
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      // Boundary may be unattached or mid-layout; retry on next scroll settle.
+    } finally {
+      image?.dispose();
+      _dockSampling = false;
+    }
   }
 
   bool _filterContentAwareScroll(ScrollNotification notification) {
@@ -507,15 +630,14 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         notification is OverscrollNotification) {
       CoverThumbnailCache.scrollActivity(this, true);
     }
-    if (_lastThemeBrightness == Brightness.dark) return true;
+    if (_lastThemeBrightness == Brightness.dark) return false;
     if (notification is ScrollEndNotification) {
       _scrollSampleTimer?.cancel();
-      // Sample settled content after scroll stops instead of toggling a
-      // brightness override that would rebuild the floating glass dock on
-      // every idle-to-drag-start frame.
-      _scrollSampleTimer = Timer(const Duration(milliseconds: 450), () {
+      // Sample settled content shortly after scroll stops so 120Hz scrolling
+      // never stalls on GPU readbacks while dark covers switch glyphs promptly.
+      _scrollSampleTimer = Timer(const Duration(milliseconds: 120), () {
         if (mounted && !CoverThumbnailCache.scrolling && !_themeSettling) {
-          _contentAwareKey.currentState?.requestSample();
+          _requestDockContrastSample();
         }
       });
     } else if (notification is ScrollStartNotification ||
@@ -523,7 +645,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         notification is OverscrollNotification) {
       _scrollSampleTimer?.cancel();
     }
-    return true;
+    return false;
   }
 
   @override
@@ -548,56 +670,45 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         onPopInvokedWithResult: (didPop, result) {
           if (!didPop && _searchMounted) _closeSearch();
         },
-        child: lgw.GlassContentAwareScope(
-          key: _contentAwareKey,
-          sampleInterval: const Duration(milliseconds: 420),
-          flipDuration: const Duration(milliseconds: 180),
-          lightToDarkThreshold: 0.52,
-          darkToLightThreshold: 0.55,
-          backgroundColor: themeDark
-              ? ArchiveDesign.darkBackground
-              : ArchiveDesign.background,
-          child: Scaffold(
-            body: Atmosphere(
-              // Each tab/search paints its own archive diagram; the shell only
-              // supplies the fallback canvas during a transition.
-              archiveBackdrop: false,
-              child: lgw.GlassBackdropGroup.hoisted(
-                backdrop: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Positioned.fill(
-                      child: Listener(
-                        behavior: HitTestBehavior.translucent,
-                        onPointerDown: (_) => FrameRateSettings.shared.reassert(),
-                        child: lgw.GlassContentAwareContent(
-                          child: NotificationListener<ScrollMetricsNotification>(
-                            onNotification: _filterContentAwareMetrics,
-                            child: NotificationListener<ScrollNotification>(
-                              onNotification: _filterContentAwareScroll,
-                              child: HighRefreshDragPacer(
-                                axis: Axis.vertical,
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    for (
-                                      var i = 0;
-                                      i < _pageWidgets.length;
-                                      i++
-                                    )
-                                      if (i != _tab && i != _outgoingTab)
-                                        _tabPlane(i),
-                                    if (_outgoingTab case final outgoing?)
-                                      _tabPlane(outgoing),
-                                    _tabPlane(_tab),
-                                  ],
-                                ),
-                              ),
+        child: Scaffold(
+          body: Atmosphere(
+            // Each tab/search paints its own background; keep the shell
+            // fallback on the same flat solid color to avoid transition seams.
+            plain: true,
+            child: lgw.GlassBackdropGroup.hoisted(
+              backdrop: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned.fill(
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: (_) => FrameRateSettings.shared.reassert(),
+                      child: RepaintBoundary(
+                        key: _dockContentKey,
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: _filterContentAwareScroll,
+                          child: HighRefreshDragPacer(
+                            axis: Axis.vertical,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                for (
+                                  var i = 0;
+                                  i < _pageWidgets.length;
+                                  i++
+                                )
+                                  if (i != _tab && i != _outgoingTab)
+                                    _tabPlane(i),
+                                if (_outgoingTab case final outgoing?)
+                                  _tabPlane(outgoing),
+                                _tabPlane(_tab),
+                              ],
                             ),
                           ),
                         ),
                       ),
                     ),
+                  ),
                     if (_searchMounted)
                       Positioned.fill(
                         child: IgnorePointer(
@@ -606,6 +717,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                             key: const ValueKey('search-archive-plane'),
                             animation: _searchExpansion,
                             child: Atmosphere(
+                              plain: true,
                               child: Padding(
                                 padding: EdgeInsets.only(
                                   top: _searchTabsHeight(context),
@@ -778,84 +890,121 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                       Colors.white,
                                       darkAmount,
                                     )!;
-                                    final glassColor = Color.lerp(
-                                      const Color(0x18FFFFFF),
-                                      const Color(0x14FFFFFF),
-                                      darkAmount,
-                                    )!;
-                                    final rimLight = 0.94 - 0.14 * darkAmount;
-                                    return lgw.GlassTabBar.bottom(
-                                      key: const ValueKey('liquid-dock'),
-                                      selectedIndex: _tab,
-                                      onTabSelected: (index) {
-                                        if (index == _tab) {
-                                          _scrollTabToTop(index);
-                                        } else {
-                                          _selectTab(index);
-                                        }
-                                      },
-                                      barHeight: 48,
-                                      tabWidth: 88,
-                                      horizontalPadding: 0,
-                                      verticalPadding: 0,
-                                      iconSize: 18,
-                                      labelFontSize: 10.5,
-                                      iconLabelSpacing: 2,
-                                      selectedIconColor: iconColor,
-                                      selectedLabelColor: iconColor,
-                                      unselectedIconColor: iconColor,
-                                      unselectedLabelColor: iconColor,
-                                      indicatorLens:
-                                          lgw.IndicatorLensOptics.native,
-                                      indicatorJelly:
-                                          lgw.IndicatorJellyPhysics.native,
-                                      quality: useGlass
-                                          ? adaptiveQuality
-                                          : lgw.GlassQuality.minimal,
-                                      interactionBehavior:
-                                          widget.state.reduceMotion ||
-                                              MediaQuery.disableAnimationsOf(
+                                    final glassColor = themeDark
+                                        ? const Color(0x1EFFFFFF)
+                                        : const Color(0x28FFFFFF);
+                                    final indicatorColor = themeDark
+                                        ? const Color(0x28FFFFFF)
+                                        : const Color(0x14000000);
+                                    final rimLight = themeDark ? 0.58 : 0.72;
+                                    final bodyShade = themeDark ? 0.28 : 0.0;
+                                    return KeyedSubtree(
+                                      key: _dockBarKey,
+                                      child: lgw.GlassTabBar.bottom(
+                                        key: const ValueKey('liquid-dock'),
+                                        selectedIndex: _tab,
+                                        onTabSelected: (index) {
+                                          if (index == _tab) {
+                                            _scrollTabToTop(index);
+                                          } else {
+                                            _selectTab(index);
+                                          }
+                                        },
+                                        barHeight: 48,
+                                        barBorderRadius: 24,
+                                        tabWidth: 88,
+                                        horizontalPadding: 0,
+                                        verticalPadding: 0,
+                                        iconSize: 18,
+                                        labelFontSize: 10.5,
+                                        iconLabelSpacing: 2,
+                                        indicatorColor: indicatorColor,
+                                        selectedIconColor: iconColor,
+                                        selectedLabelColor: iconColor,
+                                        unselectedIconColor: iconColor,
+                                        unselectedLabelColor: iconColor,
+                                        indicatorLens:
+                                            lgw.IndicatorLensOptics.native,
+                                        indicatorJelly:
+                                            lgw.IndicatorJellyPhysics.native,
+                                        quality: useGlass
+                                            ? adaptiveQuality
+                                            : lgw.GlassQuality.minimal,
+                                        interactionBehavior:
+                                            widget.state.reduceMotion ||
+                                                MediaQuery.disableAnimationsOf(
+                                                  context,
+                                                )
+                                            ? lgw.GlassInteractionBehavior.none
+                                            : lgw.GlassInteractionBehavior.full,
+                                        // Use spherical lensModel + rimShade: 0 +
+                                        // frost: 0 so uNativeEdge stays 0.0 (full
+                                        // 1.5*dpr SDF anti-aliasing) without the
+                                        // harsh 1px etched hairline on white,
+                                        // paired with a soft floating shadow.
+                                        settings: lgw.LiquidGlassSettings(
+                                          glassColor: glassColor,
+                                          saturation: 1.18,
+                                          blur: 2.5,
+                                          blurWeight: 1.0,
+                                          frost: 0,
+                                          thickness: 24,
+                                          refractiveIndex: 1.22,
+                                          lensModel:
+                                              lgw.GlassLensModel.spherical,
+                                          lightAngle: math.pi / 2,
+                                          lightIntensity: 0.12,
+                                          ambientStrength: 0.04,
+                                          fresnelStrength: 0.30,
+                                          chromaticAberration: 0,
+                                          edgeAbsorption: 0.015,
+                                          rimShade: 0,
+                                          rimShadeEnds: 0,
+                                          rimLight: rimLight,
+                                          bodyShade: bodyShade,
+                                          shadow: themeDark
+                                              ? const []
+                                              : const [
+                                                  BoxShadow(
+                                                    color: Color(0x16000000),
+                                                    blurRadius: 18,
+                                                    offset: Offset(0, 6),
+                                                  ),
+                                                  BoxShadow(
+                                                    color: Color(0x0A000000),
+                                                    blurRadius: 4,
+                                                    offset: Offset(0, 1),
+                                                  ),
+                                                ],
+                                        ),
+                                        tabs: [
+                                          for (final item in _dockItems)
+                                            lgw.GlassTab(
+                                              icon:
+                                                  item.icon ==
+                                                      CupertinoIcons.book
+                                                  ? ArchiveIcon(item.icon)
+                                                  : Icon(item.icon),
+                                              label: appText(
                                                 context,
-                                              )
-                                          ? lgw.GlassInteractionBehavior.none
-                                          : lgw.GlassInteractionBehavior.full,
-                                      settings: lgw.LiquidGlassSettings.clear(
-                                        context,
-                                      ).copyWith(
-                                        blur: 2.0,
-                                        glassColor: glassColor,
-                                        rimLight: rimLight,
-                                        saturation: 1.22,
+                                                item.label,
+                                              ),
+                                              semanticLabel: item.semanticLabel,
+                                            ),
+                                        ],
                                       ),
-                                      tabs: [
-                                        for (final item in _dockItems)
-                                          lgw.GlassTab(
-                                            icon:
-                                                item.icon == CupertinoIcons.book
-                                                ? ArchiveIcon(item.icon)
-                                                : Icon(item.icon),
-                                            label: appText(context, item.label),
-                                            semanticLabel: item.semanticLabel,
-                                          ),
-                                      ],
                                     );
                                   }
 
                                   if (!useGlass || themeDark) {
                                     return buildTabBar(themeDark ? 1.0 : 0.0);
                                   }
-                                  return MediaQuery(
-                                    data: MediaQuery.of(context).copyWith(
-                                      platformBrightness: themeBrightness,
-                                    ),
-                                    child: lgw.GlassContentAwareBrightness(
-                                      brightnessOverride: _themeSettling
-                                          ? _themeDefaultBrightness
-                                          : null,
-                                      gridColumns: 8,
-                                      gridRows: 2,
-                                      builder: (context, _, darkAmount) =>
-                                          buildTabBar(darkAmount),
+                                  return AnimatedBuilder(
+                                    animation: _dockDarkAmount,
+                                    builder: (context, _) => buildTabBar(
+                                      _themeSettling
+                                          ? 0.0
+                                          : _dockDarkAmount.value,
                                     ),
                                   );
                                 },
@@ -884,8 +1033,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 
   Widget _expandedSearchHeader(BuildContext context) => LayoutBuilder(

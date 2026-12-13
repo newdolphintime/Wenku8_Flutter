@@ -1192,6 +1192,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage>
         ),
       ),
     );
-    return widget.showHeader ? Scaffold(body: Atmosphere(child: body)) : body;
+    return widget.showHeader
+        ? Scaffold(body: Atmosphere(plain: true, child: body))
+        : body;
   }
 }

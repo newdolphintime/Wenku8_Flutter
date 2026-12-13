@@ -486,12 +486,13 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
               Colors.white,
               darkAmount,
             )!;
-            final glassColor = Color.lerp(
-              const Color(0x18FFFFFF),
-              const Color(0x14FFFFFF),
-              darkAmount,
-            )!;
-            final rimLight = 0.94 - 0.14 * darkAmount;
+            final glassColor = themeDark
+                ? const Color(0x1EFFFFFF)
+                : const Color(0x28FFFFFF);
+            final indicatorColor = themeDark
+                ? const Color(0x28FFFFFF)
+                : const Color(0x14000000);
+            final rimLight = themeDark ? 0.58 : 0.72;
             return lgw.GlassTabBar.bottom(
               key: const ValueKey('statistics-dock'),
               selectedIndex: selectedIndex,
@@ -516,12 +517,14 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
                 }
               },
               barHeight: 48,
+              barBorderRadius: 24,
               tabWidth: laneWidth,
               horizontalPadding: 0,
               verticalPadding: 0,
               iconSize: 18,
               labelFontSize: 10.5,
               iconLabelSpacing: 2,
+              indicatorColor: indicatorColor,
               selectedIconColor: iconColor,
               selectedLabelColor: iconColor,
               unselectedIconColor: iconColor,
@@ -534,11 +537,39 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
                       MediaQuery.disableAnimationsOf(context)
                   ? lgw.GlassInteractionBehavior.none
                   : lgw.GlassInteractionBehavior.full,
-              settings: lgw.LiquidGlassSettings.clear(context).copyWith(
-                blur: 2.0,
+              settings: lgw.LiquidGlassSettings(
                 glassColor: glassColor,
+                saturation: 1.18,
+                blur: 2.5,
+                blurWeight: 1.0,
+                frost: 0,
+                thickness: 24,
+                refractiveIndex: 1.22,
+                lensModel: lgw.GlassLensModel.spherical,
+                lightAngle: 1.5707963267948966,
+                lightIntensity: 0.12,
+                ambientStrength: 0.04,
+                fresnelStrength: 0.30,
+                chromaticAberration: 0,
+                edgeAbsorption: 0.015,
+                rimShade: 0,
+                rimShadeEnds: 0,
                 rimLight: rimLight,
-                saturation: 1.22,
+                bodyShade: themeDark ? 0.28 : 0.0,
+                shadow: themeDark
+                    ? const []
+                    : const [
+                        BoxShadow(
+                          color: Color(0x16000000),
+                          blurRadius: 18,
+                          offset: Offset(0, 6),
+                        ),
+                        BoxShadow(
+                          color: Color(0x0A000000),
+                          blurRadius: 4,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
               ),
               tabs: [
                 for (final category in categories)
