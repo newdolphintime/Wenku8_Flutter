@@ -24,7 +24,7 @@ Future<Uint8List> renderReadingMomentPresentationPng(
   }
 
   await Future.wait([
-    warm(const AssetImage('assets/branding/app-icon.png')),
+    warm(readingMomentLogoProvider),
     if (presentation.showBookDetails && presentation.coverBytes != null)
       warm(MemoryImage(presentation.coverBytes!)),
   ]);

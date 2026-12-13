@@ -208,7 +208,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
   _TileAppearance? _lastTileAppearance;
   BookGridGeometry? _geometry;
   Float64List? _lastRowCoverHeights;
+  Float64List? _lastItemCoverHeights;
   double? _lastProportionalCoverWidth;
+  final Map<int, Set<VoidCallback>> _itemListeners = {};
 
   @override
   void initState() {
@@ -221,14 +223,20 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
 
   void _onAspectRatiosChanged() {
     if (!widget.grid || widget.itemAspectRatio == null || !mounted) return;
-    final previous = _lastRowCoverHeights;
+    final previousRows = _lastRowCoverHeights;
+    final previousItems = _lastItemCoverHeights;
     final columns = _columns;
     final coverWidth = _lastProportionalCoverWidth;
-    if (previous != null && columns != null && coverWidth != null) {
+    if (previousRows != null &&
+        previousItems != null &&
+        columns != null &&
+        coverWidth != null &&
+        previousItems.length == widget.itemCount) {
       final rowCount = (widget.itemCount / columns).ceil();
-      if (previous.length == rowCount) {
+      if (previousRows.length == rowCount) {
         final aspectRatioOf = widget.itemAspectRatio!;
-        var changed = false;
+        var rowHeightChanged = false;
+        List<int>? changedItems;
         for (var row = 0; row < rowCount; row++) {
           final start = row * columns;
           final end = math.min(widget.itemCount, start + columns);
@@ -236,16 +244,31 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
           for (var i = start; i < end; i++) {
             final h = coverHeightFor(coverWidth, aspectRatioOf(i));
             if (h > maxH) maxH = h;
+            if ((h - previousItems[i]).abs() >= 0.5) {
+              (changedItems ??= <int>[]).add(i);
+            }
           }
           if (maxH <= 0) {
             maxH = coverHeightFor(coverWidth, defaultCoverAspectRatio);
           }
-          if ((maxH - previous[row]).abs() >= 0.5) {
-            changed = true;
+          if ((maxH - previousRows[row]).abs() >= 0.5) {
+            rowHeightChanged = true;
             break;
           }
         }
-        if (!changed) return;
+        if (!rowHeightChanged) {
+          if (changedItems == null) return;
+          for (final i in changedItems) {
+            previousItems[i] = coverHeightFor(coverWidth, aspectRatioOf(i));
+            final listeners = _itemListeners[i];
+            if (listeners != null && listeners.isNotEmpty) {
+              for (final cb in List<VoidCallback>.of(listeners)) {
+                cb();
+              }
+            }
+          }
+          return;
+        }
       }
     }
     _invalidateGrid();
@@ -269,6 +292,7 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
     BookCollectionLayout.optimizedGrid.removeListener(_invalidateGrid);
     BookCollectionLayout.retainGridTiles.removeListener(_invalidateGrid);
     WidgetsBinding.instance.removeObserver(this);
+    _itemListeners.clear();
     super.dispose();
   }
 
@@ -484,18 +508,7 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
           widget.itemCount > 0 &&
           (_geometry?.fixed == true || autoMetrics != null);
       final reportedRowExtent = fixedRowExtent ?? (widget.grid ? 240.0 : 124.0);
-      final collectionMetrics = (
-        precedingScrollExtent: info.precedingScrollExtent,
-        columns: columns,
-        rowExtent: reportedRowExtent,
-      );
-      if (widget.onCollectionMetrics != null &&
-          _lastReportedMetrics != collectionMetrics) {
-        _lastReportedMetrics = collectionMetrics;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.onCollectionMetrics?.call(collectionMetrics);
-        });
-      }
+      Float64List? prefixOffsets;
       final Widget rows;
       if (useProportionalGrid) {
         final coverWidth = _geometry?.fixed == true
@@ -509,61 +522,79 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
         );
         final rowCoverHeights = Float64List(rowCount);
         final rowExtents = Float64List(rowCount);
+        final itemCoverHeights = Float64List(widget.itemCount);
+        final offsets = Float64List(rowCount + 1);
+        var cumulative = 0.0;
         for (var row = 0; row < rowCount; row++) {
           final start = row * columns;
           final end = math.min(widget.itemCount, start + columns);
           var maxH = 0.0;
           for (var i = start; i < end; i++) {
             final h = coverHeightFor(coverWidth, aspectRatioOf(i));
+            itemCoverHeights[i] = h;
             if (h > maxH) maxH = h;
           }
           final coverH = maxH > 0 ? maxH : defaultCoverH;
+          final extent = coverH + metadataHeight + rowGap;
           rowCoverHeights[row] = coverH;
-          rowExtents[row] = coverH + metadataHeight + rowGap;
+          rowExtents[row] = extent;
+          cumulative += extent;
+          offsets[row + 1] = cumulative;
         }
+        prefixOffsets = offsets;
         _lastRowCoverHeights = rowCoverHeights;
+        _lastItemCoverHeights = itemCoverHeights;
         _lastProportionalCoverWidth = coverWidth;
 
-        rows = SliverVariedExtentList.builder(
-          itemCount: rowCount,
-          itemExtentBuilder: (row, _) =>
-              row >= 0 && row < rowCount ? rowExtents[row] : null,
-          // Keep RepaintBoundary per individual book tile instead of per row so
-          // one cover arriving/decoding never forces its two row siblings to
-          // re-rasterize during fast 120Hz scrolling.
-          addRepaintBoundaries: false,
-          addAutomaticKeepAlives: BookCollectionLayout.retainGridTiles.value,
-          itemBuilder: (context, row) {
-            final rowCoverH = rowCoverHeights[row];
-            final start = row * columns;
-            return Padding(
-              key: ValueKey<int>(row),
-              padding: EdgeInsets.only(bottom: rowGap),
-              child: _BookGridRowScope(
-                rowCoverHeight: rowCoverH,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (var col = 0; col < columns; col++) ...[
-                      if (col != 0) SizedBox(width: gap),
-                      Expanded(
-                        child: start + col < widget.itemCount
-                            ? RepaintBoundary(
-                                child: _gridRowItem(context, start + col),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
+        rows = _SliverPrefixExtentList(
+          rowExtents: rowExtents,
+          prefixOffsets: offsets,
+          structureKey: (widget.itemCount, columns),
+          delegate: SliverChildBuilderDelegate(
+            (context, row) {
+              final rowCoverH = rowCoverHeights[row];
+              final start = row * columns;
+              return Padding(
+                key: ValueKey<int>(row),
+                padding: EdgeInsets.only(bottom: rowGap),
+                child: _BookGridRowScope(
+                  rowCoverHeight: rowCoverH,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var col = 0; col < columns; col++) ...[
+                        if (col != 0) SizedBox(width: gap),
+                        Expanded(
+                          child: start + col < widget.itemCount
+                              ? RepaintBoundary(
+                                  child: _ProportionalTileHost(
+                                    index: start + col,
+                                    listeners: _itemListeners,
+                                    builder: (context) =>
+                                        _gridRowItem(context, start + col),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+            childCount: rowCount,
+            // Keep RepaintBoundary per individual book tile instead of per row so
+            // one cover arriving/decoding never forces its two row siblings to
+            // re-rasterize during fast 120Hz scrolling.
+            addRepaintBoundaries: false,
+            addAutomaticKeepAlives: BookCollectionLayout.retainGridTiles.value,
+          ),
         );
       } else if (widget.grid &&
           fixedRowExtent != null &&
           BookCollectionLayout.optimizedGrid.value) {
         _lastRowCoverHeights = null;
+        _lastItemCoverHeights = null;
         _lastProportionalCoverWidth = null;
         // Individual cells avoid the Row/Expanded layout and lifecycle shared
         // by an entire row. Keep the old trailing space, including the last row.
@@ -581,6 +612,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
           ),
         );
       } else if (columns == 1) {
+        _lastRowCoverHeights = null;
+        _lastItemCoverHeights = null;
+        _lastProportionalCoverWidth = null;
         rows = fixedRowExtent != null
             ? SliverFixedExtentList.builder(
                 itemExtent: fixedRowExtent,
@@ -596,6 +630,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
                 itemBuilder: _item,
               );
       } else {
+        _lastRowCoverHeights = null;
+        _lastItemCoverHeights = null;
+        _lastProportionalCoverWidth = null;
         final rowCount = (widget.itemCount / columns).ceil();
         Widget buildRow(BuildContext context, int row) => Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -627,6 +664,19 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
                 itemCount: rowCount,
                 itemBuilder: buildRow,
               );
+      }
+      final collectionMetrics = (
+        precedingScrollExtent: info.precedingScrollExtent,
+        columns: columns,
+        rowExtent: reportedRowExtent,
+        rowOffsets: prefixOffsets,
+      );
+      if (widget.onCollectionMetrics != null &&
+          !_sameReportedMetrics(_lastReportedMetrics, collectionMetrics)) {
+        _lastReportedMetrics = collectionMetrics;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onCollectionMetrics?.call(collectionMetrics);
+        });
       }
       BookGridTileResolved? resolvedTile;
       if (widget.grid && appearance != null) {
@@ -721,6 +771,281 @@ class _BookCollectionSliverState extends State<BookCollectionSliver>
       return _rows = tileScopedRows;
     },
   );
+
+  static bool _sameReportedMetrics(
+    BookCollectionMetrics? a,
+    BookCollectionMetrics b,
+  ) {
+    if (a == null) return false;
+    if ((a.precedingScrollExtent - b.precedingScrollExtent).abs() >= 0.5 ||
+        a.columns != b.columns ||
+        (a.rowExtent - b.rowExtent).abs() >= 0.5) {
+      return false;
+    }
+    final oa = a.rowOffsets;
+    final ob = b.rowOffsets;
+    if (identical(oa, ob)) return true;
+    if (oa == null || ob == null || oa.length != ob.length) return false;
+    for (var i = 0; i < oa.length; i++) {
+      if ((oa[i] - ob[i]).abs() >= 0.5) return false;
+    }
+    return true;
+  }
+}
+
+/// Rebuilds only a single grid tile when its cover aspect ratio updates without
+/// changing the parent row's maximum height.
+class _ProportionalTileHost extends StatefulWidget {
+  const _ProportionalTileHost({
+    required this.index,
+    required this.listeners,
+    required this.builder,
+  });
+  final int index;
+  final Map<int, Set<VoidCallback>> listeners;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ProportionalTileHost> createState() => _ProportionalTileHostState();
+}
+
+class _ProportionalTileHostState extends State<_ProportionalTileHost> {
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  void _attach(Map<int, Set<VoidCallback>> map, int index) {
+    (map[index] ??= <VoidCallback>{}).add(_refresh);
+  }
+
+  void _detach(Map<int, Set<VoidCallback>> map, int index) {
+    final set = map[index];
+    if (set == null) return;
+    set.remove(_refresh);
+    if (set.isEmpty) map.remove(index);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _attach(widget.listeners, widget.index);
+  }
+
+  @override
+  void didUpdateWidget(_ProportionalTileHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index ||
+        !identical(oldWidget.listeners, widget.listeners)) {
+      _detach(oldWidget.listeners, oldWidget.index);
+      _attach(widget.listeners, widget.index);
+    }
+  }
+
+  @override
+  void dispose() {
+    _detach(widget.listeners, widget.index);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
+/// Variable-extent sliver backed by a prefix-sum array:
+/// O(1) index-to-offset and max-scroll-extent, O(log n) offset-to-index,
+/// with same-frame scrollOffsetCorrection when in-place row heights change.
+class _SliverPrefixExtentList extends SliverMultiBoxAdaptorWidget {
+  const _SliverPrefixExtentList({
+    required super.delegate,
+    required this.rowExtents,
+    required this.prefixOffsets,
+    required this.structureKey,
+  });
+
+  final Float64List rowExtents;
+  final Float64List prefixOffsets;
+  final (int, int) structureKey;
+
+  @override
+  _RenderSliverPrefixExtentList createRenderObject(BuildContext context) {
+    final element = context as SliverMultiBoxAdaptorElement;
+    return _RenderSliverPrefixExtentList(
+      childManager: element,
+      rowExtents: rowExtents,
+      prefixOffsets: prefixOffsets,
+      structureKey: structureKey,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSliverPrefixExtentList renderObject,
+  ) {
+    renderObject.updateExtents(
+      rowExtents,
+      prefixOffsets,
+      structureKey: structureKey,
+    );
+  }
+}
+
+class _RenderSliverPrefixExtentList extends RenderSliverFixedExtentBoxAdaptor {
+  _RenderSliverPrefixExtentList({
+    required super.childManager,
+    required Float64List rowExtents,
+    required Float64List prefixOffsets,
+    required (int, int) structureKey,
+  }) : _rowExtents = rowExtents,
+       _prefixOffsets = prefixOffsets,
+       _structureKey = structureKey;
+
+  Float64List _rowExtents;
+  Float64List _prefixOffsets;
+  (int, int) _structureKey;
+  Float64List? _pendingPrevOffsets;
+
+  late final ItemExtentBuilder _extentBuilder = _extentForRow;
+
+  double? _extentForRow(int index, SliverLayoutDimensions _) =>
+      index >= 0 && index < _rowExtents.length ? _rowExtents[index] : null;
+
+  void updateExtents(
+    Float64List rowExtents,
+    Float64List prefixOffsets, {
+    required (int, int) structureKey,
+  }) {
+    final sameStructure = _structureKey == structureKey;
+    if (sameStructure &&
+        identical(_rowExtents, rowExtents) &&
+        identical(_prefixOffsets, prefixOffsets)) {
+      return;
+    }
+    var changed = !sameStructure || _rowExtents.length != rowExtents.length;
+    if (!changed) {
+      for (var i = 0; i < rowExtents.length; i++) {
+        if ((_rowExtents[i] - rowExtents[i]).abs() >= 0.01) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      if (sameStructure && _prefixOffsets.length == prefixOffsets.length) {
+        _pendingPrevOffsets ??= _prefixOffsets;
+      } else {
+        _pendingPrevOffsets = null;
+      }
+    }
+    _structureKey = structureKey;
+    _rowExtents = rowExtents;
+    _prefixOffsets = prefixOffsets;
+    if (changed) {
+      markNeedsLayout();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final prevOffsets = _pendingPrevOffsets;
+    if (prevOffsets != null) {
+      _pendingPrevOffsets = null;
+      final scrollOffset = constraints.scrollOffset;
+      if (scrollOffset > 0.5 &&
+          prevOffsets.length == _prefixOffsets.length &&
+          prevOffsets.length >= 2) {
+        final count = prevOffsets.length - 1;
+        final double newScrollOffset;
+        if (scrollOffset >= prevOffsets[count]) {
+          newScrollOffset =
+              scrollOffset + (_prefixOffsets[count] - prevOffsets[count]);
+        } else {
+          final row = _binarySearchRowStart(prevOffsets, scrollOffset);
+          final sub = scrollOffset - prevOffsets[row];
+          final newRowExtent = (_prefixOffsets[row + 1] - _prefixOffsets[row])
+              .clamp(1.0, double.infinity);
+          newScrollOffset =
+              _prefixOffsets[row] + sub.clamp(0.0, newRowExtent * 0.99);
+        }
+        final clampedNew = newScrollOffset < 0.0 ? 0.0 : newScrollOffset;
+        final correction = clampedNew - scrollOffset;
+        if (correction.isFinite && correction.abs() >= 0.5) {
+          geometry = SliverGeometry(scrollOffsetCorrection: correction);
+          return;
+        }
+      }
+    }
+    super.performLayout();
+  }
+
+  static int _binarySearchRowStart(Float64List offsets, double scrollOffset) {
+    final count = offsets.length - 1;
+    var lo = 1;
+    var hi = count;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (offsets[mid] <= scrollOffset) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo - 1;
+  }
+
+  @override
+  double? get itemExtent => null;
+
+  @override
+  ItemExtentBuilder get itemExtentBuilder => _extentBuilder;
+
+  @override
+  double indexToLayoutOffset(double itemExtent, int index) {
+    final count = _rowExtents.length;
+    if (count == 0 || index <= 0) return 0.0;
+    if (index >= count) return _prefixOffsets[count];
+    return _prefixOffsets[index];
+  }
+
+  int _binarySearchIndex(double scrollOffset) {
+    final count = _rowExtents.length;
+    if (count == 0 || scrollOffset <= 0.0) return 0;
+    if (scrollOffset >= _prefixOffsets[count]) return count - 1;
+    var lo = 1;
+    var hi = count;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (_prefixOffsets[mid] < scrollOffset) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo - 1;
+  }
+
+  @override
+  int getMinChildIndexForScrollOffset(double scrollOffset, double itemExtent) =>
+      _binarySearchIndex(scrollOffset);
+
+  @override
+  int getMaxChildIndexForScrollOffset(double scrollOffset, double itemExtent) =>
+      _binarySearchIndex(scrollOffset);
+
+  @override
+  double computeMaxScrollOffset(
+    SliverConstraints constraints,
+    double itemExtent,
+  ) => _prefixOffsets.isEmpty ? 0.0 : _prefixOffsets.last;
+
+  @override
+  double estimateMaxScrollOffset(
+    SliverConstraints constraints, {
+    int? firstIndex,
+    int? lastIndex,
+    double? leadingScrollOffset,
+    double? trailingScrollOffset,
+  }) => _prefixOffsets.isEmpty ? 0.0 : _prefixOffsets.last;
 }
 
 typedef _SliverGeometryLayoutInfo = ({

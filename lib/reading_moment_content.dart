@@ -9,6 +9,13 @@ import 'reading_moments.dart';
 import 'reading_visual_theme.dart';
 import 'reading_visual_theme_picker.dart';
 
+/// Shared resized logo provider so offscreen export prewarming and on-screen
+/// painting hit the exact same [ImageCache] entry on cold start.
+const ImageProvider readingMomentLogoProvider = ResizeImage(
+  AssetImage('assets/branding/app-icon.png'),
+  width: 48,
+);
+
 /// Monochrome Liquid Glass visual style for Reading Moments (`阅读纪念`).
 /// Maps 1-to-1 onto persisted [ReadingVisualTheme] IDs without altering storage.
 @immutable
@@ -253,15 +260,16 @@ class ReadingMomentStyleThumbnail extends StatelessWidget {
     final isInk = theme == ReadingVisualTheme.ink;
     final isCard = theme == ReadingVisualTheme.festival;
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [s.bgStart, s.bgEnd],
+    return MediaQuery.withNoTextScaling(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [s.bgStart, s.bgEnd],
+          ),
         ),
-      ),
-      child: Stack(
+        child: Stack(
         fit: StackFit.expand,
         children: [
           CustomPaint(painter: _MomentGlassBackdropPainter(s)),
@@ -459,6 +467,7 @@ class ReadingMomentStyleThumbnail extends StatelessWidget {
           CustomPaint(painter: _MomentGlassRimPainter(s, radius: 11)),
         ],
       ),
+      ),
     );
   }
 
@@ -547,17 +556,30 @@ class ReadingMomentContent extends StatelessWidget {
   final bool compact;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (_, constraints) =>
-        _MomentComposition(presentation, constraints.maxWidth, compact).build(),
-  );
+  Widget build(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    return LayoutBuilder(
+      builder: (_, constraints) => _MomentComposition(
+        presentation,
+        constraints.maxWidth,
+        compact,
+        textScale,
+      ).build(),
+    );
+  }
 }
 
 class _MomentComposition {
-  _MomentComposition(this.presentation, this.width, this.compact);
+  _MomentComposition(
+    this.presentation,
+    this.width,
+    this.compact,
+    this.textScale,
+  );
   final ReadingMomentPresentation presentation;
   final double width;
   final bool compact;
+  final double textScale;
 
   ReadingMoment get moment => presentation.moment;
   ReadingCompletionSnapshot? get completion => moment.completion;
@@ -656,8 +678,24 @@ class _MomentComposition {
   Widget header({Color? color, Color? muted, bool showCode = true}) {
     final primaryInk = color ?? style.foreground;
     final secondaryInk = muted ?? style.muted;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+    final datePill = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: style.chipBg,
+        borderRadius: BorderRadius.circular(99),
+        border: Border.all(color: style.panelBorder, width: 0.65),
+      ),
+      child: text(
+        readingMomentDate(moment.earnedAt),
+        size: 10,
+        color: secondaryInk,
+        display: true,
+        height: 1.1,
+        letterSpacing: 0.5,
+      ),
+    );
+    final brand = Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           width: 18,
@@ -667,11 +705,11 @@ class _MomentComposition {
             border: Border.all(color: style.panelBorder, width: 0.6),
           ),
           clipBehavior: Clip.antiAlias,
-          child: Image.asset(
-            'assets/branding/app-icon.png',
+          child: const Image(
+            image: readingMomentLogoProvider,
             width: 18,
             height: 18,
-            cacheWidth: 48,
+            fit: BoxFit.cover,
             excludeFromSemantics: true,
           ),
         ),
@@ -683,34 +721,24 @@ class _MomentComposition {
           weight: FontWeight.w600,
           height: 1.2,
         ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: text(
-            marker,
-            size: 10.5,
-            color: secondaryInk,
-            height: 1.2,
-          ),
+      ],
+    );
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            brand,
+            text(marker, size: 10.5, color: secondaryInk, height: 1.2),
+          ],
         ),
-        if (showCode) ...[
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: style.chipBg,
-              borderRadius: BorderRadius.circular(99),
-              border: Border.all(color: style.panelBorder, width: 0.65),
-            ),
-            child: text(
-              readingMomentDate(moment.earnedAt),
-              size: 10,
-              color: secondaryInk,
-              display: true,
-              height: 1.1,
-              letterSpacing: 0.5,
-            ),
-          ),
-        ],
+        if (showCode) FittedBox(fit: BoxFit.scaleDown, child: datePill),
       ],
     );
   }
@@ -859,78 +887,90 @@ class _MomentComposition {
         completion!.firstReadAt != null ||
         completion!.lastReadAt != null;
     final hasDuration = completion!.verifiedSeconds != null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            if (hasDuration)
-              Expanded(
-                child: Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 11 : 13,
-                    vertical: compact ? 10 : 12,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cellBg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: cellBorder, width: 0.75),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+    final stackStats = textScale > 1.35 || width < 260;
+    final durationTile = hasDuration
+        ? Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 11 : 13,
+              vertical: compact ? 10 : 12,
+            ),
+            decoration: BoxDecoration(
+              color: cellBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: cellBorder, width: 0.75),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                text('有效阅读', size: 10.5, color: muted, height: 1.2),
+                const SizedBox(height: 5),
+                text(
+                  readingMomentDuration(completion!.verifiedSeconds!),
+                  size: compact ? 15.5 : 18.5,
+                  color: ink,
+                  weight: FontWeight.w700,
+                  height: 1.2,
+                ),
+              ],
+            ),
+          )
+        : null;
+    final daysTile = showDays
+        ? Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 11 : 13,
+              vertical: compact ? 10 : 12,
+            ),
+            decoration: BoxDecoration(
+              color: cellBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: cellBorder, width: 0.75),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                text('累计阅读日', size: 10.5, color: muted, height: 1.2),
+                const SizedBox(height: 3),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
                     children: [
-                      text('有效阅读', size: 10.5, color: muted, height: 1.2),
-                      const SizedBox(height: 5),
                       text(
-                        readingMomentDuration(completion!.verifiedSeconds!),
-                        size: compact ? 15.5 : 18.5,
+                        '${completion!.readingDays}',
+                        size: compact ? 22 : 28,
                         color: ink,
-                        weight: FontWeight.w700,
-                        height: 1.2,
+                        display: true,
+                        height: 1.0,
                       ),
+                      const SizedBox(width: 4),
+                      text('天', size: 11, color: muted, height: 1.2),
                     ],
                   ),
                 ),
-              ),
-            if (hasDuration && showDays) const SizedBox(width: 10),
-            if (showDays)
-              Expanded(
-                child: Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 11 : 13,
-                    vertical: compact ? 10 : 12,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cellBg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: cellBorder, width: 0.75),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      text('累计阅读日', size: 10.5, color: muted, height: 1.2),
-                      const SizedBox(height: 3),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
-                        children: [
-                          text(
-                            '${completion!.readingDays}',
-                            size: compact ? 22 : 28,
-                            color: ink,
-                            display: true,
-                            height: 1.0,
-                          ),
-                          const SizedBox(width: 4),
-                          text('天', size: 11, color: muted, height: 1.2),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
+              ],
+            ),
+          )
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (stackStats) ...[
+          ?durationTile,
+          if (durationTile != null && daysTile != null)
+            const SizedBox(height: 8),
+          ?daysTile,
+        ] else
+          Row(
+            children: [
+              if (durationTile != null) Expanded(child: durationTile),
+              if (durationTile != null && daysTile != null)
+                const SizedBox(width: 10),
+              if (daysTile != null) Expanded(child: daysTile),
+            ],
+          ),
         if (completion!.firstReadAt != null ||
             completion!.lastReadAt != null) ...[
           const SizedBox(height: 12),
@@ -1016,9 +1056,9 @@ class _MomentComposition {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  eyebrow(style.code),
+                  Expanded(child: eyebrow(style.code)),
+                  const SizedBox(width: 8),
                   _glassLensBadge(style),
                 ],
               ),
@@ -1144,11 +1184,15 @@ class _MomentComposition {
                     children: [
                       eyebrow('MOMENT TIME'),
                       const SizedBox(height: 6),
-                      text(
-                        clockText,
-                        size: compact ? 30 : 42,
-                        display: true,
-                        height: 1.04,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: text(
+                          clockText,
+                          size: compact ? 30 : 42,
+                          display: true,
+                          height: 1.04,
+                        ),
                       ),
                       const SizedBox(height: 4),
                       text('留念时刻', size: 11, color: style.muted, height: 1.2),
@@ -1263,8 +1307,11 @@ class _MomentComposition {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
                     eyebrow('FRAME · 01'),
                     text(
@@ -1391,36 +1438,44 @@ class _MomentComposition {
                     ),
                   ),
                   const SizedBox(width: 12),
-                  Container(
+                  SizedBox(
                     width: compact ? 42 : 48,
                     height: compact ? 42 : 48,
-                    decoration: BoxDecoration(
-                      color: style.chipBg,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: style.foreground.withValues(alpha: .16),
-                        width: 0.9,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: style.chipBg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: style.foreground.withValues(alpha: .16),
+                          width: 0.9,
+                        ),
                       ),
-                    ),
-                    alignment: Alignment.center,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        text(
-                          '文库',
-                          size: compact ? 11 : 12,
-                          weight: FontWeight.w700,
-                          height: 1.1,
+                      child: Center(
+                        child: MediaQuery.withNoTextScaling(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                text(
+                                  '文库',
+                                  size: compact ? 11 : 12,
+                                  weight: FontWeight.w700,
+                                  height: 1.1,
+                                ),
+                                const SizedBox(height: 2),
+                                text(
+                                  '${moment.earnedAt.month.toString().padLeft(2, '0')}.${moment.earnedAt.day.toString().padLeft(2, '0')}',
+                                  size: 8.5,
+                                  color: style.muted,
+                                  display: true,
+                                  height: 1.0,
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                        const SizedBox(height: 2),
-                        text(
-                          '${moment.earnedAt.month.toString().padLeft(2, '0')}.${moment.earnedAt.day.toString().padLeft(2, '0')}',
-                          size: 8.5,
-                          color: style.muted,
-                          display: true,
-                          height: 1.0,
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ],

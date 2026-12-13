@@ -1,15 +1,19 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 typedef BookCollectionMetrics = ({
   double precedingScrollExtent,
   int columns,
   double rowExtent,
+  Float64List? rowOffsets,
 });
 
 /// Preserves the top-visible book in memory across multitasking resumes, window
-/// inset changes, and background list updates within the active app session.
+/// inset changes, dynamic proportional cover-height updates, and background
+/// list updates within the active app session.
 /// Does not persist or restore scroll positions across app restarts.
 class BookScrollAnchor {
   BookCollectionMetrics? _metrics;
@@ -69,16 +73,18 @@ class BookScrollAnchor {
   }) {
     attachController(controller);
     final prev = _metrics;
-    if (prev != null &&
-        (prev.precedingScrollExtent - metrics.precedingScrollExtent).abs() <
-            0.5 &&
-        prev.columns == metrics.columns &&
-        (prev.rowExtent - metrics.rowExtent).abs() < 0.5) {
+    if (prev != null && _sameMetrics(prev, metrics)) {
       return;
     }
     _metrics = metrics;
     if (prev != null && !_userScrolling && _anchorBookId != null) {
-      _scheduleRestore();
+      final phase = SchedulerBinding.instance.schedulerPhase;
+      if (phase == SchedulerPhase.postFrameCallbacks ||
+          phase == SchedulerPhase.idle) {
+        _restoreNow();
+      } else {
+        _scheduleRestore();
+      }
     }
   }
 
@@ -140,10 +146,13 @@ class BookScrollAnchor {
       return;
     }
     final relY = safePixels - m.precedingScrollExtent;
-    final topRow = (relY / m.rowExtent).floor().clamp(0, _bookIds.length);
+    final maxRow = (_bookIds.length - 1) ~/ m.columns;
+    final topRow = _rowForRelY(m, relY, maxRow);
     final idx = (topRow * m.columns).clamp(0, _bookIds.length - 1);
+    final rowTop = _offsetForRow(m, topRow);
+    final rowHeight = _extentForRow(m, topRow);
     _anchorBookId = _bookIds[idx];
-    _subRowOffset = (relY - topRow * m.rowExtent).clamp(0.0, m.rowExtent);
+    _subRowOffset = (relY - rowTop).clamp(0.0, rowHeight);
   }
 
   void _scheduleRestore() {
@@ -166,10 +175,11 @@ class BookScrollAnchor {
       final idx = _bookIds.indexOf(anchorId);
       if (idx >= 0) {
         final row = idx ~/ m.columns;
+        final rowHeight = _extentForRow(m, row);
         target =
             m.precedingScrollExtent +
-            row * m.rowExtent +
-            _subRowOffset.clamp(0.0, m.rowExtent * 0.99);
+            _offsetForRow(m, row) +
+            _subRowOffset.clamp(0.0, rowHeight * 0.99);
       } else if (_rawPixels > 0) {
         target = _rawPixels;
       }
@@ -178,9 +188,67 @@ class BookScrollAnchor {
     }
     if (target == null) return;
     final clamped = target.clamp(pos.minScrollExtent, pos.maxScrollExtent);
-    if ((pos.pixels - clamped).abs() > 2.0) {
+    if ((pos.pixels - clamped).abs() > 0.5) {
       pos.jumpTo(clamped);
+    } else {
+      _rawPixels = pos.pixels;
     }
+  }
+
+  static int _rowForRelY(BookCollectionMetrics m, double relY, int maxRow) {
+    final offsets = m.rowOffsets;
+    if (offsets != null && offsets.length >= 2) {
+      final count = offsets.length - 1;
+      if (relY <= 0) return 0;
+      if (relY >= offsets[count]) return (count - 1).clamp(0, maxRow);
+      var lo = 1;
+      var hi = count;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (offsets[mid] <= relY) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      return (lo - 1).clamp(0, maxRow);
+    }
+    return (relY / m.rowExtent).floor().clamp(0, maxRow);
+  }
+
+  static double _offsetForRow(BookCollectionMetrics m, int row) {
+    final offsets = m.rowOffsets;
+    if (offsets != null && offsets.length >= 2) {
+      return offsets[row.clamp(0, offsets.length - 1)];
+    }
+    return row * m.rowExtent;
+  }
+
+  static double _extentForRow(BookCollectionMetrics m, int row) {
+    final offsets = m.rowOffsets;
+    if (offsets != null && offsets.length >= 2) {
+      final r = row.clamp(0, offsets.length - 2);
+      return (offsets[r + 1] - offsets[r]).clamp(1.0, double.infinity);
+    }
+    return m.rowExtent;
+  }
+
+  static bool _sameMetrics(BookCollectionMetrics a, BookCollectionMetrics b) {
+    if ((a.precedingScrollExtent - b.precedingScrollExtent).abs() >= 0.5 ||
+        a.columns != b.columns ||
+        (a.rowExtent - b.rowExtent).abs() >= 0.5) {
+      return false;
+    }
+    return _sameOffsets(a.rowOffsets, b.rowOffsets);
+  }
+
+  static bool _sameOffsets(Float64List? a, Float64List? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if ((a[i] - b[i]).abs() >= 0.5) return false;
+    }
+    return true;
   }
 
   static bool _sameIds(List<int> a, List<int> b) {

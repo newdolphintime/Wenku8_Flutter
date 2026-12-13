@@ -1757,6 +1757,8 @@ class ArchiveShelfSceneRender extends RenderBox
   int debugVisibilityCount = 0;
   int _visibleRevision = -1;
   List<int> _visibleSlots = const [];
+  List<int> _lastSemanticsVisible = const [];
+  bool _layoutPending = true;
   double get debugFocus => _pose.logicalFocus;
   int get debugCentreSlot => _pose.focus.round();
   int get debugPoolCount => _pose.poolCount;
@@ -1887,6 +1889,27 @@ class ArchiveShelfSceneRender extends RenderBox
 
   void _onPosePaint() {
     markNeedsPaint();
+    if (hasSize &&
+        !_layoutPending &&
+        owner?.semanticsOwner != null &&
+        !_sameSlots(_visible, _lastSemanticsVisible)) {
+      markNeedsSemanticsUpdate();
+    }
+  }
+
+  @override
+  void markNeedsLayout() {
+    _layoutPending = true;
+    super.markNeedsLayout();
+  }
+
+  static bool _sameSlots(List<int> a, List<int> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   @override
@@ -1906,6 +1929,7 @@ class ArchiveShelfSceneRender extends RenderBox
   @override
   void performLayout() {
     _visibleRevision = -1;
+    _lastSemanticsVisible = const [];
     size = constraints.biggest;
     _scrollOffset.applyViewportDimension(size.width);
     // A resized viewport may correct its pixels on the first attempt. Accept
@@ -1933,6 +1957,7 @@ class ArchiveShelfSceneRender extends RenderBox
       _boxes.add(child);
       child = childAfter(child);
     }
+    _layoutPending = false;
     debugLayoutCount++;
   }
 
@@ -1992,7 +2017,9 @@ class ArchiveShelfSceneRender extends RenderBox
 
   @override
   void visitChildrenForSemantics(RenderObjectVisitor visitor) {
-    for (final i in _visible.reversed) {
+    final visible = _visible;
+    _lastSemanticsVisible = visible;
+    for (final i in visible.reversed) {
       visitor(_boxes[i]);
     }
   }
