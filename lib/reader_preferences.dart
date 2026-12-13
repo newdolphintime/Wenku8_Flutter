@@ -200,7 +200,7 @@ class ReaderPreferences {
     final headingKey = epubHeadingStyles ? '' : ':heading=plain';
     final imageScaleKey = epubImageScale == ReaderEpubImageScale.original
         ? ''
-        : ':img=${epubImageScale.name}';
+        : ':img-css=${epubImageScale.name}';
     final textKey =
         letterSpacing == .1 && textWeight == ReaderTextWeight.regular
         ? ''

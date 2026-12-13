@@ -95,6 +95,37 @@ class LocalImageLayout {
       radiusBottomRight != null ||
       radiusBottomLeft != null;
 
+  static bool _isConstrainingLength(String? value) {
+    if (value == null) return false;
+    final match = _length.firstMatch(value);
+    if (match == null) return false;
+    if (match[2] == '%') {
+      final number = double.tryParse(match[1]!);
+      return number != null && number < 100.0;
+    }
+    // Concrete units (`px`, `em`, `rem`, `pt`, or unitless HTML pixel
+    // attributes) represent explicit author size constraints.
+    return true;
+  }
+
+  /// Whether the EPUB author explicitly constrained this image's size via a
+  /// concrete length (`px`/`em`/`rem`/`pt`/unitless pixels) or a narrowing
+  /// percentage (`< 100%`). Bare images and `100%` full-bleed rules
+  /// (`width: 100%`, `max-width: 100%`, `height: 100%`, `max-height: 100%`)
+  /// remain overridable by reader-level image scaling.
+  bool get hasExplicitSizeConstraint =>
+      _isConstrainingLength(width) ||
+      _isConstrainingLength(height) ||
+      _isConstrainingLength(maxWidth) ||
+      _isConstrainingLength(maxHeight);
+
+  /// Returns the effective reader scale like a CSS fallback override:
+  /// returns `1.0` when the book already constrains this image's size.
+  double effectiveScale(double scale) {
+    if (hasExplicitSizeConstraint || !scale.isFinite) return 1.0;
+    return scale.clamp(0.1, 1.0);
+  }
+
   bool get isEmpty =>
       width == null &&
       height == null &&
@@ -173,7 +204,7 @@ class LocalImageLayout {
     double scale = 1.0,
   }) {
     if (!hasBorderRadius || size.width <= 0 || size.height <= 0) return null;
-    final clampedScale = scale.isFinite ? scale.clamp(0.1, 1.0) : 1.0;
+    final appliedScale = effectiveScale(scale);
     (double x, double y) corner(String? raw) {
       if (raw == null) return (0, 0);
       final match = _length.firstMatch(raw);
@@ -190,7 +221,7 @@ class LocalImageLayout {
             'pt' => 96 / 72,
             _ => 1.0,
           } *
-          clampedScale;
+          appliedScale;
       return (px, px);
     }
 
@@ -261,9 +292,9 @@ class LocalImageLayout {
       ),
     );
     final resolved = applyBoxFit(BoxFit.scaleDown, desired, bound).destination;
-    final clampedScale = scale.isFinite ? scale.clamp(0.1, 1.0) : 1.0;
-    return clampedScale == 1.0
+    final appliedScale = effectiveScale(scale);
+    return appliedScale == 1.0
         ? resolved
-        : Size(resolved.width * clampedScale, resolved.height * clampedScale);
+        : Size(resolved.width * appliedScale, resolved.height * appliedScale);
   }
 }

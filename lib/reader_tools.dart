@@ -1638,6 +1638,13 @@ class _ReaderToolsState extends State<ReaderTools>
                 _readerPreferences.copyWith(epubImageScale: scale),
               ),
             ),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: AppText(
+                '仅作用于未指定具体尺寸的图片，书内已约束宽高的插图与图标保持原样。',
+                style: TextStyle(fontSize: 12, height: 1.6),
+              ),
+            ),
             const SizedBox(height: 8),
           ],
         ),
