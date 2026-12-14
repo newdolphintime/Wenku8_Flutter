@@ -12,6 +12,7 @@ import 'gallery_save_button.dart';
 import 'library_state.dart';
 import 'local_platform.dart';
 import 'local_book_edit_widgets.dart';
+import 'reading_moment_content.dart' show readingMomentThemePresentation;
 import 'reading_report_layout.dart';
 import 'reading_report_insights.dart';
 import 'reading_report_options.dart';
@@ -525,10 +526,7 @@ class _ReadingReportPageState extends State<ReadingReportPage> {
 
   ReadingVisualThemePresentation _reportThemePresentation(
     ReadingVisualTheme visual,
-  ) => ReadingVisualThemePresentation.fromExportTheme(
-    visual,
-    at: statisticsDay(_options.endAt(_now)),
-  );
+  ) => readingMomentThemePresentation(visual);
 
   Widget _controls(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,

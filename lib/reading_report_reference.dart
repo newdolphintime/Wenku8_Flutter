@@ -81,8 +81,6 @@ class _ReferencePosterComposer extends _ReportArtDirectionComposer
       .take(options.bookLimit)
       .toList();
   int get _bookCount => _activeBookIds.length;
-  bool get _hasReading =>
-      data.periodSeconds > 0 || data.analysis.measuredMilliseconds > 0;
   bool _hasTitle(String value) => readingReportHasMetadataText(value);
   String get _displayTitle =>
       options.title.trim().isEmpty || options.title.trim() == '我的阅读档案'
@@ -214,58 +212,6 @@ class _ReferencePosterComposer extends _ReportArtDirectionComposer
     );
   }
 
-  double _identity(double top, {double x = 32, double width = 536}) {
-    top +=
-        printText(
-          name,
-          x,
-          top,
-          width: width,
-          size: 18,
-          weight: FontWeight.w600,
-        ) +
-        7;
-    top +=
-        printText(range, x, top, width: width, size: 12, color: colors.muted) +
-        12;
-    if (options.note.trim().isNotEmpty) {
-      top +=
-          printText(
-            options.note.trim(),
-            x,
-            top,
-            width: width,
-            size: 14,
-            color: colors.muted,
-            height: 1.6,
-          ) +
-          12;
-    }
-    return top;
-  }
-
-  double _total(
-    double x,
-    double top,
-    double width, {
-    double size = 94,
-    Color? color,
-  }) {
-    if (!_hasReading) return 0;
-    if (data.periodSeconds == 0 && data.analysis.measuredMilliseconds > 0) {
-      return printText(
-        '不足1秒',
-        x,
-        top,
-        width: width,
-        size: 45,
-        color: color,
-        weight: FontWeight.w600,
-      );
-    }
-    return imageDuration(x, top, width: width, size: size, color: color);
-  }
-
   double _quietOpening() {
     _masthead(color: night ? paper : null);
     final art = readingReportHeroArt(data, options);
@@ -369,17 +315,6 @@ class _ReferencePosterComposer extends _ReportArtDirectionComposer
     return top + height + (height > 0 ? gap : 0);
   }
 
-  String? _monthFigure(StatisticsAnalysisMonth month) {
-    if (month.totalSeconds == null && month.measuredMilliseconds == 0) {
-      return null;
-    }
-    final ms = math.max(
-      (month.totalSeconds ?? 0) * 1000,
-      month.measuredMilliseconds,
-    );
-    return ms > 0 && ms < 1000 ? '＜1s' : _compactTime(ms ~/ 1000);
-  }
-
   String _compactTime(int seconds) => seconds < 60
       ? '${seconds}s'
       : seconds < 3600
@@ -477,10 +412,6 @@ class _ReferencePosterComposer extends _ReportArtDirectionComposer
           15;
     }
     return math.max(cursor, hasDial ? top + dialSize : 0.0) + 10;
-  }
-
-  double _calendarContent(double width, {bool heading = true}) {
-    return drawReadingCalendar(width, heading: heading);
   }
 
   String _bookDuration(StatisticsAnalysisBook b) => _bookMilliseconds(b) > 0

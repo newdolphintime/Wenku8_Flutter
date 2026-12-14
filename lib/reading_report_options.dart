@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:characters/characters.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'reading_export_theme.dart';
+import 'reading_moment_content.dart' show readingMomentStyle;
 import 'reading_report_range.dart';
 import 'reading_visual_theme.dart';
 
@@ -18,8 +18,8 @@ enum ReadingReportTemplate {
 
   const ReadingReportTemplate(this.theme);
   final ReadingVisualTheme theme;
-  String get label => readingExportTheme(theme).label;
-  String get description => readingExportTheme(theme).description;
+  String get label => readingMomentStyle(theme).label;
+  String get description => readingMomentStyle(theme).description;
 }
 
 enum ReadingReportPalette {

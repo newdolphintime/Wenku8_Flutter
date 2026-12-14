@@ -161,7 +161,7 @@ Future<ReadingReportComponents> captureReadingReportComponents(
   ReadingReportOptions options, {
   String? serifFamily,
 }) async {
-  final colors = ReadingReportColors(options);
+  final colors = readingReportBodyColors(options);
   final dark = colors.isDark;
   final original = Theme.of(context);
   final scheme = original.colorScheme.copyWith(
@@ -195,23 +195,13 @@ Future<ReadingReportComponents> captureReadingReportComponents(
   }
 
   try {
-    final artKey = readingReportHeroArt(data, options);
+    const artKey = 'app_icon';
     final art = await loadReadingReportArt(
       context,
-      'assets/report/$artKey.webp',
+      'assets/branding/app-icon.png',
     );
     owned.add(art);
-    final illustrations = <String, ui.Image>{};
-    for (final key in readingReportArtKeys(data, options)) {
-      if (key == artKey) continue;
-      if (!context.mounted) throw const FormatException('报告页面已关闭');
-      final image = await loadReadingReportArt(
-        context,
-        'assets/report/$key.webp',
-      );
-      illustrations[key] = image;
-      owned.add(image);
-    }
+    const illustrations = <String, ui.Image>{};
     final monthly =
         visible.contains(ReadingReportModule.rhythm) && spec.captureMonthly
         ? await capture(

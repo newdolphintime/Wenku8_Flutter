@@ -10,6 +10,7 @@ import 'reading_visual_theme.dart';
 import 'reading_analysis_charts.dart';
 import 'reading_report_reference_assets.dart';
 import 'reading_export_theme.dart';
+import 'reading_moment_content.dart' show ReadingMomentStyle, readingMomentStyle;
 
 part 'reading_report_composition.dart';
 part 'reading_report_plate.dart';
@@ -17,10 +18,7 @@ part 'reading_report_print.dart';
 part 'reading_report_analysis_print.dart';
 part 'reading_report_art_direction.dart';
 part 'reading_report_reference.dart';
-part 'reading_report_papercut_255.dart';
-part 'reading_report_dossier_night_255.dart';
-part 'reading_report_seasons_film_255.dart';
-part 'reading_report_landscape_travel_255.dart';
+part 'reading_report_liquid_glass.dart';
 part 'reading_report_dimension_print.dart';
 part 'reading_report_calendar_257.dart';
 
@@ -51,25 +49,16 @@ class ReadingReportCaptureSpec {
 
 ReadingReportCaptureSpec readingReportCaptureSpec(
   ReadingReportOptions options,
-) => ReadingReportCaptureSpec(
-  monthlySize: const Size(536, 145),
+) => const ReadingReportCaptureSpec(
+  monthlySize: Size(536, 145),
   captureMonthly: false,
   calendarWidth: 536,
-  progressSize: Size(switch (options.template) {
-    ReadingReportTemplate.archive => 362,
-    ReadingReportTemplate.ink => 460,
-    ReadingReportTemplate.festival => 504,
-    _ => 536,
-  }, 146),
-  coverSize: const Size(34, 48),
+  progressSize: Size(488, 146),
+  coverSize: Size(46, 65),
   captureRing: false,
   captureCalendar: false,
-  captureProgress: const {
-    ReadingReportTemplate.archive,
-    ReadingReportTemplate.ink,
-    ReadingReportTemplate.festival,
-  }.contains(options.template),
-  captureBookCovers: options.template == ReadingReportTemplate.archive,
+  captureProgress: true,
+  captureBookCovers: true,
 );
 
 class ReadingReportDuration {
@@ -139,23 +128,43 @@ class ReadingReportColors {
   });
 
   ReadingReportColors(ReadingReportOptions options) {
-    final base = readingExportTheme(options.template.theme);
-    background = base.background;
+    final base = readingMomentStyle(options.template.theme);
+    background = base.bgStart;
     ink = base.foreground;
     muted = base.muted;
-    final night = isDark;
+    final night = base.isDark;
     accent = switch (options.palette) {
       ReadingReportPalette.pine => base.accent,
       ReadingReportPalette.vermilion =>
-        night ? const Color(0xffe7b4a4) : const Color(0xffa94d38),
+        night ? const Color(0xFFE5A698) : const Color(0xFFB04A3A),
       ReadingReportPalette.blue =>
-        night ? const Color(0xffb8cce6) : const Color(0xff456b94),
+        night ? const Color(0xFFA9C4E4) : const Color(0xFF3B5F8A),
       ReadingReportPalette.plum =>
-        night ? const Color(0xffdac5df) : const Color(0xff896489),
+        night ? const Color(0xFFD2BBD8) : const Color(0xFF7A5B82),
     };
   }
   late final Color background, ink, muted, accent;
   bool get isDark => background.computeLuminance() < .15;
+}
+
+/// Surface colors used for body module cards and captured widgets (progress
+/// bands, fallback covers). For [ReadingReportTemplate.signal], the hero is
+/// dark obsidian while all body modules sit on a pure-white rounded sheet.
+ReadingReportColors readingReportBodyColors(ReadingReportOptions options) {
+  if (options.template != ReadingReportTemplate.signal) {
+    return ReadingReportColors(options);
+  }
+  return ReadingReportColors.surface(
+    background: const Color(0xFFFFFFFF),
+    ink: const Color(0xFF171717),
+    muted: const Color(0xFF6E6E73),
+    accent: switch (options.palette) {
+      ReadingReportPalette.pine => const Color(0xFF171717),
+      ReadingReportPalette.vermilion => const Color(0xFFB04A3A),
+      ReadingReportPalette.blue => const Color(0xFF3B5F8A),
+      ReadingReportPalette.plum => const Color(0xFF7A5B82),
+    },
+  );
 }
 
 ({int width, int height}) readingReportPixelSize(
@@ -266,56 +275,12 @@ class ReadingReportLayout {
     ReadingReportInsights? insights,
   }) {
     final text = translate ?? (String value) => value;
-    final composer = switch (options.template) {
-      ReadingReportTemplate.archive => _ArchivePosterComposer(
-        data,
-        options,
-        text,
-        components,
-      ),
-      ReadingReportTemplate.constellation => _NightPosterComposer(
-        data,
-        options,
-        text,
-        components,
-      ),
-      ReadingReportTemplate.editorial => _SeasonPosterComposer(
-        data,
-        options,
-        text,
-        components,
-      ),
-      ReadingReportTemplate.score => _FilmPosterComposer(
-        data,
-        options,
-        text,
-        components,
-      ),
-      ReadingReportTemplate.signal => _PaperCutPosterComposer(
-        data,
-        options,
-        text,
-        components,
-      ),
-      ReadingReportTemplate.shelf => _HarborPosterComposer(
-        data,
-        options,
-        text,
-        components,
-      ),
-      ReadingReportTemplate.ink => _MountainPosterComposer(
-        data,
-        options,
-        text,
-        components,
-      ),
-      ReadingReportTemplate.festival => _TravelPosterComposer(
-        data,
-        options,
-        text,
-        components,
-      ),
-    };
+    final composer = _LiquidGlassReportComposer(
+      data,
+      options,
+      text,
+      components,
+    );
     composer.insights = insights ?? ReadingReportInsights.from(data);
     return composer.compose();
   }
