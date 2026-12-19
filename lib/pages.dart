@@ -4415,8 +4415,20 @@ class DetailLoaderPage extends StatefulWidget {
 }
 
 class _DetailLoaderPageState extends State<DetailLoaderPage> {
-  late Future<Novel> _loaded = _load();
   Novel? _cached;
+  Novel? _resolved;
+  Object? _error;
+  bool _done = false;
+  Novel? _pendingCached;
+  Novel? _pendingResolved;
+  Object? _pendingError;
+  bool _pendingDone = false;
+  Animation<double>? _routeAnimation;
+  int _loadTicket = 0;
+
+  bool get _routeInFlight =>
+      _routeAnimation != null &&
+      _routeAnimation!.status == AnimationStatus.forward;
 
   @override
   void initState() {
@@ -4426,19 +4438,96 @@ class _DetailLoaderPageState extends State<DetailLoaderPage> {
       if (saved != null && saved.chapters.isNotEmpty) _cached = saved;
     }
     unawaited(_seedFromCache());
+    _startLoad();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final animation = ModalRoute.of(context)?.animation;
+    if (_routeAnimation != animation) {
+      _routeAnimation?.removeStatusListener(_onRouteStatus);
+      _routeAnimation = animation;
+      animation?.addStatusListener(_onRouteStatus);
+    }
+    if (!_routeInFlight) _applyPending();
+  }
+
+  void _onRouteStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && mounted) {
+      if (_pendingDone || _pendingCached != null) {
+        setState(_applyPending);
+      }
+    }
+  }
+
+  void _applyPending() {
+    if (_pendingCached != null) {
+      _cached = _pendingCached;
+      _pendingCached = null;
+    }
+    if (_pendingDone) {
+      _resolved = _pendingResolved;
+      _error = _pendingError;
+      _done = true;
+      _pendingResolved = null;
+      _pendingError = null;
+      _pendingDone = false;
+    }
   }
 
   Future<void> _seedFromCache() async {
     if (widget.repository case final OfflineNovelRepository offline) {
       try {
         final cached = await offline.cachedBook(widget.novel.id);
-        if (mounted && cached != null && cached.chapters.isNotEmpty) {
+        if (!mounted || cached == null || cached.chapters.isEmpty || _done) {
+          return;
+        }
+        if (_routeInFlight) {
+          _pendingCached = cached;
+        } else {
           setState(() => _cached = cached);
         }
       } catch (_) {
         // Online loading remains available when a local snapshot is damaged.
       }
     }
+  }
+
+  void _startLoad() {
+    final ticket = ++_loadTicket;
+    unawaited(
+      _load().then(
+        (loaded) {
+          if (!mounted || ticket != _loadTicket) return;
+          if (_routeInFlight) {
+            _pendingResolved = loaded;
+            _pendingError = null;
+            _pendingDone = true;
+          } else {
+            setState(() {
+              _resolved = loaded;
+              _error = null;
+              _done = true;
+            });
+          }
+        },
+        onError: (Object error, StackTrace _) {
+          if (!mounted || ticket != _loadTicket) return;
+          if (_routeInFlight) {
+            _pendingResolved = null;
+            _pendingError = error;
+            _pendingDone = true;
+          } else {
+            setState(() {
+              _resolved = null;
+              _error = error;
+              _done = true;
+            });
+          }
+        },
+      ),
+    );
   }
 
   Future<Novel> _load() async {
@@ -4450,31 +4539,37 @@ class _DetailLoaderPageState extends State<DetailLoaderPage> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<Novel>(
-    future: _loaded,
-    // Keep the destination cover's element and layout alive from the first
-    // route frame through loading, errors and completion of its Hero flight.
-    builder: (context, snapshot) => DetailPage(
-      novel: snapshot.data ?? _cached ?? widget.novel,
-      transitionNovel: widget.novel,
-      coverHeroTag: widget.coverHeroTag,
-      state: widget.state,
-      repository: widget.repository,
-      isLoading:
-          !snapshot.hasData &&
-          _cached == null &&
-          snapshot.connectionState != ConnectionState.done,
-      loadError: _cached == null ? snapshot.error : null,
-      fromCache:
-          (_cached != null && !snapshot.hasData) ||
-          (widget.repository is OfflineNovelRepository &&
-              (widget.repository as OfflineNovelRepository).isDirectoryOffline(
-                widget.novel.id,
-              )),
-      onRetry: () => setState(() {
-        _loaded = _load();
-      }),
-    ),
+  void dispose() {
+    _routeAnimation?.removeStatusListener(_onRouteStatus);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => DetailPage(
+    novel: _resolved ?? _cached ?? widget.novel,
+    transitionNovel: widget.novel,
+    coverHeroTag: widget.coverHeroTag,
+    state: widget.state,
+    repository: widget.repository,
+    isLoading: _resolved == null && _cached == null && !_done,
+    loadError: _cached == null ? _error : null,
+    fromCache:
+        (_cached != null && _resolved == null) ||
+        (widget.repository is OfflineNovelRepository &&
+            (widget.repository as OfflineNovelRepository).isDirectoryOffline(
+              widget.novel.id,
+            )),
+    onRetry: () {
+      setState(() {
+        _resolved = null;
+        _error = null;
+        _done = false;
+        _pendingResolved = null;
+        _pendingError = null;
+        _pendingDone = false;
+      });
+      _startLoad();
+    },
   );
 }
 
@@ -4541,6 +4636,8 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   final Set<String> _expandedVolumes = {};
   final Set<String> _directoryVolumeKeys = {};
   int? _directoryBook;
+  Listenable? _bookChanges;
+  Map<int, int>? _cachedChapters;
 
   List<({NovelVolume? volume, int? chapter})> _directory() {
     // Provisional cached chapters can predate volume metadata. Wait for the
@@ -4609,12 +4706,33 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     if (mounted) setState(() {});
   }
 
+  void _syncBookChanges() {
+    final next =
+        !isLocalBook(widget.novel.id) && repository is OfflineNovelRepository
+        ? (repository as OfflineNovelRepository).bookChanges(widget.novel.id)
+        : null;
+    if (!identical(_bookChanges, next)) {
+      _bookChanges?.removeListener(_localStoreChanged);
+      _bookChanges = next;
+      next?.addListener(_localStoreChanged);
+    }
+  }
+
+  void _introCompleted(AnimationStatus status) {
+    if (status == AnimationStatus.completed && mounted) {
+      setState(() {});
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     state.readerSettingsChanges.addListener(_catalogueSettingsChanged);
     _localStore?.addListener(_localStoreChanged);
+    _syncBookChanges();
     CoverThumbnailCache.aspectRatioChanges.addListener(_localStoreChanged);
+    _intro.addStatusListener(_introCompleted);
+    _contentIntro.addStatusListener(_introCompleted);
     _catalogueOrder.addStatusListener((status) {
       if (status == AnimationStatus.completed &&
           _directoryReflow.active &&
@@ -4759,6 +4877,7 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
       oldLocal?.removeListener(_localStoreChanged);
       currentLocal?.addListener(_localStoreChanged);
     }
+    _syncBookChanges();
     _catalogueReversed = state.readerPreferencesFor(novel.id).catalogueReversed;
     if (isLoading && !oldWidget.isLoading) {
       _contentStarted = false;
@@ -4777,8 +4896,11 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
   void dispose() {
     state.readerSettingsChanges.removeListener(_catalogueSettingsChanged);
     _localStore?.removeListener(_localStoreChanged);
+    _bookChanges?.removeListener(_localStoreChanged);
     CoverThumbnailCache.aspectRatioChanges.removeListener(_localStoreChanged);
     _routeAnimation?.removeStatusListener(_routeChanged);
+    _intro.removeStatusListener(_introCompleted);
+    _contentIntro.removeStatusListener(_introCompleted);
     _intro.dispose();
     _contentIntro.dispose();
     _directoryReflow.dispose();
@@ -4796,32 +4918,53 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
             paragraph: state.positionFor(novel.id)?.paragraphIndex ?? 0,
             offset: state.positionFor(novel.id)?.textOffset ?? 0,
           );
+    _cachedChapters =
+        repository is OfflineNovelRepository && !isLocalBook(novel.id)
+        ? (repository as OfflineNovelRepository)
+              .cache
+              .book(novel.id)
+              ?.chapterBytes
+        : null;
     final directory = _directory();
+    final animateRows = !_reduceMotion && !_contentIntro.isCompleted;
+    final animateFooter = !_reduceMotion && !_intro.isCompleted;
     final safe = MediaQuery.viewPaddingOf(context);
     final edge = MediaQuery.sizeOf(context).width >= 700 ? 40.0 : 24.0;
+    final footerActions = ArchiveMotionScope(
+      animation: _contentIntro,
+      enabled: !_reduceMotion && loadError == null,
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) => _footerActions(context),
+      ),
+    );
     return Scaffold(
-      body: Atmosphere(
-        child: GlassHeaderLayout(
-          header: _header(context),
-          body: Stack(
-            children: [
-              Positioned.fill(
-                child: _directoryMotion(
-                  CustomScrollView(
-                    key: PageStorageKey('detail-scroll-${novel.id}'),
-                    clipBehavior: _directoryReflow.active
-                        ? Clip.none
-                        : Clip.hardEdge,
-                    slivers: [
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          edge + safe.left,
-                          safe.top + FrostedHeader.toolbarHeight + 24,
-                          edge + safe.right,
-                          0,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          child: RepaintBoundary(
+      body: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) => FrameRateSettings.shared.reassert(),
+        child: Atmosphere(
+          child: lgw.GlassBackdropGroup.hoisted(
+            backdrop: _directoryMotion(
+              CustomScrollView(
+                  key: PageStorageKey('detail-scroll-${novel.id}'),
+                  clipBehavior: _directoryReflow.active
+                      ? Clip.none
+                      : Clip.hardEdge,
+                  slivers: [
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(
+                        edge + safe.left,
+                        safe.top + FrostedHeader.toolbarHeight + 24,
+                        edge + safe.right,
+                        0,
+                      ),
+                      sliver: SliverToBoxAdapter(
+                        child: RepaintBoundary(
+                          // Body buttons scroll over a uniform surface; keep
+                          // them solid so scrolling never pays per-button
+                          // full-screen Impeller backdrop copies.
+                          child: lgw.InheritedGlassSurfaceStyle(
+                            surfaceStyle: lgw.GlassSurfaceStyle.solid,
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -4911,16 +5054,36 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                           ),
                         ),
                       ),
-                      if (!isLoading && loadError == null)
-                        SliverPadding(
-                          padding: EdgeInsets.symmetric(horizontal: edge)
-                              .copyWith(
-                                left: edge + safe.left,
-                                right: edge + safe.right,
-                              ),
-                          sliver: SliverList.builder(
-                            itemCount: directory.length,
-                            itemBuilder: (context, index) => RevealFromTop(
+                    ),
+                    if (!isLoading && loadError == null)
+                      SliverPadding(
+                        padding: EdgeInsets.symmetric(horizontal: edge)
+                            .copyWith(
+                              left: edge + safe.left,
+                              right: edge + safe.right,
+                            ),
+                        sliver: SliverList.builder(
+                          itemCount: directory.length,
+                          // LibraryReflowPart already supplies one boundary
+                          // per row; avoid stacking duplicate boundaries.
+                          addRepaintBoundaries: false,
+                          itemBuilder: (context, index) {
+                            final item = directory[index];
+                            final row = LibraryReflowPart(
+                              id: item.volume != null
+                                  ? ('volume', item.volume!.key)
+                                  : ('chapter', item.chapter!),
+                              child: item.volume != null
+                                  ? _volumeRow(context, item.volume!)
+                                  : _chapterRow(context, item.chapter!),
+                            );
+                            if (!animateRows || index >= 16) {
+                              return KeyedSubtree(
+                                key: ValueKey('detail-chapter-$index'),
+                                child: row,
+                              );
+                            }
+                            return RevealFromTop(
                               key: ValueKey('detail-chapter-$index'),
                               animation: _contentIntro,
                               start: .48 + index.clamp(0, 8) * .025,
@@ -4928,70 +5091,66 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                                 layout: SkeletonLayout.inline,
                               ),
                               end: .78 + index.clamp(0, 8) * .025,
-                              child: LibraryReflowPart(
-                                id: directory[index].volume != null
-                                    ? ('volume', directory[index].volume!.key)
-                                    : ('chapter', directory[index].chapter!),
-                                child: directory[index].volume != null
-                                    ? _volumeRow(
-                                        context,
-                                        directory[index].volume!,
-                                      )
-                                    : _chapterRow(
-                                        context,
-                                        directory[index].chapter!,
-                                      ),
+                              child: row,
+                            );
+                          },
+                        ),
+                      ),
+                    SliverToBoxAdapter(
+                      child: SizedBox(
+                        height: _footerGeometry(context).extent + 20,
+                      ),
+                    ),
+                  ],
+                ),
+            ),
+            overlay: Positioned.fill(
+              child: Stack(
+                children: [
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: FrostedHeader(child: _header(context)),
+                  ),
+                  Positioned(
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: DockUnderlay(
+                      contentHeight: _footerGeometry(context).height,
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        DockLayout.actionSideInset + safe.left,
+                        0,
+                        DockLayout.actionSideInset + safe.right,
+                        DockLayout.bottomPaddingOf(context, viewPadding: true),
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: DockLayout.actionMaxWidth,
+                        ),
+                        child: animateFooter
+                            ? RevealFromTop(
+                                key: const ValueKey('detail-footer-reveal'),
+                                animation: _intro,
+                                start: .52,
+                                child: footerActions,
+                              )
+                            : KeyedSubtree(
+                                key: const ValueKey('detail-footer-reveal'),
+                                child: footerActions,
                               ),
-                            ),
-                          ),
-                        ),
-                      SliverToBoxAdapter(
-                        child: SizedBox(
-                          height: _footerGeometry(context).extent + 20,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: DockUnderlay(
-                  contentHeight: _footerGeometry(context).height,
-                ),
-              ),
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    DockLayout.actionSideInset + safe.left,
-                    0,
-                    DockLayout.actionSideInset + safe.right,
-                    DockLayout.bottomPaddingOf(context, viewPadding: true),
-                  ),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      maxWidth: DockLayout.actionMaxWidth,
-                    ),
-                    child: RevealFromTop(
-                      key: const ValueKey('detail-footer-reveal'),
-                      animation: _intro,
-                      start: .52,
-                      child: ArchiveMotionScope(
-                        animation: _contentIntro,
-                        enabled: !_reduceMotion && loadError == null,
-                        child: AnimatedBuilder(
-                          animation: state,
-                          builder: (context, _) => _footerActions(context),
-                        ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -5150,16 +5309,14 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
                 label: '正在加载章节信息',
               )
             else
-              _cacheReactive(
-                () => AppText(
-                  loadError != null
-                      ? '目录暂未载入'
-                      : '${novel.isComplete ? '已完结' : '连载中'} · ${bookshelfSource(novel.id, repository is OfflineNovelRepository ? repository as OfflineNovelRepository : null)}',
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 13,
-                    height: 1.55,
-                  ),
+              AppText(
+                loadError != null
+                    ? '目录暂未载入'
+                    : '${novel.isComplete ? '已完结' : '连载中'} · ${bookshelfSource(novel.id, repository is OfflineNovelRepository ? repository as OfflineNovelRepository : null)}',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 13,
+                  height: 1.55,
                 ),
               ),
             if (!isLoading && loadError == null && _updateLabel != null) ...[
@@ -5605,138 +5762,59 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
     return '${volumes > 0 ? '$volumes 卷 · ' : ''}$count $unit';
   }
 
-  Widget _cacheReactive(Widget Function() builder) {
-    if (repository case final OfflineNovelRepository offline) {
-      if (!isLocalBook(novel.id)) {
-        return AnimatedBuilder(
-          animation: offline.bookChanges(novel.id),
-          builder: (context, _) => builder(),
-        );
-      }
-    }
-    return builder();
-  }
+  bool _isCached(int chapterId) => _cachedChapters?.containsKey(chapterId) == true;
 
-  bool _isCached(int chapterId) =>
-      repository is OfflineNovelRepository &&
-      !isLocalBook(novel.id) &&
-      (repository as OfflineNovelRepository).cache
-              .book(novel.id)
-              ?.chapterBytes
-              .containsKey(chapterId) ==
-          true;
-
-  String? _cacheLabel(Set<int> chapters) {
+  String? _volumeCacheLabel(NovelVolume volume) {
     if (repository is! OfflineNovelRepository ||
         isLocalBook(novel.id) ||
-        chapters.isEmpty) {
+        volume.length == 0) {
       return null;
     }
-    final count = chapters.where(_isCached).length;
-    return count == chapters.length
+    final chapters = _cachedChapters;
+    final rows = novel.directory;
+    final end = math.min(volume.end, rows.length);
+    if (volume.start >= end) return null;
+    var total = 0;
+    var cached = 0;
+    if (novel.navigation?.entries.isNotEmpty == true) {
+      final seen = <int>{};
+      for (var i = volume.start; i < end; i++) {
+        final id = rows[i].target.chapterId;
+        if (seen.add(id)) {
+          total++;
+          if (chapters?.containsKey(id) == true) cached++;
+        }
+      }
+    } else {
+      total = end - volume.start;
+      if (chapters != null) {
+        for (var i = volume.start; i < end; i++) {
+          if (chapters.containsKey(rows[i].target.chapterId)) cached++;
+        }
+      }
+    }
+    if (total == 0) return null;
+    return cached == total
         ? '已缓存'
-        : count > 0
-        ? '已缓存 $count / ${chapters.length}'
+        : cached > 0
+        ? '已缓存 $cached / $total'
         : '未缓存';
   }
 
   Widget _volumeRow(BuildContext context, NovelVolume volume) {
     final expanded = _expandedVolumes.contains(volume.key);
-    final ids = novel.directory
-        .skip(volume.start)
-        .take(volume.length)
-        .map((entry) => entry.target.chapterId)
-        .toSet();
-    return _cacheReactive(() {
-      final cached = _cacheLabel(ids);
-      return Semantics(
-        expanded: expanded,
-        child: JellyTapSurface(
-          key: ValueKey('detail-volume-${volume.key}'),
-          onTap: () => _changeDirectory(() {
-            if (!_expandedVolumes.add(volume.key)) {
-              _expandedVolumes.remove(volume.key);
-            }
-          }),
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 18),
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(
-                  color: Theme.of(context).dividerColor,
-                  width: .7,
-                ),
-              ),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      AppText(
-                        volume.title,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 16,
-                          height: 1.45,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      AppText(
-                        '${volume.length} ${novel.navigation?.entries.isNotEmpty == true ? '项' : '章'}${cached == null ? '' : ' · $cached'}',
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 1.5,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (cached == '已缓存') ...[
-                  const SizedBox(width: 12),
-                  ArchiveIcon(
-                    CupertinoIcons.check_mark,
-                    key: ValueKey('detail-volume-cached-${volume.key}'),
-                    size: 17,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ],
-                const SizedBox(width: 14),
-                AnimatedRotation(
-                  turns: expanded ? .25 : 0,
-                  duration: _reduceMotion ? Duration.zero : NovelMotion.enter,
-                  curve: NovelMotion.ease,
-                  child: ArchiveIcon(
-                    CupertinoIcons.chevron_right,
-                    size: 13,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    });
-  }
-
-  Widget _chapterRow(BuildContext context, int index) {
-    final entry = novel.directory[index];
-    final current = _resumeDirectory == index;
-    return _cacheReactive(
-      () => JellyTapSurface(
-        key: ValueKey('detail-directory-entry-$index'),
-        onTap: () => _openReader(
-          context,
-          entry.chapter,
-          target: novel.navigation?.entries.isNotEmpty == true
-              ? entry.target
-              : null,
-        ),
+    final cached = _volumeCacheLabel(volume);
+    return Semantics(
+      expanded: expanded,
+      child: JellyTapSurface(
+        key: ValueKey('detail-volume-${volume.key}'),
+        onTap: () => _changeDirectory(() {
+          if (!_expandedVolumes.add(volume.key)) {
+            _expandedVolumes.remove(volume.key);
+          }
+        }),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 16),
+          padding: const EdgeInsets.symmetric(vertical: 18),
           decoration: BoxDecoration(
             border: Border(
               bottom: BorderSide(
@@ -5746,56 +5824,130 @@ class _DetailPageState extends State<DetailPage> with TickerProviderStateMixin {
             ),
           ),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              SizedBox(
-                width: 36,
-                child: AppText(
-                  (index + 1).toString().padLeft(2, '0'),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     AppText(
-                      entry.title,
+                      volume.title,
                       style: const TextStyle(
-                        fontWeight: FontWeight.w500,
-                        fontSize: 14,
-                        height: 1.5,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 16,
+                        height: 1.45,
                       ),
                     ),
-                    if (current) ...[
-                      const SizedBox(height: 4),
-                      AppText(
-                        '上次阅读',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
+                    const SizedBox(height: 5),
+                    AppText(
+                      '${volume.length} ${novel.navigation?.entries.isNotEmpty == true ? '项' : '章'}${cached == null ? '' : ' · $cached'}',
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.5,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
-                    ],
+                    ),
                   ],
                 ),
               ),
-              if (_isCached(entry.target.chapterId)) ...[
-                const SizedBox(width: 10),
+              if (cached == '已缓存') ...[
+                const SizedBox(width: 12),
                 ArchiveIcon(
                   CupertinoIcons.check_mark,
-                  key: ValueKey('detail-chapter-cached-$index'),
-                  size: 16,
+                  key: ValueKey('detail-volume-cached-${volume.key}'),
+                  size: 17,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ],
-              const SizedBox(width: 12),
-              const ArchiveIcon(CupertinoIcons.chevron_right, size: 13),
+              const SizedBox(width: 14),
+              AnimatedRotation(
+                turns: expanded ? .25 : 0,
+                duration: _reduceMotion ? Duration.zero : NovelMotion.enter,
+                curve: NovelMotion.ease,
+                child: ArchiveIcon(
+                  CupertinoIcons.chevron_right,
+                  size: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _chapterRow(BuildContext context, int index) {
+    final entry = novel.directory[index];
+    final current = _resumeDirectory == index;
+    return JellyTapSurface(
+      key: ValueKey('detail-directory-entry-$index'),
+      onTap: () => _openReader(
+        context,
+        entry.chapter,
+        target: novel.navigation?.entries.isNotEmpty == true
+            ? entry.target
+            : null,
+      ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: Theme.of(context).dividerColor,
+              width: .7,
+            ),
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 36,
+              child: AppText(
+                (index + 1).toString().padLeft(2, '0'),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AppText(
+                    entry.title,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w500,
+                      fontSize: 14,
+                      height: 1.5,
+                    ),
+                  ),
+                  if (current) ...[
+                    const SizedBox(height: 4),
+                    AppText(
+                      '上次阅读',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (_isCached(entry.target.chapterId)) ...[
+              const SizedBox(width: 10),
+              ArchiveIcon(
+                CupertinoIcons.check_mark,
+                key: ValueKey('detail-chapter-cached-$index'),
+                size: 16,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ],
+            const SizedBox(width: 12),
+            const ArchiveIcon(CupertinoIcons.chevron_right, size: 13),
+          ],
         ),
       ),
     );

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 
 import 'app_ui.dart';
+import 'frame_rate_settings.dart';
 import 'reader_appearance.dart';
 import 'route_identity.dart';
 
@@ -108,6 +109,7 @@ Future<T?> pushNovelPage<T>(
     // Clear that scope's focus history before the route can restore it on pop.
     FocusManager.instance.primaryFocus?.unfocus();
     dismissNovelFeedback(context);
+    FrameRateSettings.shared.reassert();
     final resultFuture = navigator.push(route);
     route.animation?.addStatusListener(trimHistory);
     if (route.animation?.status == AnimationStatus.completed) {

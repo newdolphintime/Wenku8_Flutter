@@ -18,6 +18,7 @@ import 'performance_preferences.dart';
 import 'library_reflow.dart';
 import 'archive_spine_title.dart';
 import 'library_state.dart';
+import 'local_platform.dart';
 import 'ui_notifiers.dart';
 
 /// Scroll position is the single clock for the continuous extraction wave.
@@ -60,6 +61,8 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     with SingleTickerProviderStateMixin {
   ScrollController? _scroll;
   ValueNotifier<bool>? _parentScrolling;
+  final _shelfSnapshot = SnapshotController();
+  bool _wideViewport = false;
   late final _WavePose _pose;
   late final ValueNotifier<int> _active;
   final _slotReflections = <int, ValueNotifier<ui.Image?>>{};
@@ -136,26 +139,35 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final parent = Scrollable.maybeOf(context, axis: Axis.vertical)
-        ?.position.isScrollingNotifier;
+    final parent = Scrollable.maybeOf(
+      context,
+      axis: Axis.vertical,
+    )?.position.isScrollingNotifier;
     if (!identical(parent, _parentScrolling)) {
-      _parentScrolling?.removeListener(_syncEntrance);
+      _parentScrolling?.removeListener(_syncParentScroll);
       _parentScrolling = parent;
-      parent?.addListener(_syncEntrance);
+      parent?.addListener(_syncParentScroll);
     }
     if (widget.reduceMotion ||
         !PerformanceScope.of(context).shelf3d ||
         MediaQuery.disableAnimationsOf(context) ||
         !TickerMode.valuesOf(context).enabled) {
       _finishEntrance();
-    } else {
-      _syncEntrance();
     }
+    _syncParentScroll();
   }
 
-  void _syncEntrance() {
-    if (_entrance.isCompleted) return;
+  void _syncParentScroll() {
     final moving = _parentScrolling?.value == true;
+    // While only the page moves on a wide viewport, composite the resting 3D
+    // row as one texture. Narrow shelves keep live painting for lateral bleed.
+    _shelfSnapshot.allowSnapshotting =
+        _wideViewport &&
+        moving &&
+        _entrance.isCompleted &&
+        _scroll?.hasClients == true &&
+        !_scroll!.position.isScrollingNotifier.value;
+    if (_entrance.isCompleted) return;
     _pose.pauseWave(moving);
     if (moving) {
       if (_entrance.isAnimating) _entrance.stop();
@@ -164,10 +176,22 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     }
   }
 
+  static bool _sameBookIds(List<Novel> a, List<Novel> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id) return false;
+    }
+    return true;
+  }
+
   @override
   void didUpdateWidget(ArchiveFileCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
     final repeatChanged = oldWidget.repeatFill != widget.repeatFill;
+    if (repeatChanged || !_sameBookIds(oldWidget.books, widget.books)) {
+      _shelfSnapshot.allowSnapshotting = false;
+    }
     final oldIndex = oldWidget.books.isEmpty
         ? 0
         : _pose.logicalFocus.round() % oldWidget.books.length;
@@ -194,6 +218,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
 
   void _scrolled() {
     if (_scroll?.hasClients != true) return;
+    _shelfSnapshot.allowSnapshotting = false;
     _pose.move(_scroll!.offset / _pose.pitch);
     final lane = _pose.logicalFocus.round();
     if (_active.value != lane) {
@@ -262,6 +287,7 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     _command++;
     _targetIndex = null;
     _hapticGesture = false;
+    _shelfSnapshot.allowSnapshotting = false;
     if (_scroll?.hasClients == true) {
       (_scroll!.position as ScrollPositionWithSingleContext).goIdle();
     }
@@ -280,7 +306,8 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     );
     _scroll?.removeListener(_scrolled);
     _scroll?.dispose();
-    _parentScrolling?.removeListener(_syncEntrance);
+    _parentScrolling?.removeListener(_syncParentScroll);
+    _shelfSnapshot.dispose();
     _entrance.removeListener(_pose.inkChanged);
     _entrance.dispose();
     _pose.dispose();
@@ -316,21 +343,34 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
           // Use the browsing pane's actual width, not the device width.
           // Opening an existing workspace detail pane naturally returns
           // this shelf to its compact form instead of nesting two splits.
-          final wide =
+          final wideViewport =
               widget.showChrome &&
               constraints.maxWidth >= 880 &&
               MediaQuery.orientationOf(context) == Orientation.landscape;
+          if (_wideViewport != wideViewport) {
+            _wideViewport = wideViewport;
+            if (!wideViewport) _shelfSnapshot.allowSnapshotting = false;
+          }
+          // Keep the Pad Mini caption below the covers in both orientations.
+          // Wide viewports still cache the row during vertical scrolling.
+          final wide = wideViewport && !LocalPlatform.compactLandscapeShelf;
           final inset = widget.chromeHorizontalPadding;
           final contentWidth = math.max(0.0, constraints.maxWidth - inset * 2);
           final metricWidth = math.min(
             contentWidth,
             ArchiveShelfGeometry.maxViewportWidth,
           );
-          final shelfWidth = wide ? metricWidth : constraints.maxWidth;
+          const gap = 32.0;
+          final wideWidth = math.min(contentWidth, 1040.0);
+          // Share the available width on compact tablets without shrinking
+          // the focused cover or changing its scroll pitch.
+          final shelfWidth = wide
+              ? math.min(metricWidth, (wideWidth - gap) * .53)
+              : constraints.maxWidth;
           // When hosted inside a horizontally padded column (e.g. discovery /
           // bookshelf), bleed the 3D viewport out to the screen edges so books
           // never get clipped by an inner page margin.
-          final horizontalBleed = !wide && inset == 0
+          final horizontalBleed = !wideViewport && inset == 0
               ? ((MediaQuery.sizeOf(context).width - constraints.maxWidth) / 2)
                     .clamp(0.0, 48.0)
               : 0.0;
@@ -352,7 +392,6 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
             pitch,
             metricWidth: metricWidth,
             bleed: horizontalBleed,
-            horizontalInset: wide ? 0 : inset,
           );
           _scroll ??= ScrollController(
             initialScrollOffset: _pose.logicalFocus * pitch,
@@ -402,31 +441,35 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                         physics: widget.books.length == 1
                             ? const NeverScrollableScrollPhysics()
                             : _ArchiveSnapPhysics(pose: _pose),
-                        viewportBuilder: (context, offset) => _ShelfRow(
-                          offset: offset,
-                          pose: _pose,
-                          spine: spine,
-                          cover: cover,
-                          height: shelfHeight,
-                          dark: dark,
-                          bleed: horizontalBleed,
-                          children: [
-                            for (var i = 0; i < _pose.poolCount; i++)
-                              _volume(
-                                context,
-                                widget.books[_pose.bookIndex(i)],
-                                i,
-                                spine,
-                                cover,
-                                coverHeightFor(
+                        viewportBuilder: (context, offset) => SnapshotWidget(
+                          controller: _shelfSnapshot,
+                          autoresize: true,
+                          child: _ShelfRow(
+                            offset: offset,
+                            pose: _pose,
+                            spine: spine,
+                            cover: cover,
+                            height: shelfHeight,
+                            dark: dark,
+                            bleed: horizontalBleed,
+                            children: [
+                              for (var i = 0; i < _pose.poolCount; i++)
+                                _volume(
+                                  context,
+                                  widget.books[_pose.bookIndex(i)],
+                                  i,
+                                  spine,
                                   cover,
-                                  novelCoverAspectRatio(
-                                    widget.books[_pose.bookIndex(i)],
+                                  coverHeightFor(
+                                    cover,
+                                    novelCoverAspectRatio(
+                                      widget.books[_pose.bookIndex(i)],
+                                    ),
                                   ),
+                                  shelfHeight,
                                 ),
-                                shelfHeight,
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -435,248 +478,12 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                 // Only labels change at index crossings. Never rebuild the bank for
                 // each scroll pixel, and never restart a separate extraction timer.
                 if (widget.showChrome && !wide)
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: inset),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: metricWidth),
-                      // Keep the outer LiquidGlass plate hoisted outside
-                      // ValueListenableBuilder and reserve a fixed 2-line title
-                      // height so switching books never resizes the card,
-                      // regenerates its SDF glass geometry, or shifts the
-                      // precedingScrollExtent of the book grid below.
-                      child: LiquidGlass(
-                        radius: 22,
-                        padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
-                        child: lgw.InheritedGlassSurfaceStyle(
-                          surfaceStyle: lgw.GlassSurfaceStyle.solid,
-                          child: Builder(
-                            builder: (context) {
-                              final titleBoxHeight = math.max(
-                                34.0,
-                                (MediaQuery.textScalerOf(context).scale(17) *
-                                        1.32 *
-                                        2)
-                                    .ceilToDouble(),
-                              );
-                              return ValueListenableBuilder<int>(
-                                valueListenable: _active,
-                                builder: (context, index, _) {
-                                  final book =
-                                      widget.books[index % widget.books.length];
-                                  return Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      if (widget.books.length > 1)
-                                        Padding(
-                                          padding: const EdgeInsets.only(
-                                            bottom: 6,
-                                          ),
-                                          child: Row(
-                                            children: [
-                                              ArchiveCode(
-                                                book.isComplete ? '已完结' : '连载中',
-                                              ),
-                                              const Spacer(),
-                                              ArchiveIconButton(
-                                                tooltip: '上一份档案',
-                                                haptic: null,
-                                                onPressed:
-                                                    widget.repeatFill ||
-                                                        index > 0
-                                                    ? () => _step(-1)
-                                                    : null,
-                                                icon: const ArchiveIcon(
-                                                  CupertinoIcons.chevron_left,
-                                                  size: 13,
-                                                ),
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                              ),
-                                              Semantics(
-                                                label:
-                                                    '第 ${index % widget.books.length + 1} 本，共 ${widget.books.length} 本${widget.repeatFill ? '，循环浏览' : ''}',
-                                                child: ArchiveCode(
-                                                  '${(index % widget.books.length + 1).toString().padLeft(2, '0')} / ${widget.books.length.toString().padLeft(2, '0')}',
-                                                ),
-                                              ),
-                                              ArchiveIconButton(
-                                                tooltip: '下一份档案',
-                                                haptic: null,
-                                                onPressed:
-                                                    widget.repeatFill ||
-                                                        index <
-                                                            widget.books.length -
-                                                                1
-                                                    ? () => _step(1)
-                                                    : null,
-                                                icon: const ArchiveIcon(
-                                                  CupertinoIcons.chevron_right,
-                                                  size: 13,
-                                                ),
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      LoadingHandoff(
-                                        animation: _entrance,
-                                        crossfade: true,
-                                        start: .2,
-                                        end: .75,
-                                        placeholder: const LoadingSkeleton(
-                                          layout: SkeletonLayout.actions,
-                                        ),
-                                        child: JellyTapSurface(
-                                          key: const ValueKey(
-                                            'archive-shelf-open',
-                                          ),
-                                          // Opening from the cover, caption, or semantics
-                                          // uses the same committed-action feedback in _open.
-                                          haptic: null,
-                                          onTap: () =>
-                                              _open(_pose.focus.round()),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              vertical: 2,
-                                            ),
-                                            child: Row(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.center,
-                                              children: [
-                                                Expanded(
-                                                  child: Column(
-                                                    mainAxisSize:
-                                                        MainAxisSize.min,
-                                                    crossAxisAlignment:
-                                                        CrossAxisAlignment
-                                                            .start,
-                                                    children: [
-                                                      SizedBox(
-                                                        height: titleBoxHeight,
-                                                        child: Align(
-                                                          alignment: Alignment
-                                                              .centerLeft,
-                                                          child: AppText(
-                                                            book.title,
-                                                            maxLines: 2,
-                                                            overflow:
-                                                                TextOverflow
-                                                                    .ellipsis,
-                                                            style:
-                                                                const TextStyle(
-                                                                  fontSize: 17,
-                                                                  height: 1.32,
-                                                                  fontWeight:
-                                                                      FontWeight
-                                                                          .w500,
-                                                                ),
-                                                          ),
-                                                        ),
-                                                      ),
-                                                      if (widget.books.length <=
-                                                          1)
-                                                        AppText(
-                                                          book.isComplete
-                                                              ? '已完结'
-                                                              : '连载中',
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow
-                                                              .ellipsis,
-                                                          style: TextStyle(
-                                                            fontSize: 12,
-                                                            height: 1.4,
-                                                            color: Theme.of(
-                                                              context,
-                                                            ).colorScheme.onSurfaceVariant,
-                                                          ),
-                                                        ),
-                                                    ],
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 10),
-                                                Container(
-                                                  width: 34,
-                                                  height: 34,
-                                                  decoration: BoxDecoration(
-                                                    shape: BoxShape.circle,
-                                                    color: dark
-                                                        ? const Color(
-                                                            0x2EFFFFFF,
-                                                          )
-                                                        : const Color(
-                                                            0xDCFFFFFF,
-                                                          ),
-                                                  ),
-                                                  alignment: Alignment.center,
-                                                  child: ArchiveIcon(
-                                                    CupertinoIcons
-                                                        .arrow_up_right,
-                                                    size: 16,
-                                                    color: dark
-                                                        ? Colors.white
-                                                        : Colors.black,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  );
-                                },
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                if (widget.showChrome && wide)
-                  ValueListenableBuilder<int>(
-                    valueListenable: _active,
-                    builder: (context, index, _) => Row(
-                      children: [
-                        const Spacer(),
-                        if (widget.books.length > 1) ...[
-                          ArchiveIconButton(
-                            tooltip: '上一份档案',
-                            haptic: null,
-                            onPressed: widget.repeatFill || index > 0
-                                ? () => _step(-1)
-                                : null,
-                            icon: const ArchiveIcon(
-                              CupertinoIcons.chevron_left,
-                              size: 13,
-                            ),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          Semantics(
-                            label:
-                                '第 ${index % widget.books.length + 1} 本，共 ${widget.books.length} 本${widget.repeatFill ? '，循环浏览' : ''}',
-                            child: ArchiveCode(
-                              '${(index % widget.books.length + 1).toString().padLeft(2, '0')} / ${widget.books.length.toString().padLeft(2, '0')}',
-                            ),
-                          ),
-                          ArchiveIconButton(
-                            tooltip: '下一份档案',
-                            haptic: null,
-                            onPressed:
-                                widget.repeatFill ||
-                                    index < widget.books.length - 1
-                                ? () => _step(1)
-                                : null,
-                            icon: const ArchiveIcon(
-                              CupertinoIcons.chevron_right,
-                              size: 13,
-                            ),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        ],
-                      ],
+                  SizedBox(
+                    width: metricWidth,
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: _active,
+                      builder: (context, index, _) =>
+                          _flatCaption(context, index, metricWidth),
                     ),
                   ),
               ],
@@ -684,18 +491,15 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
           );
           return Center(
             child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: wide ? 1040 : shelfWidth),
+              constraints: BoxConstraints(
+                maxWidth: wide ? wideWidth : shelfWidth,
+              ),
               child: Row(
                 children: [
                   shelf,
                   if (wide) ...[
-                    const SizedBox(width: 48),
-                    Expanded(
-                      child: KeyedSubtree(
-                        key: const ValueKey('archive-shelf-wide'),
-                        child: _information(context),
-                      ),
-                    ),
+                    const SizedBox(width: gap),
+                    Expanded(child: _information()),
                   ],
                 ],
               ),
@@ -706,170 +510,362 @@ class _ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     );
   }
 
-  Widget _information(BuildContext context) => ActiveListenableBuilder(
-    listenable: widget.library?.historyChanges ?? _active,
-    builder: (context) => ValueListenableBuilder<int>(
-      valueListenable: _active,
-      builder: (context, index, _) {
-        final book = widget.books[index % widget.books.length];
-        final library = widget.library;
-        final read = library?.hasRead(book.id) == true;
-        final chapter = library?.chapterForNovel(book) ?? 0;
-        final count = book.chapters.isEmpty
-            ? book.chapterCount
-            : book.chapters.length;
-        final saved = library?.positionFor(book.id);
-        final progress = count > 0
-            ? ((chapter + (saved?.fraction ?? 0)) / count).clamp(0.0, 1.0)
-            : null;
-        final chapterTitle = read && book.chapters.isNotEmpty
-            ? book.readingTitleFor(
-                chapter.clamp(0, book.chapters.length - 1),
-                paragraph: saved?.paragraphIndex ?? 0,
-                offset: saved?.textOffset ?? 0,
-              )
-            : null;
-        final colors = Theme.of(context).colorScheme;
-        final muted = colors.onSurfaceVariant;
-        final summary = book.summary.trim();
-        final scaler = MediaQuery.textScalerOf(context);
-        return AnimatedSwitcher(
-          key: const ValueKey('archive-shelf-information-switch'),
-          duration: _reduced ? Duration.zero : NovelMotion.enter,
-          reverseDuration: _reduced ? Duration.zero : NovelMotion.exit,
-          switchInCurve: NovelMotion.ease,
-          switchOutCurve: NovelMotion.retract,
-          layoutBuilder: (current, previous) => Stack(
-            alignment: Alignment.topLeft,
-            children: [
-              // Fast swipes can cross many books before a fade completes.
-              // Paint only the latest outgoing book, and never let it take taps.
-              if (previous.isNotEmpty)
-                IgnorePointer(child: ExcludeSemantics(child: previous.last)),
-              ?current,
-            ],
-          ),
-          transitionBuilder: (child, animation) => FadeTransition(
-            opacity: animation,
-            child: SlideTransition(
-              position: animation.drive(
-                Tween(begin: const Offset(0, .04), end: Offset.zero),
-              ),
-              child: child,
-            ),
-          ),
-          child: Column(
-            key: ValueKey(book.id),
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ArchiveCode(
-                '${(index % widget.books.length + 1).toString().padLeft(2, '0')} / ${widget.books.length.toString().padLeft(2, '0')}',
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                key: const ValueKey('archive-shelf-title-slot'),
-                height: scaler.scale(28) * 1.25 * 2,
-                child: AppText(
-                  book.title,
-                  key: const ValueKey('archive-shelf-wide-title'),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 28,
-                    height: 1.25,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: scaler.scale(14) * 1.5,
-                child: AppText(
-                  '${book.author} · ${book.isComplete ? '已完结' : '连载中'}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 14, height: 1.5, color: muted),
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: scaler.scale(12) * 1.5 * 2,
-                child: AppText(
-                  book.tags.take(3).join(' · '),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, height: 1.5, color: muted),
-                ),
-              ),
-              const SizedBox(height: 20),
-              SizedBox(
-                key: const ValueKey('archive-shelf-summary-slot'),
-                height: scaler.scale(14) * 1.7 * 3,
-                child: AppText(
-                  summary,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 14, height: 1.7, color: muted),
-                ),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                key: const ValueKey('archive-shelf-progress-slot'),
-                height: scaler.scale(13) * 1.5 * 2 + 13,
-                child: library == null
-                    ? null
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          AppText(
-                            !read
-                                ? '尚未开始阅读'
-                                : library.finishedReading(book)
-                                ? '已读完'
-                                : chapterTitle == null
-                                ? '读到第 ${chapter + 1} 章'
-                                : '读到 $chapterTitle',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              height: 1.5,
-                              color: muted,
+  Widget _flatCaption(BuildContext context, int index, double width) {
+    final book = widget.books[index % widget.books.length];
+    final multiple = widget.books.length > 1;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final scaler = MediaQuery.textScalerOf(context);
+    final author = book.author.trim();
+    final status = book.isComplete ? '已完结' : '连载中';
+    final secondary = TextStyle(fontSize: 13, height: 1.4, color: muted);
+    // Leave space for the status and counter at large text scales.
+    final textWidth = width - (multiple ? 2 * kMinInteractiveDimension : 0);
+    final showAuthor =
+        author.isNotEmpty &&
+        textWidth >= scaler.scale(13) * (multiple ? 14 : 7);
+    // Center the caption under the focused cover. Reserve two title lines so
+    // switching books never moves the collection below.
+    final height =
+        (scaler.scale(19) * 1.3).ceil() * 2 +
+        4 +
+        (scaler.scale(13) * 1.4).ceilToDouble();
+    return Row(
+      children: [
+        if (multiple) _stepButton(index, previous: true),
+        Expanded(
+          child: Semantics(
+            button: true,
+            hint: '查看详情',
+            child: JellyTapSurface(
+              key: const ValueKey('archive-shelf-open'),
+              haptic: null,
+              onTap: () => _open(_pose.focus.round()),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: height),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    AppText(
+                      book.title,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 19,
+                        height: 1.3,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (showAuthor) ...[
+                          Flexible(
+                            child: AppText(
+                              author,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: secondary,
                             ),
                           ),
-                          const Spacer(),
-                          if (read && progress != null)
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(2),
-                              child: LinearProgressIndicator(
-                                value: progress,
-                                minHeight: 3,
-                                color: colors.onSurface.withValues(alpha: .65),
-                                backgroundColor: colors.onSurface.withValues(
-                                  alpha: .08,
-                                ),
+                          AppText(' · ', style: secondary),
+                        ],
+                        AppText(status, style: secondary),
+                        if (multiple) ...[
+                          const SizedBox(width: 12),
+                          if (showAuthor)
+                            _counter(index, color: muted)
+                          else
+                            Flexible(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: _counter(index, color: muted),
                               ),
                             ),
                         ],
-                      ),
-              ),
-              const SizedBox(height: 24),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: GlassPillButton(
-                  key: const ValueKey('archive-shelf-wide-open'),
-                  icon: CupertinoIcons.arrow_up_right,
-                  label: '查看详情',
-                  onPressed: () => _open(_pose.focus.round()),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
-        );
-      },
+        ),
+        if (multiple) _stepButton(index, previous: false),
+      ],
+    );
+  }
+
+  List<Widget> _navigation(int index) => [
+    _stepButton(index, previous: true),
+    _counter(index),
+    _stepButton(index, previous: false),
+  ];
+
+  Widget _stepButton(int index, {required bool previous}) {
+    final enabled =
+        widget.repeatFill ||
+        (previous ? index > 0 : index < widget.books.length - 1);
+    return ArchiveIconButton(
+      tooltip: previous ? '上一份档案' : '下一份档案',
+      haptic: null,
+      onPressed: enabled ? () => _step(previous ? -1 : 1) : null,
+      icon: ArchiveIcon(
+        previous ? CupertinoIcons.chevron_left : CupertinoIcons.chevron_right,
+        size: 16,
+      ),
+    );
+  }
+
+  Widget _counter(int index, {Color? color}) {
+    final total = widget.books.length;
+    final number = index % total + 1;
+    final counter =
+        '${number.toString().padLeft(2, '0')} / ${total.toString().padLeft(2, '0')}';
+    return Semantics(
+      label: '第 $number 本，共 $total 本${widget.repeatFill ? '，循环浏览' : ''}',
+      excludeSemantics: true,
+      child: AppText(
+        counter,
+        style: TextStyle(
+          color: color,
+          fontSize: 12,
+          fontFeatures: const [ui.FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+
+  // The card scrolls over a uniform background. Keep the rim and fill, but
+  // avoid a full-card backdrop pass for every vertical scroll frame.
+  Widget _information() => lgw.InheritedGlassSurfaceStyle(
+    surfaceStyle: lgw.GlassSurfaceStyle.solid,
+    child: LiquidGlass(
+      key: const ValueKey('archive-shelf-wide'),
+      radius: 22,
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 2),
+      child: ActiveListenableBuilder(
+        listenable: widget.library?.historyChanges ?? _active,
+        builder: (context) => ValueListenableBuilder<int>(
+          valueListenable: _active,
+          builder: _wideCard,
+        ),
+      ),
     ),
   );
+
+  Widget _wideCard(BuildContext context, int index, Widget? _) {
+    final book = widget.books[index % widget.books.length];
+    final count = book.chapters.isEmpty
+        ? book.chapterCount
+        : book.chapters.length;
+    final status = book.isComplete ? '已完结' : '连载中';
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Row(
+            children: [
+              Expanded(
+                child: AppText(
+                  count > 0 ? '$status · $count 章' : status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              if (widget.books.length > 1) ..._navigation(index),
+            ],
+          ),
+        ),
+        Semantics(
+          button: true,
+          child: JellyTapSurface(
+            key: const ValueKey('archive-shelf-wide-open'),
+            haptic: null,
+            onTap: () => _open(_pose.focus.round()),
+            child: AnimatedSwitcher(
+              key: const ValueKey('archive-shelf-information-switch'),
+              duration: _reduced ? Duration.zero : NovelMotion.enter,
+              reverseDuration: _reduced ? Duration.zero : NovelMotion.exit,
+              switchInCurve: NovelMotion.ease,
+              switchOutCurve: NovelMotion.retract,
+              layoutBuilder: (current, previous) => Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  // Keep only the last outgoing book during a fast swipe.
+                  if (previous.isNotEmpty)
+                    IgnorePointer(
+                      child: ExcludeSemantics(child: previous.last),
+                    ),
+                  ?current,
+                ],
+              ),
+              child: _bookInformation(context, book, count),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _bookInformation(BuildContext context, Novel book, int count) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final author = book.author.trim();
+    final metadata = [
+      if (author.isNotEmpty) author,
+      ...book.tags.take(3),
+    ].join(' · ');
+    final summary = book.summary.trim();
+    const titleStyle = TextStyle(
+      fontSize: 22,
+      height: 1.3,
+      fontWeight: FontWeight.w700,
+    );
+    final metadataStyle = TextStyle(fontSize: 13, height: 1.5, color: muted);
+    final summaryStyle = TextStyle(fontSize: 14, height: 1.55, color: muted);
+    // Round each line separately, as the paragraph engine does. Reserve one
+    // block so missing fields collapse without shifting the shelf controls.
+    final scaler = MediaQuery.textScalerOf(context);
+    double lineHeight(TextStyle style) =>
+        (scaler.scale(style.fontSize!) * style.height!).ceilToDouble();
+    final textHeight =
+        2 * lineHeight(titleStyle) +
+        4 +
+        lineHeight(metadataStyle) +
+        10 +
+        2 * lineHeight(summaryStyle);
+    return Column(
+      key: ValueKey(book.id),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(minHeight: textHeight),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AppText(
+                book.title,
+                key: const ValueKey('archive-shelf-wide-title'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: titleStyle,
+              ),
+              if (metadata.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                AppText(
+                  metadata,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: metadataStyle,
+                ),
+              ],
+              if (summary.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                AppText(
+                  summary,
+                  key: const ValueKey('archive-shelf-summary-slot'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: summaryStyle,
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        _wideFooter(context, book, count),
+      ],
+    );
+  }
+
+  Widget _wideFooter(BuildContext context, Novel book, int count) {
+    final library = widget.library;
+    final colors = Theme.of(context).colorScheme;
+    var label = library == null ? '' : '尚未开始阅读';
+    double? progress;
+    if (library != null && library.hasRead(book.id)) {
+      final chapter = library.chapterForNovel(book);
+      final saved = library.positionFor(book.id);
+      if (library.finishedReading(book)) {
+        label = '已读完';
+        progress = 1;
+      } else {
+        final chapterTitle = book.chapters.isEmpty
+            ? null
+            : book.readingTitleFor(
+                chapter,
+                paragraph: saved?.paragraphIndex ?? 0,
+                offset: saved?.textOffset ?? 0,
+              );
+        label = chapterTitle == null
+            ? '读到第 ${chapter + 1} 章'
+            : '读到 $chapterTitle';
+        if (count > 0) {
+          progress = ((chapter + (saved?.fraction ?? 0)) / count).clamp(
+            0.0,
+            1.0,
+          );
+        }
+      }
+    }
+    return Column(
+      key: const ValueKey('archive-shelf-progress-slot'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (progress != null)
+          LinearProgressIndicator(
+            value: progress,
+            minHeight: 3,
+            borderRadius: BorderRadius.circular(2),
+            color: colors.onSurface.withValues(alpha: .65),
+            backgroundColor: colors.onSurface.withValues(alpha: .08),
+          )
+        else
+          Divider(
+            height: 3,
+            thickness: 1,
+            color: colors.onSurface.withValues(alpha: .08),
+          ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Row(
+            children: [
+              Expanded(
+                child: AppText(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              const AppText(
+                '查看详情',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(width: 6),
+              const ArchiveIcon(CupertinoIcons.arrow_up_right, size: 15),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 
   Widget _volume(
     BuildContext context,
@@ -1485,14 +1481,20 @@ class _ArchiveSnapPhysics extends ScrollPhysics {
       );
     }
     // Infinite extents keep extentBefore/After unchanged, so the framework's
-    // last metrics can hold old pixels. Use live pixels with the old pitch.
-    final focus =
-        newPosition.pixels / pose.pitchForViewport(oldPosition.viewportDimension);
+    // last metrics can hold old pixels. Rescale live pixels using the exact
+    // previous and next pitches tracked by _WavePose instead of re-deriving
+    // them from viewportDimension (which diverges from metricWidth in wide mode).
+    final oldPitch = pose.consumeLayoutPitch();
+    final newPitch = pose.pitch;
     if (!isScrolling &&
-        oldPosition.viewportDimension != newPosition.viewportDimension) {
+        (oldPosition.viewportDimension != newPosition.viewportDimension ||
+            oldPitch != newPitch)) {
       pose.holdLayoutFocus = true;
     }
-    return (focus * pose.pitchForViewport(newPosition.viewportDimension)).clamp(
+    final target = oldPitch == newPitch
+        ? newPosition.pixels
+        : (newPosition.pixels / oldPitch) * newPitch;
+    return target.clamp(
       newPosition.minScrollExtent,
       newPosition.maxScrollExtent,
     );
@@ -1620,19 +1622,27 @@ class _WavePose extends ChangeNotifier {
   static double spineFor(double width) => ArchiveShelfGeometry.spineFor(width);
   static double pitchFor(double width) => ArchiveShelfGeometry.pitchFor(width);
   static double coverFor(double width) => ArchiveShelfGeometry.coverFor(width);
-  double pitchForViewport(double viewportWidth) => pitchFor(
-    math.min(
-      math.max(0.0, viewportWidth - _horizontalInset * 2),
-      ArchiveShelfGeometry.maxViewportWidth,
-    ),
-  );
+
+  double _layoutPitch = pitchFor(340);
+
+  /// Returns the pitch that [ScrollPosition.pixels] is currently expressed in
+  /// and advances it to [pitch] so multi-pass dimension corrections only scale
+  /// once.
+  double consumeLayoutPitch() {
+    final previous = _layoutPitch;
+    _layoutPitch = pitch;
+    return previous;
+  }
+
+  void commitLayoutPitch() {
+    _layoutPitch = pitch;
+  }
 
   void configure(
     double width,
     double nextPitch, {
     double? metricWidth,
     double bleed = 0,
-    double horizontalInset = 0,
   }) {
     final sizing = metricWidth ?? width;
     final visualWidth = width + bleed * 2;
@@ -1640,16 +1650,17 @@ class _WavePose extends ChangeNotifier {
         viewport == width &&
         pitch == nextPitch &&
         _visualWidth == visualWidth &&
-        _metricWidth == sizing &&
-        _horizontalInset == horizontalInset) {
+        _metricWidth == sizing) {
       return;
+    }
+    if (!_configured) {
+      _layoutPitch = nextPitch;
     }
     _configured = true;
     viewport = width;
     pitch = nextPitch;
     _visualWidth = visualWidth;
     _metricWidth = sizing;
-    _horizontalInset = horizontalInset;
     final cover = coverFor(sizing);
     final stackStep = ArchiveShelfGeometry.stackStepFor(cover);
     edgeSlots =
@@ -1662,7 +1673,6 @@ class _WavePose extends ChangeNotifier {
 
   double _visualWidth = 0;
   double _metricWidth = 0;
-  double _horizontalInset = 0;
 
   void move(double next, {bool notify = true}) {
     if (count < 2) next = 0;
@@ -1946,6 +1956,7 @@ class ArchiveShelfSceneRender extends RenderBox
         break;
       }
     }
+    _pose.commitLayoutPitch();
     _pose.move(_scrollOffset.pixels / _pose.pitch, notify: false);
     _boxes.clear();
     var child = firstChild;

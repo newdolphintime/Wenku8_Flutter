@@ -22,6 +22,39 @@ abstract final class LocalPlatform {
   static bool get fileActions => android || ios || harmony;
   static bool get storageDiagnostics => android || ios || harmony;
   static bool get volumePaging => android || harmony;
+
+  /// Keeps the OPPO Pad Mini (OPD2515) in the compact below-shelf caption
+  /// layout in both orientations instead of the landscape split-pane card.
+  static bool _compactLandscapeShelf = false;
+  static bool get compactLandscapeShelf => _compactLandscapeShelf;
+
+  // Resolve once alongside the other startup tasks, before any shelf is built.
+  static Future<void> loadShelfLayout() async {
+    _compactLandscapeShelf = false;
+    if (!android) return;
+    try {
+      final device = await channel
+          .invokeMapMethod<String, String?>('deviceModel')
+          .timeout(const Duration(milliseconds: 500), onTimeout: () => null);
+      final model = device?['model']?.toLowerCase().replaceAll(
+        RegExp(r'[\s_-]'),
+        '',
+      );
+      final oppo =
+          device?['brand']?.toLowerCase() == 'oppo' ||
+          device?['manufacturer']?.toLowerCase() == 'oppo';
+      _compactLandscapeShelf =
+          model == 'opd2515' ||
+          model == 'oppoopd2515' ||
+          model == 'oppopadmini' ||
+          (oppo && model == 'padmini');
+    } on MissingPluginException {
+      // Older hosts retain their existing layout policy.
+    } on PlatformException {
+      // Device identification is optional.
+    }
+  }
+
   static Future<bool> exportBackup(String text, String name) async =>
       await channel.invokeMethod<bool>('exportBackup', {
         'text': text,

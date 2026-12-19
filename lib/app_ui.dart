@@ -5293,6 +5293,23 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
   );
 
   @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => super.buildTransitions(
+    context,
+    animation,
+    secondaryAnimation,
+    _RouteTransitionSnapshot(
+      animation: animation,
+      secondaryAnimation: secondaryAnimation,
+      child: child,
+    ),
+  );
+
+  @override
   Duration get transitionDuration => reduceMotion
       ? Duration.zero
       : paperFlight
@@ -5305,6 +5322,114 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
       : paperFlight
       ? NovelMotion.coverReturn
       : NovelMotion.exit;
+}
+
+/// Freezes opaque routes as a single cached texture while sliding in/out so
+/// live FrostedHeader / LiquidGlass backdrop filters and 3D shelves on both
+/// routes do not pay dozens of full-screen GPU copies during Hero flights.
+class _RouteTransitionSnapshot extends StatefulWidget {
+  const _RouteTransitionSnapshot({
+    required this.animation,
+    required this.secondaryAnimation,
+    required this.child,
+  });
+
+  final Animation<double> animation;
+  final Animation<double> secondaryAnimation;
+  final Widget child;
+
+  @override
+  State<_RouteTransitionSnapshot> createState() =>
+      _RouteTransitionSnapshotState();
+}
+
+class _RouteTransitionSnapshotState extends State<_RouteTransitionSnapshot> {
+  final _snapshot = SnapshotController();
+  bool _pendingEnable = false;
+  int _ticket = 0;
+
+  bool get _transitionActive {
+    final a = widget.animation;
+    final s = widget.secondaryAnimation;
+    return a.status == AnimationStatus.forward ||
+        a.status == AnimationStatus.reverse ||
+        s.status == AnimationStatus.forward ||
+        s.status == AnimationStatus.reverse ||
+        (a.value > 0 && a.value < 1) ||
+        (s.value > 0 && s.value < 1);
+  }
+
+  void _sync() {
+    if (!_transitionActive) {
+      _ticket++;
+      _pendingEnable = false;
+      _snapshot.allowSnapshotting = false;
+      return;
+    }
+    if (_snapshot.allowSnapshotting || _pendingEnable) return;
+    // Wait until after the post-frame HeroController.startTransition callback
+    // hides source/destination Hero placeholders before capturing the texture.
+    _pendingEnable = true;
+    final ticket = ++_ticket;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || ticket != _ticket) return;
+      _pendingEnable = false;
+      if (_transitionActive) {
+        _snapshot.allowSnapshotting = true;
+      }
+    });
+  }
+
+  void _attach(Animation<double> animation) {
+    animation.addListener(_sync);
+    animation.addStatusListener(_onStatus);
+  }
+
+  void _detach(Animation<double> animation) {
+    animation.removeListener(_sync);
+    animation.removeStatusListener(_onStatus);
+  }
+
+  void _onStatus(AnimationStatus _) => _sync();
+
+  @override
+  void initState() {
+    super.initState();
+    _attach(widget.animation);
+    _attach(widget.secondaryAnimation);
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_RouteTransitionSnapshot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animation != widget.animation) {
+      _detach(oldWidget.animation);
+      _attach(widget.animation);
+    }
+    if (oldWidget.secondaryAnimation != widget.secondaryAnimation) {
+      _detach(oldWidget.secondaryAnimation);
+      _attach(widget.secondaryAnimation);
+    }
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _ticket++;
+    _detach(widget.animation);
+    _detach(widget.secondaryAnimation);
+    _snapshot.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SnapshotWidget(
+    controller: _snapshot,
+    mode: SnapshotMode.permissive,
+    autoresize: true,
+    child: widget.child,
+  );
 }
 
 Future<T?> showJellySheet<T>({

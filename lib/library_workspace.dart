@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'archive_motion.dart';
+import 'frame_rate_settings.dart';
 import 'library_reflow.dart';
 
 /// A retained browsing pane and an independently selected detail pane. Reading
@@ -47,6 +48,19 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
   late final AnimationController _motion;
   late final Animation<double> _detailMotion;
   final _reflow = LibraryReflowController();
+  final _masterSnapshot = SnapshotController();
+  bool _wide = false;
+  bool _detailScrolling = false;
+
+  void _syncMasterSnapshot() {
+    _masterSnapshot.allowSnapshotting =
+        _wide &&
+        _detail != null &&
+        !_closing &&
+        !_reflow.active &&
+        _detailScrolling;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -57,16 +71,19 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
           reverseDuration: const Duration(milliseconds: 280),
         )..addStatusListener((status) {
           if (status == AnimationStatus.dismissed && _closing && mounted) {
+            _detailScrolling = false;
             setState(() {
               _reflow.finish();
               _detail = null;
               _identity = null;
               _closing = false;
             });
+            _syncMasterSnapshot();
           } else if (status == AnimationStatus.completed &&
               _reflow.active &&
               mounted) {
             setState(_reflow.finish);
+            _syncMasterSnapshot();
           }
         });
     _detailMotion = CurvedAnimation(
@@ -79,6 +96,7 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
   void open(Object identity, WidgetBuilder builder) {
     if (_identity == identity && !_closing) return;
     FocusManager.instance.primaryFocus?.unfocus();
+    _detailScrolling = false;
     final reduced =
         widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
     if (!reduced && (_detail == null || _closing)) _reflow.begin(_motion);
@@ -87,6 +105,7 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
       _detail = builder;
       _closing = false;
     });
+    _syncMasterSnapshot();
     final ticket = ++_transition;
     if (reduced) {
       _motion.value = 1;
@@ -102,15 +121,18 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
 
   void close() {
     if (_closing) return;
+    _detailScrolling = false;
     _transition++;
     if (widget.reduceMotion || MediaQuery.disableAnimationsOf(context)) {
       setState(() {
         _detail = null;
         _identity = null;
       });
+      _syncMasterSnapshot();
     } else {
       _reflow.begin(ReverseAnimation(_motion));
       setState(() => _closing = true);
+      _syncMasterSnapshot();
       final ticket = _transition;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _closing && ticket == _transition) _motion.reverse();
@@ -120,6 +142,7 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
 
   @override
   void dispose() {
+    _masterSnapshot.dispose();
     _reflow.dispose();
     (_detailMotion as CurvedAnimation).dispose();
     _motion.dispose();
@@ -130,6 +153,10 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final wide = constraints.maxWidth >= 1000 && constraints.maxHeight >= 500;
+      if (_wide != wide) {
+        _wide = wide;
+        if (!wide) _masterSnapshot.allowSnapshotting = false;
+      }
       final selected = _detail != null;
       final total = math.min(
         constraints.maxWidth,
@@ -150,80 +177,64 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop && selected) close();
           },
-          child: ColoredBox(
-            color: Theme.of(context).scaffoldBackgroundColor,
-            child: Center(
-              child: SizedBox(
-                width: total,
-                child: Stack(
-                  children: [
-                    Positioned(
-                      key: const ValueKey('library-master-pane'),
-                      left: masterLeft,
-                      top: 0,
-                      bottom: 0,
-                      width: master,
-                      child: Offstage(
-                        offstage: selected && !wide,
-                        child: TickerMode(
-                          enabled: !selected || wide,
-                          child: ExcludeFocus(
-                            excluding: selected && !wide,
-                            child: LibraryReflowScope(
-                              controller: _reflow,
-                              enabled:
-                                  wide &&
-                                  !widget.reduceMotion &&
-                                  !MediaQuery.disableAnimationsOf(context),
-                              active: _reflow.active,
-                              generation: _reflow.generation,
-                              child: IgnorePointer(
-                                ignoring: _reflow.active,
-                                child: LibraryReflowClip(
-                                  controller: _reflow,
-                                  child: RepaintBoundary(
-                                    key: const ValueKey(
-                                      'library-master-content',
-                                    ),
-                                    child: _PaneMedia(child: widget.child),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (selected)
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => FrameRateSettings.shared.reassert(),
+            child: ColoredBox(
+              color: Theme.of(context).scaffoldBackgroundColor,
+              child: Center(
+                child: SizedBox(
+                  width: total,
+                  child: Stack(
+                    children: [
                       Positioned(
-                        key: const ValueKey('library-detail-pane'),
-                        left: wide ? split + 24 : 0,
-                        right: 0,
+                        key: const ValueKey('library-master-pane'),
+                        left: masterLeft,
                         top: 0,
                         bottom: 0,
-                        child: _PaneMedia(
-                          child: IgnorePointer(
-                            ignoring: _closing,
-                            child: AnimatedBuilder(
-                              animation: _reflow,
-                              builder: (_, child) => FractionalTranslation(
-                                translation: Offset(
-                                  _closing ? _reflow.progress : 0,
-                                  0,
-                                ),
-                                child: child,
-                              ),
-                              child: ArchivePlaneTransition(
-                                animation: _closing
-                                    ? const AlwaysStoppedAnimation(1)
-                                    : _detailMotion,
-                                child: RepaintBoundary(
-                                  key: const ValueKey('library-detail-content'),
-                                  child: HeroMode(
-                                    enabled: false,
-                                    child: KeyedSubtree(
-                                      key: ValueKey(_identity),
-                                      child: Builder(builder: _detail!),
+                        width: master,
+                        child: Offstage(
+                          offstage: selected && !wide,
+                          child: TickerMode(
+                            enabled: !selected || wide,
+                            child: ExcludeFocus(
+                              excluding: selected && !wide,
+                              child: LibraryReflowScope(
+                                controller: _reflow,
+                                enabled:
+                                    wide &&
+                                    !widget.reduceMotion &&
+                                    !MediaQuery.disableAnimationsOf(context),
+                                active: _reflow.active,
+                                generation: _reflow.generation,
+                                child: IgnorePointer(
+                                  ignoring: _reflow.active,
+                                  child: Listener(
+                                    behavior: HitTestBehavior.translucent,
+                                    onPointerDown: (_) {
+                                      if (_detailScrolling) {
+                                        _detailScrolling = false;
+                                        _syncMasterSnapshot();
+                                      }
+                                    },
+                                    child: LibraryReflowClip(
+                                      controller: _reflow,
+                                      // Composite the resting browsing pane as one
+                                      // texture while scrolling the detail pane so
+                                      // its live glass and blur passes stay idle.
+                                      child: SnapshotWidget(
+                                        controller: _masterSnapshot,
+                                        mode: SnapshotMode.permissive,
+                                        autoresize: true,
+                                        child: RepaintBoundary(
+                                          key: const ValueKey(
+                                            'library-master-content',
+                                          ),
+                                          child: _PaneMedia(
+                                            child: widget.child,
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -232,7 +243,69 @@ class _LibraryWorkspaceState extends State<LibraryWorkspace>
                           ),
                         ),
                       ),
-                  ],
+                      if (selected)
+                        Positioned(
+                          key: const ValueKey('library-detail-pane'),
+                          left: wide ? split + 24 : 0,
+                          right: 0,
+                          top: 0,
+                          bottom: 0,
+                          child: _PaneMedia(
+                            child: IgnorePointer(
+                              ignoring: _closing,
+                              child: NotificationListener<ScrollNotification>(
+                                onNotification: (notification) {
+                                  if (notification.metrics.axis !=
+                                      Axis.vertical) {
+                                    return false;
+                                  }
+                                  if (notification is ScrollStartNotification) {
+                                    if (!_detailScrolling) {
+                                      _detailScrolling = true;
+                                      _syncMasterSnapshot();
+                                    }
+                                  } else if (notification
+                                      is ScrollEndNotification) {
+                                    if (_detailScrolling) {
+                                      _detailScrolling = false;
+                                      _syncMasterSnapshot();
+                                    }
+                                  }
+                                  return false;
+                                },
+                                child: AnimatedBuilder(
+                                  animation: _reflow,
+                                  builder: (_, child) => FractionalTranslation(
+                                    translation: Offset(
+                                      _closing ? _reflow.progress : 0,
+                                      0,
+                                    ),
+                                    child: child,
+                                  ),
+                                  child: ArchivePlaneTransition(
+                                    animation: _closing
+                                        ? const AlwaysStoppedAnimation(1)
+                                        : _detailMotion,
+                                    child: RepaintBoundary(
+                                      key: const ValueKey(
+                                        'library-detail-content',
+                                      ),
+                                      child: HeroMode(
+                                        enabled: false,
+                                        child: KeyedSubtree(
+                                          key: ValueKey(_identity),
+                                          child: Builder(builder: _detail!),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),

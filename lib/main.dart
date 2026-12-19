@@ -87,6 +87,7 @@ Future<void> main() async {
     repository,
     _,
     _,
+    _,
   ) = await (
     lgw.LiquidGlassWidgets.initialize(),
     LibraryState.load(),
@@ -95,6 +96,7 @@ Future<void> main() async {
         ? openApplicationLibrary(remote: remote, network: network)
         : Future<NovelRepository>.value(const DemoNovelRepository()),
     network.start(),
+    LocalPlatform.loadShelfLayout(),
     CoverThumbnailCache.warmGlowColors().timeout(
       const Duration(milliseconds: 500),
       onTimeout: () {},

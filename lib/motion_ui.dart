@@ -437,6 +437,8 @@ class PaperCoverRender extends RenderProxyBox {
   Uint16List _indices = Uint16List(0);
   Int32List _faceColors = Int32List(0);
   final _paint = Paint()..isAntiAlias = true;
+  final _saveLayerPaint = Paint();
+  final _occlusionPaint = Paint()..blendMode = BlendMode.dstOut;
   final _fallbackLayer = LayerHandle<TransformLayer>();
   final _fallbackClipLayer = LayerHandle<ClipPathLayer>();
   int debugMeshDraws = 0;
@@ -517,8 +519,8 @@ class PaperCoverRender extends RenderProxyBox {
       _paint.shader = _shader;
     }
     final face = config.faceSize;
-    const rows = 33;
-    const columns = 17;
+    const rows = 17;
+    const columns = 9;
     if (_positions.isEmpty) {
       _positions = Float32List(rows * columns * 2);
       _texture = Float32List(_positions.length);
@@ -632,7 +634,7 @@ class PaperCoverRender extends RenderProxyBox {
       indices: _indices,
     );
     final canvas = context.canvas;
-    if (mask != null) canvas.saveLayer(paintBounds.shift(offset), Paint());
+    if (mask != null) canvas.saveLayer(paintBounds.shift(offset), _saveLayerPaint);
     canvas.save();
     canvas.translate(
       offset.dx + size.width / 2,
@@ -643,12 +645,8 @@ class PaperCoverRender extends RenderProxyBox {
     canvas.drawVertices(vertices, BlendMode.srcOver, _paint);
     canvas.restore();
     if (mask != null) {
-      canvas.drawPath(
-        mask.shift(offset),
-        Paint()
-          ..blendMode = BlendMode.dstOut
-          ..color = Colors.black.withValues(alpha: occlusion!.alpha),
-      );
+      _occlusionPaint.color = Colors.black.withValues(alpha: occlusion!.alpha);
+      canvas.drawPath(mask.shift(offset), _occlusionPaint);
       canvas.restore();
     }
     vertices.dispose();

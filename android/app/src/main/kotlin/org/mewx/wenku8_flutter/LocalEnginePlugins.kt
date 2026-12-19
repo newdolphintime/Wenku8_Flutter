@@ -2,6 +2,7 @@ package org.mewx.wenku8_flutter
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import java.io.File
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -46,6 +47,14 @@ class WenkuHostPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityRes
         bookOpens = BookOpenRequests(binding.applicationContext)
         toolsChannel = MethodChannel(binding.binaryMessenger, "org.mewx.wenku8/local_tools").also {
             it.setMethodCallHandler { call, result ->
+                if (call.method == "deviceModel") {
+                    result.success(mapOf(
+                        "brand" to Build.BRAND.orEmpty(),
+                        "manufacturer" to Build.MANUFACTURER.orEmpty(),
+                        "model" to Build.MODEL.orEmpty(),
+                    ))
+                    return@setMethodCallHandler
+                }
                 val attached = tools
                 if (attached != null) attached.onMethodCall(call, result)
                 else result.error("NO_ACTIVITY", "This action needs the app page", null)
