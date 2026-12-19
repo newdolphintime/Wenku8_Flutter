@@ -48,6 +48,7 @@ import 'motion_ui.dart';
 import 'native_effects.dart';
 import 'performance_preferences.dart';
 import 'scroll_edge_blur.dart';
+import 'frame_rate_settings.dart';
 import 'route_identity.dart';
 import 'dock_layout.dart';
 import 'control_material_scope.dart';
@@ -594,32 +595,46 @@ class FrostedHeader extends StatelessWidget {
 
 /// Reusable pinned navigation plane. The blur paints after the scrollable,
 /// while its feather is pointer-transparent and never covers a button's hitbox.
+///
+/// Scrolling body controls default to [lgw.GlassSurfaceStyle.solid] so forms,
+/// tag chips and settings lists over a uniform surface never pay per-button
+/// full-screen Impeller backdrop copies while the pinned header stays live.
 class GlassHeaderLayout extends StatelessWidget {
   const GlassHeaderLayout({
     super.key,
     required this.body,
     required this.header,
     this.showHeader = true,
+    this.solidBody = true,
   });
 
   final Widget body;
   final Widget header;
   final bool showHeader;
+  final bool solidBody;
 
   @override
-  Widget build(BuildContext context) => !showHeader
-      ? body
-      : Stack(
-          children: [
-            Positioned.fill(child: body),
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: FrostedHeader(child: header),
-            ),
-          ],
-        );
+  Widget build(BuildContext context) {
+    final content = solidBody
+        ? lgw.InheritedGlassSurfaceStyle(
+            surfaceStyle: lgw.GlassSurfaceStyle.solid,
+            child: body,
+          )
+        : body;
+    return !showHeader
+        ? content
+        : Stack(
+            children: [
+              Positioned.fill(child: content),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: FrostedHeader(child: header),
+              ),
+            ],
+          );
+  }
 }
 
 /// Bottom gradient underlay removed per Liquid Glass design so scrolling
@@ -5281,6 +5296,23 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
 
   final bool reduceMotion;
   final bool paperFlight;
+  final _overlayFreezes = ValueNotifier<int>(0);
+  bool _disposed = false;
+
+  void beginOverlayFreeze() {
+    if (!_disposed) _overlayFreezes.value++;
+  }
+
+  void endOverlayFreeze() {
+    if (!_disposed && _overlayFreezes.value > 0) _overlayFreezes.value--;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _overlayFreezes.dispose();
+    super.dispose();
+  }
 
   @override
   Widget buildPage(
@@ -5305,6 +5337,7 @@ class _NovelPageRoute<T> extends CupertinoPageRoute<T> {
     _RouteTransitionSnapshot(
       animation: animation,
       secondaryAnimation: secondaryAnimation,
+      overlayFreezes: _overlayFreezes,
       child: child,
     ),
   );
@@ -5331,11 +5364,13 @@ class _RouteTransitionSnapshot extends StatefulWidget {
   const _RouteTransitionSnapshot({
     required this.animation,
     required this.secondaryAnimation,
+    required this.overlayFreezes,
     required this.child,
   });
 
   final Animation<double> animation;
   final Animation<double> secondaryAnimation;
+  final ValueListenable<int> overlayFreezes;
   final Widget child;
 
   @override
@@ -5360,6 +5395,12 @@ class _RouteTransitionSnapshotState extends State<_RouteTransitionSnapshot> {
   }
 
   void _sync() {
+    if (widget.overlayFreezes.value > 0) {
+      _ticket++;
+      _pendingEnable = false;
+      _snapshot.allowSnapshotting = true;
+      return;
+    }
     if (!_transitionActive) {
       _ticket++;
       _pendingEnable = false;
@@ -5374,7 +5415,7 @@ class _RouteTransitionSnapshotState extends State<_RouteTransitionSnapshot> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || ticket != _ticket) return;
       _pendingEnable = false;
-      if (_transitionActive) {
+      if (_transitionActive || widget.overlayFreezes.value > 0) {
         _snapshot.allowSnapshotting = true;
       }
     });
@@ -5397,6 +5438,7 @@ class _RouteTransitionSnapshotState extends State<_RouteTransitionSnapshot> {
     super.initState();
     _attach(widget.animation);
     _attach(widget.secondaryAnimation);
+    widget.overlayFreezes.addListener(_sync);
     _sync();
   }
 
@@ -5411,6 +5453,10 @@ class _RouteTransitionSnapshotState extends State<_RouteTransitionSnapshot> {
       _detach(oldWidget.secondaryAnimation);
       _attach(widget.secondaryAnimation);
     }
+    if (oldWidget.overlayFreezes != widget.overlayFreezes) {
+      oldWidget.overlayFreezes.removeListener(_sync);
+      widget.overlayFreezes.addListener(_sync);
+    }
     _sync();
   }
 
@@ -5419,6 +5465,7 @@ class _RouteTransitionSnapshotState extends State<_RouteTransitionSnapshot> {
     _ticket++;
     _detach(widget.animation);
     _detach(widget.secondaryAnimation);
+    widget.overlayFreezes.removeListener(_sync);
     _snapshot.dispose();
     super.dispose();
   }
@@ -5561,6 +5608,7 @@ Future<T?> showGlassMenu<T>({
   final appearance = GlassAppearance.of(context);
   final source = _captureGlassSource(context, navigator);
   final sourceBox = source?.box ?? box;
+  final host = RouteIdentity.read(context);
   final route = _GlassOverlayRoute<T>(
     builder: builder,
     reduceMotion: reduceMotion || MediaQuery.disableAnimationsOf(context),
@@ -5568,6 +5616,7 @@ Future<T?> showGlassMenu<T>({
     themes: InheritedTheme.capture(from: context, to: navigator.context),
     kind: GlassOverlayKind.menu,
     preferBelow: preferBelow,
+    hostRoute: host is _NovelPageRoute ? host : null,
     // Layout, stretching and hit testing all use the owning Overlay's space.
     // A global offset is wrong for an inset/scaled/nested Navigator.
     anchor: MatrixUtils.transformRect(
@@ -5580,6 +5629,7 @@ Future<T?> showGlassMenu<T>({
   _activeGlassOverlays[context] = true;
   try {
     FocusManager.instance.primaryFocus?.unfocus();
+    FrameRateSettings.shared.reassert();
     final result = await navigator.push<T>(route);
     await route.completed;
     return result;
@@ -5611,6 +5661,7 @@ Future<T?> _showGlassOverlay<T>({
       ? null
       : _captureGlassSource(sourceContext, navigator);
   final owner = sourceContext?.findAncestorStateOfType<_GlassMenuAnchorState>();
+  final host = RouteIdentity.read(context);
   final route = _GlassOverlayRoute<T>(
     builder: builder,
     kind: kind,
@@ -5628,11 +5679,13 @@ Future<T?> _showGlassOverlay<T>({
     maxHeight: maxHeight,
     surfaceWrapper: surfaceWrapper,
     guardDragDismiss: guardDragDismiss,
+    hostRoute: host is _NovelPageRoute ? host : null,
   );
   _activeGlassOverlays[context] = true;
   owner?.setOpen(true);
   try {
     FocusManager.instance.primaryFocus?.unfocus();
+    FrameRateSettings.shared.reassert();
     final result = await navigator.push<T>(route);
     // Do not reflow/load the obscured page during the reverse animation.
     await route.completed;
@@ -5692,22 +5745,21 @@ class _GlassOverlaySurfaceState extends State<GlassOverlaySurface> {
         ),
       );
     }
-    // Matches liquid_glass_widgets' native iOS 27 overlay platter optics with
-    // balanced opacity so menu text reads clearly while staying glassy.
+    // Use single-pass standard glass (1 BackdropFilter + lightweight rim shader
+    // with ClipRRect) instead of 3-pass premium SDF geometry matte generation,
+    // which otherwise stalls Frame 0 and triples full-screen copies on tablets.
     final menuSettings = lgw.LiquidGlassSettings.ios27(context).copyWith(
-      frost: 12.0,
-      frostOpacity: dark ? 0.88 : 0.84,
-      bodyShade: dark ? 0.16 : 0.0,
-      glassColor: dark ? const Color(0x66141416) : const Color(0x8CF8FBFF),
+      blur: 14.0,
+      saturation: 1.25,
+      glassColor: dark ? const Color(0xBA181A1F) : const Color(0xC8F7FAFF),
       rimLight: dark ? 0.95 : 1.0,
-      sizeAdaptive: true,
     );
     return lgw.GlassContainer(
       useOwnLayer: true,
       allowElevation: false,
       clipBehavior: Clip.antiAlias,
-      shape: const lgw.LiquidRoundedSuperellipse(borderRadius: 26),
-      quality: lgw.GlassQuality.premium,
+      shape: const lgw.LiquidRoundedRectangle(borderRadius: 26),
+      quality: lgw.GlassQuality.standard,
       settings: menuSettings,
       child: Material(
         color: Colors.transparent,
@@ -5883,6 +5935,7 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
     this.surfaceWrapper,
     this.preferBelow = false,
     this.guardDragDismiss = false,
+    this.hostRoute,
   });
   final WidgetBuilder builder;
   final GlassOverlayKind kind;
@@ -5899,16 +5952,104 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   final Widget Function(Widget)? surfaceWrapper;
   final bool preferBelow;
   final bool guardDragDismiss;
+  final _NovelPageRoute<dynamic>? hostRoute;
+
+  bool _hostFrozen = false;
+  bool _sheetDragging = false;
+  bool _sheetScrolling = false;
+  bool _pendingFreeze = false;
+  int _freezeTicket = 0;
+
+  void _syncHostFreeze({bool defer = false}) {
+    final host = hostRoute;
+    if (host == null) return;
+    final anim = animation;
+    final animating =
+        anim != null &&
+        (anim.status == AnimationStatus.forward ||
+            anim.status == AnimationStatus.reverse ||
+            (anim.value > 0 && anim.value < 1));
+    final wantFreeze =
+        !(previewing?.value ?? false) &&
+        (animating || _sheetDragging || _sheetScrolling);
+    if (!wantFreeze) {
+      _freezeTicket++;
+      _pendingFreeze = false;
+      if (_hostFrozen) {
+        _hostFrozen = false;
+        host.endOverlayFreeze();
+      }
+      return;
+    }
+    if (_hostFrozen || _pendingFreeze) return;
+    if (defer) {
+      // Let GlassMenuAnchor hide its trigger before capturing the backdrop.
+      _pendingFreeze = true;
+      final ticket = ++_freezeTicket;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (ticket != _freezeTicket) return;
+        _pendingFreeze = false;
+        _syncHostFreeze();
+      });
+      return;
+    }
+    _hostFrozen = true;
+    host.beginOverlayFreeze();
+  }
+
+  void _onPreviewChanged() {
+    changedInternalState();
+    _syncHostFreeze();
+  }
+
+  void _onAnimationTick() => _syncHostFreeze();
+
+  void _onAnimationStatus(AnimationStatus status) {
+    _syncHostFreeze(defer: status == AnimationStatus.forward && source != null);
+  }
+
+  void _onDragChanged(bool dragging) {
+    if (_sheetDragging == dragging) return;
+    _sheetDragging = dragging;
+    _syncHostFreeze();
+  }
+
+  bool _onSheetScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification is ScrollStartNotification) {
+      if (!_sheetScrolling) {
+        _sheetScrolling = true;
+        _syncHostFreeze();
+      }
+    } else if (notification is ScrollEndNotification) {
+      if (_sheetScrolling) {
+        _sheetScrolling = false;
+        _syncHostFreeze();
+      }
+    }
+    return false;
+  }
 
   @override
   void install() {
     super.install();
-    previewing?.addListener(changedInternalState);
+    previewing?.addListener(_onPreviewChanged);
+    animation?.addListener(_onAnimationTick);
+    animation?.addStatusListener(_onAnimationStatus);
+    _syncHostFreeze(defer: source != null);
   }
 
   @override
   void dispose() {
-    previewing?.removeListener(changedInternalState);
+    _freezeTicket++;
+    _pendingFreeze = false;
+    if (_hostFrozen) {
+      _hostFrozen = false;
+      hostRoute?.endOverlayFreeze();
+    }
+    previewing?.removeListener(_onPreviewChanged);
+    animation?.removeListener(_onAnimationTick);
+    animation?.removeStatusListener(_onAnimationStatus);
     super.dispose();
   }
 
@@ -5959,9 +6100,13 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
               animation: animation,
               anchor: dockSheet ? origin : null,
               source: dockSheet ? source : null,
+              onDragChanged: _onDragChanged,
+              // The sheet already glides in as one retained RepaintBoundary.
+              // Keep child controls static so 20+ choice pills do not each push
+              // extra Transform/Clip layers on every entrance frame.
               child: ArchiveMotionScope(
                 animation: animation,
-                enabled: !reduceMotion,
+                enabled: false,
                 child: Builder(builder: builder),
               ),
             )
@@ -5981,7 +6126,10 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
               ),
             ),
     );
-    final surface = surfaceWrapper?.call(material) ?? material;
+    final surface = NotificationListener<ScrollNotification>(
+      onNotification: _onSheetScroll,
+      child: surfaceWrapper?.call(material) ?? material,
+    );
     return themes.wrap(
       GlassAppearance(
         blur: appearance.blur,
@@ -6124,6 +6272,7 @@ class _GlassSheet extends StatefulWidget {
     this.animation,
     this.anchor,
     this.source,
+    this.onDragChanged,
   });
   final Widget child;
   final bool reduceMotion;
@@ -6132,6 +6281,7 @@ class _GlassSheet extends StatefulWidget {
   final Animation<double>? animation;
   final Rect? anchor;
   final GlassMenuSource? source;
+  final ValueChanged<bool>? onDragChanged;
   @override
   State<_GlassSheet> createState() => _GlassSheetState();
 }
@@ -6143,8 +6293,28 @@ class _GlassSheetState extends State<_GlassSheet>
   );
   final _surfaceKey = GlobalKey();
   bool _cancelled = false;
+  bool _dragging = false;
+
+  void _setDragging(bool value) {
+    if (_dragging == value) return;
+    _dragging = value;
+    widget.onDragChanged?.call(value);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _drag.addStatusListener((status) {
+      if (status == AnimationStatus.completed ||
+          status == AnimationStatus.dismissed) {
+        if (_drag.value == 0) _setDragging(false);
+      }
+    });
+  }
+
   @override
   void dispose() {
+    _setDragging(false);
     _drag.dispose();
     super.dispose();
   }
@@ -6152,6 +6322,7 @@ class _GlassSheetState extends State<_GlassSheet>
   void _restore() {
     if (widget.reduceMotion || MediaQuery.disableAnimationsOf(context)) {
       _drag.value = 0;
+      _setDragging(false);
     } else {
       _drag.animateTo(0, duration: NovelMotion.enter, curve: NovelMotion.ease);
     }
@@ -6162,7 +6333,10 @@ class _GlassSheetState extends State<_GlassSheet>
     onPointerDown: (_) => _cancelled = false,
     onPointerCancel: (_) => _cancelled = true,
     child: GestureDetector(
-      onVerticalDragStart: (_) => _drag.stop(),
+      onVerticalDragStart: (_) {
+        _drag.stop();
+        _setDragging(true);
+      },
       onVerticalDragUpdate: (details) =>
           _drag.value = math.max(0, _drag.value + details.delta.dy),
       onVerticalDragEnd: (details) {

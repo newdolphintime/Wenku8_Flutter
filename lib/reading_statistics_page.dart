@@ -613,53 +613,58 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage>
                 ),
               ),
               overlay: Positioned.fill(
-                child: Stack(
-                  children: [
-                    Positioned(
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      child: DockUnderlay(contentHeight: footerHeight),
-                    ),
-                    Align(
-                      alignment: Alignment.bottomCenter,
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          12 + MediaQuery.paddingOf(context).left,
-                          0,
-                          12 + MediaQuery.paddingOf(context).right,
-                          DockLayout.bottomPaddingOf(context),
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 620),
-                              child: _bottomTools(context),
-                            ),
-                            const SizedBox(height: 8),
-                            if (!useGlass)
-                              buildTabBar(themeDark ? 1.0 : 0.0)
-                            else
-                              MediaQuery(
-                                data: MediaQuery.of(
-                                  context,
-                                ).copyWith(platformBrightness: themeBrightness),
-                                child: lgw.GlassContentAwareBrightness(
-                                  brightnessOverride: _themeSettling
-                                      ? _themeDefaultBrightness
-                                      : null,
-                                  gridColumns: 8,
-                                  gridRows: 2,
-                                  builder: (context, _, darkAmount) =>
-                                      buildTabBar(darkAmount),
+                child: lgw.InheritedGlassSurfaceStyle(
+                  surfaceStyle: lgw.GlassSurfaceStyle.glass,
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        child: DockUnderlay(contentHeight: footerHeight),
+                      ),
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            12 + MediaQuery.paddingOf(context).left,
+                            0,
+                            12 + MediaQuery.paddingOf(context).right,
+                            DockLayout.bottomPaddingOf(context),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 620,
                                 ),
+                                child: _bottomTools(context),
                               ),
-                          ],
+                              const SizedBox(height: 8),
+                              if (!useGlass)
+                                buildTabBar(themeDark ? 1.0 : 0.0)
+                              else
+                                MediaQuery(
+                                  data: MediaQuery.of(context).copyWith(
+                                    platformBrightness: themeBrightness,
+                                  ),
+                                  child: lgw.GlassContentAwareBrightness(
+                                    brightnessOverride: _themeSettling
+                                        ? _themeDefaultBrightness
+                                        : null,
+                                    gridColumns: 8,
+                                    gridRows: 2,
+                                    builder: (context, _, darkAmount) =>
+                                        buildTabBar(darkAmount),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

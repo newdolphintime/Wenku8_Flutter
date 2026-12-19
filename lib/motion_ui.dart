@@ -773,9 +773,15 @@ class GlassMenuStretchRender extends RenderProxyBox {
       );
   }
 
+  bool? _lastHitTestable;
+
   void _tick() {
     markNeedsPaint();
-    markNeedsSemanticsUpdate();
+    final hitTestable = progress >= .15;
+    if (_lastHitTestable != hitTestable) {
+      _lastHitTestable = hitTestable;
+      markNeedsSemanticsUpdate();
+    }
   }
 
   void update(
@@ -954,9 +960,15 @@ class GlassMenuContentsRender extends RenderBox
     ),
   );
 
+  bool? _lastSemanticVisible;
+
   void _tick() {
     markNeedsPaint();
-    markNeedsSemanticsUpdate();
+    final visible = _phase >= .34;
+    if (_lastSemanticVisible != visible) {
+      _lastSemanticVisible = visible;
+      markNeedsSemanticsUpdate();
+    }
   }
 
   void update(

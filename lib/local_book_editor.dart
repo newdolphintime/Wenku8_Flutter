@@ -572,7 +572,7 @@ class _LocalBookEditorState extends State<LocalBookEditor> {
         const SizedBox(height: 20),
         LocalBookTagsEditor(
           value: _tags,
-          availableTags: [
+          availableTagsBuilder: () => [
             for (final id in {
               ...widget.library.shelf,
               ...widget.library.readingPositions.keys,

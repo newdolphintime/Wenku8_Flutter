@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'app_ui.dart';
 import 'dock_layout.dart';
@@ -47,83 +48,95 @@ class LocalBookEditLayout extends StatelessWidget {
     );
     return Scaffold(
       body: Atmosphere(
-        child: GlassHeaderLayout(
-          header: ArchiveHeaderBar(
-            leading: GlassIconButton(
-              icon: CupertinoIcons.back,
-              label: '返回',
-              onPressed: onBack,
-            ),
-            title: ArchiveRouteTitle(title: title, code: code),
-          ),
-          body: Stack(
-            fit: StackFit.expand,
-            children: [
-              Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 760),
-                  child: CustomScrollView(
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    slivers: [
-                      ...slivers,
-                      SliverToBoxAdapter(
-                        child: SizedBox(height: geometry.extent + 20),
-                      ),
-                    ],
-                  ),
+        child: lgw.GlassBackdropGroup.hoisted(
+          backdrop: lgw.InheritedGlassSurfaceStyle(
+            surfaceStyle: lgw.GlassSurfaceStyle.solid,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: CustomScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  slivers: [
+                    ...slivers,
+                    SliverToBoxAdapter(
+                      child: SizedBox(height: geometry.extent + 20),
+                    ),
+                  ],
                 ),
               ),
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: DockUnderlay(contentHeight: geometry.height),
-              ),
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    DockLayout.actionSideInset + safe.left,
-                    0,
-                    DockLayout.actionSideInset + safe.right,
-                    DockLayout.bottomPaddingOf(context, viewPadding: true),
-                  ),
-                  child: ControlMaterialScope.chrome(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(
-                        maxWidth: DockLayout.actionMaxWidth,
+            ),
+          ),
+          overlay: Positioned.fill(
+            child: Stack(
+              children: [
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: FrostedHeader(
+                    child: ArchiveHeaderBar(
+                      leading: GlassIconButton(
+                        icon: CupertinoIcons.back,
+                        label: '返回',
+                        onPressed: onBack,
                       ),
-                      child: SizedBox(
-                        height: geometry.height,
-                        child: geometry.stacked
-                            ? Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  action(primary: false),
-                                  const SizedBox(height: DockLayout.actionGap),
-                                  action(primary: true),
-                                ],
-                              )
-                            : Row(
-                                children: [
-                                  Expanded(
-                                    flex: 5,
-                                    child: action(primary: false),
-                                  ),
-                                  const SizedBox(width: DockLayout.actionGap),
-                                  Expanded(
-                                    flex: 7,
-                                    child: action(primary: true),
-                                  ),
-                                ],
-                              ),
+                      title: ArchiveRouteTitle(title: title, code: code),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  child: DockUnderlay(contentHeight: geometry.height),
+                ),
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      DockLayout.actionSideInset + safe.left,
+                      0,
+                      DockLayout.actionSideInset + safe.right,
+                      DockLayout.bottomPaddingOf(context, viewPadding: true),
+                    ),
+                    child: ControlMaterialScope.chrome(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: DockLayout.actionMaxWidth,
+                        ),
+                        child: SizedBox(
+                          height: geometry.height,
+                          child: geometry.stacked
+                              ? Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    action(primary: false),
+                                    const SizedBox(height: DockLayout.actionGap),
+                                    action(primary: true),
+                                  ],
+                                )
+                              : Row(
+                                  children: [
+                                    Expanded(
+                                      flex: 5,
+                                      child: action(primary: false),
+                                    ),
+                                    const SizedBox(width: DockLayout.actionGap),
+                                    Expanded(
+                                      flex: 7,
+                                      child: action(primary: true),
+                                    ),
+                                  ],
+                                ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

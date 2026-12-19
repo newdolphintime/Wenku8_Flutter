@@ -17,6 +17,7 @@ import 'app_window_insets.dart';
 import 'app_licenses.dart';
 import 'app_repository.dart';
 import 'catalog.dart';
+import 'frame_rate_settings.dart';
 import 'legacy_cover.dart';
 import 'legacy_wenku_repository.dart';
 import 'library_state.dart';
@@ -842,7 +843,14 @@ class _NovelAppState extends State<NovelApp> with WidgetsBindingObserver {
                                     onContinue: _continueNearbyBook,
                                     reduceMotion: state.effectiveReduceMotion,
                                     noticeWrapper: _nearbyNotice,
-                                    child: HighRefreshDragPacer(child: child!),
+                                    child: Listener(
+                                      behavior: HitTestBehavior.translucent,
+                                      onPointerDown: (_) =>
+                                          FrameRateSettings.shared.reassert(),
+                                      child: HighRefreshDragPacer(
+                                        child: child!,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),

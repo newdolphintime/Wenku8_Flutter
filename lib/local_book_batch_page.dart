@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lgw;
 
 import 'app_interactions.dart';
 import 'app_search_field.dart';
@@ -373,11 +374,16 @@ class _LocalBookBatchPageState extends State<LocalBookBatchPage> {
                     constraints: const BoxConstraints(
                       maxWidth: DockLayout.actionMaxWidth,
                     ),
-                    child: _dockActions(
-                      context,
-                      selected,
-                      removeLabel,
-                      geometry,
+                    child: lgw.InheritedGlassSurfaceStyle(
+                      surfaceStyle: lgw.GlassSurfaceStyle.glass,
+                      child: lgw.GlassBackdropGroup(
+                        child: _dockActions(
+                          context,
+                          selected,
+                          removeLabel,
+                          geometry,
+                        ),
+                      ),
                     ),
                   ),
                 ),

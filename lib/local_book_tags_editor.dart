@@ -12,6 +12,7 @@ class LocalBookTagsEditor extends StatefulWidget {
     required this.value,
     required this.onChanged,
     this.availableTags = const [],
+    this.availableTagsBuilder,
     this.enabled = true,
     this.reduceMotion = false,
   });
@@ -19,6 +20,7 @@ class LocalBookTagsEditor extends StatefulWidget {
   final List<String> value;
   final ValueChanged<List<String>> onChanged;
   final Iterable<String> availableTags;
+  final Iterable<String> Function()? availableTagsBuilder;
   final bool enabled, reduceMotion;
 
   @override
@@ -60,7 +62,7 @@ class _LocalBookTagsEditorState extends State<LocalBookTagsEditor> {
         selected: widget.value,
         candidates: normalizeBookTags([
           ...BookTagCatalog.shared.suggestions,
-          ...widget.availableTags,
+          ...(widget.availableTagsBuilder?.call() ?? widget.availableTags),
           ...widget.value,
         ]),
       ),
