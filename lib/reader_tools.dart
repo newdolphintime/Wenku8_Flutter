@@ -129,17 +129,17 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
             constraints: BoxConstraints(
               maxWidth: MediaQuery.sizeOf(context).width - 32,
             ),
-            child: ValueListenableBuilder<double>(
-              valueListenable: _preview,
-              builder: (context, value, _) => LiquidGlass(
-                key: const ValueKey('reader-progress-drag-hint'),
-                radius: 24,
-                blur: GlassAppearance.of(context).blur,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                child: Row(
+            child: LiquidGlass(
+              key: const ValueKey('reader-progress-drag-hint'),
+              radius: 24,
+              blur: GlassAppearance.of(context).blur,
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 10,
+              ),
+              child: ValueListenableBuilder<double>(
+                valueListenable: _preview,
+                builder: (context, value, _) => Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Flexible(

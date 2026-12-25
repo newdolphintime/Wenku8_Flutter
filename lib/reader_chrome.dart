@@ -22,7 +22,11 @@ double readerDockBottomPadding(
 }) => DockLayout.bottomPaddingOf(context, viewPadding: viewPadding);
 
 /// Scroll-edge treatment, mounted only while the reader controls are visible.
-class ReaderEdgeBlur extends StatelessWidget {
+///
+/// Uses a constant Gaussian sigma with pure-translation [SlideTransition] so
+/// revealing or hiding the reader HUD never reallocates full-screen blur
+/// kernels or triggers per-frame widget rebuilds.
+class ReaderEdgeBlur extends StatefulWidget {
   const ReaderEdgeBlur({
     super.key,
     this.animation = const AlwaysStoppedAnimation(1),
@@ -37,7 +41,69 @@ class ReaderEdgeBlur extends StatelessWidget {
   final double headerExtent;
 
   @override
+  State<ReaderEdgeBlur> createState() => _ReaderEdgeBlurState();
+}
+
+class _ReaderEdgeBlurState extends State<ReaderEdgeBlur> {
+  late bool _visible;
+  CurvedAnimation? _curved;
+  late Animation<Offset> _topSlide;
+  late Animation<Offset> _bottomSlide;
+
+  @override
+  void initState() {
+    super.initState();
+    _visible = widget.animation.value > 0;
+    _rebuildSlides();
+    widget.animation.addListener(_onTick);
+  }
+
+  void _rebuildSlides() {
+    _curved?.dispose();
+    final curved = CurvedAnimation(
+      parent: widget.animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    _curved = curved;
+    _topSlide = Tween<Offset>(
+      begin: const Offset(0, -1),
+      end: Offset.zero,
+    ).animate(curved);
+    _bottomSlide = Tween<Offset>(
+      begin: const Offset(0, 1),
+      end: Offset.zero,
+    ).animate(curved);
+  }
+
+  void _onTick() {
+    final visible = widget.animation.value > 0;
+    if (visible != _visible) {
+      setState(() => _visible = visible);
+    }
+  }
+
+  @override
+  void didUpdateWidget(ReaderEdgeBlur oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animation != widget.animation) {
+      oldWidget.animation.removeListener(_onTick);
+      widget.animation.addListener(_onTick);
+      _visible = widget.animation.value > 0;
+      _rebuildSlides();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.animation.removeListener(_onTick);
+    _curved?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (!_visible) return const SizedBox.shrink();
     final top = math.max(
       MediaQuery.paddingOf(context).top,
       AppWindowInsets.viewPaddingOf(context).top,
@@ -45,59 +111,60 @@ class ReaderEdgeBlur extends StatelessWidget {
     final blur = GlassAppearance.of(context).blur;
     final topHeight =
         top +
-        topInset +
-        headerExtent +
-        (compact ? 24 : FrostedHeader.featherHeight);
+        widget.topInset +
+        widget.headerExtent +
+        (widget.compact ? 24 : FrostedHeader.featherHeight);
     final highContrast = MediaQuery.highContrastOf(context);
-    return AnimatedBuilder(
-      animation: animation,
-      builder: (context, _) {
-        final strength = Curves.easeInOut.transform(animation.value);
-        if (strength == 0) return const SizedBox.shrink();
-        return IgnorePointer(
-          // A shared backdrop can be reused as a whole filtered result when
-          // a GPU reduces both shrinking Gaussian kernels to identity. Their
-          // independent dstIn feathers then erase the destination for a frame.
-          // Keep the exact live radii and ramp, but give each moving edge its
-          // own input; the fully visible, scrolling reader still shares input.
-          child: NativeScrollEdgeGroup(
-            key: const ValueKey('reader-edge-input'),
-            enabled: animation.value == 1,
-            child: Stack(
-              children: [
-                if (!highContrast)
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: topHeight,
-                    child: ProgressiveBlur(
-                      maxSigma: blur * strength,
-                      plateauHeight: top + topInset + headerExtent,
-                      shadeOpacity: DockLayout.topEdgeShadeOpacity * strength,
-                    ),
-                  ),
-                if (blurBottom)
-                  Positioned(
-                    bottom: 0,
-                    left: 0,
-                    right: 0,
-                    height: DockLayout.underlayExtentOf(context),
-                    child: ProgressiveBlur(
-                      maxSigma: blur * strength,
-                      plateauHeight: DockLayout.bottomPaddingOf(
-                        context,
-                        viewPadding: true,
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: NativeScrollEdgeGroup(
+          key: const ValueKey('reader-edge-input'),
+          enabled: true,
+          child: Stack(
+            children: [
+              if (!highContrast)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: topHeight,
+                  child: ClipRect(
+                    child: SlideTransition(
+                      position: _topSlide,
+                      child: ProgressiveBlur(
+                        maxSigma: blur,
+                        plateauHeight:
+                            top + widget.topInset + widget.headerExtent,
+                        shadeOpacity: DockLayout.topEdgeShadeOpacity,
                       ),
-                      fromBottom: true,
-                      shadeOpacity: DockLayout.edgeShadeOpacity * strength,
                     ),
                   ),
-              ],
-            ),
+                ),
+              if (widget.blurBottom)
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  height: DockLayout.underlayExtentOf(context),
+                  child: ClipRect(
+                    child: SlideTransition(
+                      position: _bottomSlide,
+                      child: ProgressiveBlur(
+                        maxSigma: blur,
+                        plateauHeight: DockLayout.bottomPaddingOf(
+                          context,
+                          viewPadding: true,
+                        ),
+                        fromBottom: true,
+                        shadeOpacity: DockLayout.edgeShadeOpacity,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
@@ -105,7 +172,12 @@ class ReaderEdgeBlur extends StatelessWidget {
 /// Live glass leaves the viewport without an opacity saveLayer. An opacity
 /// subpass changes the backdrop's origin/contents on its first partial frame.
 /// At zero controls have no paint, hit targets or accessibility focus.
-class ReaderChromeLayer extends StatelessWidget {
+///
+/// Uses composited [SlideTransition] (pure translation when [scaleFrom] == 1)
+/// and joins the enclosing hoisted glass backdrop group so all floating reader
+/// bars share a single Pass-1 frost + Pass-2 backdrop copy with zero per-frame
+/// widget rebuilds.
+class ReaderChromeLayer extends StatefulWidget {
   const ReaderChromeLayer({
     super.key,
     required this.animation,
@@ -116,6 +188,7 @@ class ReaderChromeLayer extends StatelessWidget {
     this.scaleFrom = 1,
     this.clip = true,
     this.maintainSize = false,
+    this.isolateGlass = false,
     this.interactionThreshold = .95,
   }) : assert(interactionThreshold >= 0 && interactionThreshold <= 1);
   final Animation<double> animation;
@@ -126,55 +199,121 @@ class ReaderChromeLayer extends StatelessWidget {
   final double scaleFrom;
   final bool clip;
   final bool maintainSize;
+  final bool isolateGlass;
 
   /// Earliest visible animation value that accepts input in its painted bounds.
   final double interactionThreshold;
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: animation,
-    child: child,
-    builder: (context, child) {
-      final inactive =
-          animation.value == 0 || animation.value < interactionThreshold;
-      final layer = IgnorePointer(
-        ignoring: inactive,
-        child: ExcludeSemantics(
-          excluding: inactive,
-          child: NativeGlassGroup(
-            inherit: false,
-            child: ClipRect(
-              clipBehavior: clip ? Clip.hardEdge : Clip.none,
-              child: FractionalTranslation(
-                translation:
-                    slide *
-                    (1 - curve.transform(animation.value.clamp(0.0, 1.0))),
-                child: Transform.scale(
-                  scale:
-                      scaleFrom +
-                      (1 - scaleFrom) *
-                          curve.transform(animation.value.clamp(0.0, 1.0)),
-                  child: Padding(padding: paintPadding, child: child),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      if (!maintainSize) {
-        return Offstage(offstage: animation.value == 0, child: layer);
-      }
-      // The follow action shares these real dimensions while the capsules
-      // travel. Hidden controls still neither paint, tick nor receive input.
-      return Visibility(
-        visible: animation.value != 0,
-        maintainState: true,
-        maintainAnimation: true,
-        maintainSize: true,
-        child: TickerMode(enabled: animation.value != 0, child: layer),
-      );
-    },
-  );
+  State<ReaderChromeLayer> createState() => _ReaderChromeLayerState();
+}
+
+class _ReaderChromeLayerState extends State<ReaderChromeLayer> {
+  late bool _visible;
+  late bool _inactive;
+  CurvedAnimation? _curved;
+  late Animation<Offset> _slideAnimation;
+  Animation<double>? _scaleAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncFlags();
+    _rebuildTransitions();
+    widget.animation.addListener(_onTick);
+  }
+
+  void _syncFlags() {
+    final v = widget.animation.value;
+    _visible = v != 0;
+    _inactive = v == 0 || v < widget.interactionThreshold;
+  }
+
+  void _rebuildTransitions() {
+    _curved?.dispose();
+    final curved = CurvedAnimation(
+      parent: widget.animation,
+      curve: widget.curve,
+    );
+    _curved = curved;
+    _slideAnimation = Tween<Offset>(
+      begin: widget.slide,
+      end: Offset.zero,
+    ).animate(curved);
+    _scaleAnimation = widget.scaleFrom == 1
+        ? null
+        : Tween<double>(begin: widget.scaleFrom, end: 1).animate(curved);
+  }
+
+  void _onTick() {
+    final v = widget.animation.value;
+    final nextVisible = v != 0;
+    final nextInactive = v == 0 || v < widget.interactionThreshold;
+    if (nextVisible != _visible || nextInactive != _inactive) {
+      setState(() {
+        _visible = nextVisible;
+        _inactive = nextInactive;
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(ReaderChromeLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animation != widget.animation) {
+      oldWidget.animation.removeListener(_onTick);
+      widget.animation.addListener(_onTick);
+    }
+    if (oldWidget.animation != widget.animation ||
+        oldWidget.slide != widget.slide ||
+        oldWidget.curve != widget.curve ||
+        oldWidget.scaleFrom != widget.scaleFrom) {
+      _rebuildTransitions();
+    }
+    _syncFlags();
+  }
+
+  @override
+  void dispose() {
+    widget.animation.removeListener(_onTick);
+    _curved?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget content = widget.paintPadding == EdgeInsets.zero
+        ? widget.child
+        : Padding(padding: widget.paintPadding, child: widget.child);
+    if (_scaleAnimation case final scale?) {
+      content = ScaleTransition(scale: scale, child: content);
+    }
+    if (widget.slide != Offset.zero) {
+      content = SlideTransition(position: _slideAnimation, child: content);
+    }
+    if (widget.clip) {
+      content = ClipRect(child: content);
+    }
+    if (widget.isolateGlass) {
+      content = NativeGlassGroup(inherit: false, child: content);
+    }
+    final layer = IgnorePointer(
+      ignoring: _inactive,
+      child: ExcludeSemantics(excluding: _inactive, child: content),
+    );
+    if (!widget.maintainSize) {
+      return Offstage(offstage: !_visible, child: layer);
+    }
+    // The follow action shares these real dimensions while the capsules
+    // travel. Hidden controls still neither paint, tick nor receive input.
+    return Visibility(
+      visible: _visible,
+      maintainState: true,
+      maintainAnimation: true,
+      maintainSize: true,
+      child: TickerMode(enabled: _visible, child: layer),
+    );
+  }
 }
 
 /// Keeps a hidden chrome leaf's geometry without rebuilding it for source

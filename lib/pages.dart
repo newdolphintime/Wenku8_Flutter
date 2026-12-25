@@ -6460,8 +6460,11 @@ class _ReaderPageState extends State<ReaderPage>
   bool _chapterRevealPending = false;
   int _chapterRevealFirst = 0;
   late final AnimationController _chrome;
+  late final Animation<double> _dockChromeAnimation;
+  late final Animation<double> _progressChromeAnimation;
   final _readerDockKey = GlobalKey();
   bool _chromeTarget = false;
+  bool? _pendingChromeVisibleSave;
   bool _chromeHintQueued = false;
   String? _readerRegion;
   late final Ticker _autoScroll;
@@ -6752,6 +6755,12 @@ class _ReaderPageState extends State<ReaderPage>
       duration: const Duration(milliseconds: 420),
       reverseDuration: NovelMotion.exit,
       value: _chromeTarget ? 1 : 0,
+    )..addStatusListener(_onChromeStatus);
+    _dockChromeAnimation = _chrome.drive(
+      CurveTween(curve: const Interval(0, .90)),
+    );
+    _progressChromeAnimation = _chrome.drive(
+      CurveTween(curve: const Interval(.10, 1)),
     );
     WidgetsBinding.instance.addObserver(this);
     final saved =
@@ -6859,6 +6868,8 @@ class _ReaderPageState extends State<ReaderPage>
     WidgetsBinding.instance.removeObserver(this);
     _scroll.dispose();
     _chapterReveal.dispose();
+    _flushPendingChromeVisibleSave();
+    _chrome.removeStatusListener(_onChromeStatus);
     _chrome.dispose();
     _autoScroll.dispose();
     _autoPageTimer?.cancel();
@@ -7797,21 +7808,41 @@ class _ReaderPageState extends State<ReaderPage>
     _saveWhenIdle();
   }
 
+  void _onChromeStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed ||
+        status == AnimationStatus.dismissed) {
+      _flushPendingChromeVisibleSave();
+    }
+  }
+
+  void _flushPendingChromeVisibleSave() {
+    final pending = _pendingChromeVisibleSave;
+    if (pending == null) return;
+    _pendingChromeVisibleSave = null;
+    unawaited(
+      widget.state.setReaderChromeVisible(pending).catchError((Object _) {
+        if (mounted) _showFeedback('控件显示偏好未保存，请重试');
+      }),
+    );
+  }
+
   void _showChrome(bool visible) {
+    FrameRateSettings.shared.reassert();
     if (visible) {
       _dismissChromeHint?.call();
       _dismissChromeHint = null;
     }
     final changed = _chromeTarget != visible;
     if (changed) {
-      unawaited(
-        widget.state.setReaderChromeVisible(visible).catchError((Object _) {
-          if (mounted) _showFeedback('控件显示偏好未保存，请重试');
-        }),
-      );
+      _pendingChromeVisibleSave = visible;
     }
     _chromeTarget = visible;
     _animateChrome(visible);
+    if (changed &&
+        (_chrome.status == AnimationStatus.completed ||
+            _chrome.status == AnimationStatus.dismissed)) {
+      _flushPendingChromeVisibleSave();
+    }
   }
 
   void _animateChrome(bool visible) {
@@ -9843,11 +9874,11 @@ class _ReaderPageState extends State<ReaderPage>
     onPointerDown: (_) => _contentTapSurface.commitPreview(),
     child: ReaderChromeLayer(
       key: const ValueKey('reader-chrome-handoff'),
-      animation: _chrome.drive(CurveTween(curve: const Interval(0, .90))),
+      animation: _dockChromeAnimation,
       interactionThreshold: 0,
       slide: const Offset(0, -1),
       curve: NovelMotion.settle,
-      scaleFrom: .96,
+      scaleFrom: 1,
       clip: false,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -10221,12 +10252,6 @@ class _ReaderPageState extends State<ReaderPage>
       final dark = _readerPreferences.darkPaper(
         Theme.of(context).brightness == Brightness.dark,
       );
-      final dockAnimation = _chrome.drive(
-        CurveTween(curve: const Interval(0, .90)),
-      );
-      final progressAnimation = _chrome.drive(
-        CurveTween(curve: const Interval(.10, 1)),
-      );
       return ValueListenableBuilder<bool>(
         valueListenable: _followPrompt,
         builder: (context, follow, controls) => ReaderFollowDock(
@@ -10261,19 +10286,19 @@ class _ReaderPageState extends State<ReaderPage>
                     ),
                   ),
                 ReaderChromeLayer(
-                  animation: progressAnimation,
+                  animation: _progressChromeAnimation,
                   interactionThreshold: 0,
                   maintainSize: true,
                   slide: const Offset(0, 1.28),
                   curve: NovelMotion.settle,
-                  scaleFrom: .90,
+                  scaleFrom: 1,
                   clip: false,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth: DockLayout.widthFor(5) - 32,
                     ),
                     child: ReaderChromeValueBuilder(
-                      visibility: progressAnimation,
+                      visibility: _progressChromeAnimation,
                       valueListenable: _chromeSourceProgress,
                       builder: (context, source) {
                         final sourceFraction =
@@ -10334,12 +10359,12 @@ class _ReaderPageState extends State<ReaderPage>
                 ),
                 const SizedBox(height: 10),
                 ReaderChromeLayer(
-                  animation: dockAnimation,
+                  animation: _dockChromeAnimation,
                   interactionThreshold: 0,
                   maintainSize: true,
                   slide: const Offset(0, 1),
                   curve: NovelMotion.settle,
-                  scaleFrom: .96,
+                  scaleFrom: 1,
                   clip: false,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
@@ -10564,71 +10589,74 @@ class _ReaderPageState extends State<ReaderPage>
     // its saved scroll geometry fixed while searching in the drawer.
     resizeToAvoidBottomInset: false,
     body: Atmosphere(
-      shareGlass: true,
+      shareGlass: false,
       archiveBackdrop: false,
-      child: Stack(
-        children: [
-          ReaderScreenBinding(
-            state: widget.state,
-            onPage: _pageBy,
-            readerOverlayOpen: () =>
-                _toolsOpen || _catalogueOpen || _findOpen || _noteOpen,
-          ),
-          Positioned.fill(
-            child: NativeGlassGroup(
-              enabled: false,
-              inherit: false,
-              child: ReaderArticleBoundary(
-                key: const ValueKey('reader-article-boundary'),
-                child: ColoredBox(
-                  color: Theme.of(context).colorScheme.surface,
-                  child: CallbackShortcuts(
-                    bindings: {
-                      const SingleActivator(LogicalKeyboardKey.pageDown): () =>
-                          _pageBy(1),
-                      const SingleActivator(LogicalKeyboardKey.space): () =>
-                          _pageBy(1),
-                      const SingleActivator(LogicalKeyboardKey.pageUp): () =>
-                          _pageBy(-1),
-                      const SingleActivator(LogicalKeyboardKey.home): () =>
-                          _seekProgress(0),
-                      const SingleActivator(LogicalKeyboardKey.end): () =>
-                          _seekProgress(1),
-                      const SingleActivator(
-                        LogicalKeyboardKey.keyF,
-                        control: true,
-                      ): _findInChapter,
-                      const SingleActivator(
-                        LogicalKeyboardKey.keyF,
-                        meta: true,
-                      ): _findInChapter,
-                    },
-                    child: Focus(
-                      autofocus: true,
-                      child: Semantics(
-                        customSemanticsActions: {
-                          const CustomSemanticsAction(label: '切换阅读控件'):
-                              _toggleChrome,
-                        },
-                        child: ReaderSelection(
-                          controller: _selection,
-                          vertical: _readerMode == ReaderMode.vertical,
-                          onBookmark: _saveQuote,
-                          onDictionary: _lookupQuote,
-                          onIllustrations: _volumeIllustrations,
-                          onSelect: () {
-                            _stopAutoScroll();
-                            _suspendListeningFollow();
+      child: lgw.GlassBackdropGroup.hoisted(
+        backdrop: Stack(
+          fit: StackFit.expand,
+          children: [
+            ReaderScreenBinding(
+              state: widget.state,
+              onPage: _pageBy,
+              readerOverlayOpen: () =>
+                  _toolsOpen || _catalogueOpen || _findOpen || _noteOpen,
+            ),
+            Positioned.fill(
+              child: NativeGlassGroup(
+                enabled: false,
+                inherit: false,
+                child: ReaderArticleBoundary(
+                  key: const ValueKey('reader-article-boundary'),
+                  child: ColoredBox(
+                    color: Theme.of(context).colorScheme.surface,
+                    child: CallbackShortcuts(
+                      bindings: {
+                        const SingleActivator(LogicalKeyboardKey.pageDown):
+                            () => _pageBy(1),
+                        const SingleActivator(LogicalKeyboardKey.space): () =>
+                            _pageBy(1),
+                        const SingleActivator(LogicalKeyboardKey.pageUp): () =>
+                            _pageBy(-1),
+                        const SingleActivator(LogicalKeyboardKey.home): () =>
+                            _seekProgress(0),
+                        const SingleActivator(LogicalKeyboardKey.end): () =>
+                            _seekProgress(1),
+                        const SingleActivator(
+                          LogicalKeyboardKey.keyF,
+                          control: true,
+                        ): _findInChapter,
+                        const SingleActivator(
+                          LogicalKeyboardKey.keyF,
+                          meta: true,
+                        ): _findInChapter,
+                      },
+                      child: Focus(
+                        autofocus: true,
+                        child: Semantics(
+                          customSemanticsActions: {
+                            const CustomSemanticsAction(label: '切换阅读控件'):
+                                _toggleChrome,
                           },
-                          child: ReaderTouchSurface(
-                            canRecord: () =>
-                                _activityEligible && !_selection.value,
-                            child: ReaderTapSurface(
-                              key: const ValueKey('reader-content-tap'),
-                              controller: _contentTapSurface,
-                              onTapUp: _contentTap,
-                              onPreview: _previewContentTap,
-                              child: _article(context, chapter, appDark),
+                          child: ReaderSelection(
+                            controller: _selection,
+                            vertical: _readerMode == ReaderMode.vertical,
+                            onBookmark: _saveQuote,
+                            onDictionary: _lookupQuote,
+                            onIllustrations: _volumeIllustrations,
+                            onSelect: () {
+                              _stopAutoScroll();
+                              _suspendListeningFollow();
+                            },
+                            child: ReaderTouchSurface(
+                              canRecord: () =>
+                                  _activityEligible && !_selection.value,
+                              child: ReaderTapSurface(
+                                key: const ValueKey('reader-content-tap'),
+                                controller: _contentTapSurface,
+                                onTapUp: _contentTap,
+                                onPreview: _previewContentTap,
+                                child: _article(context, chapter, appDark),
+                              ),
                             ),
                           ),
                         ),
@@ -10638,12 +10666,9 @@ class _ReaderPageState extends State<ReaderPage>
                 ),
               ),
             ),
-          ),
-          Positioned.fill(
-            child: ReaderChromeLayer(
-              key: const ValueKey('reader-chrome-edge-blur'),
-              animation: _chrome,
+            Positioned.fill(
               child: ReaderEdgeBlur(
+                key: const ValueKey('reader-chrome-edge-blur'),
                 animation: _chrome,
                 topInset:
                     _readerHeaderTop(context) -
@@ -10653,47 +10678,56 @@ class _ReaderPageState extends State<ReaderPage>
                 blurBottom: true,
               ),
             ),
+            if (LocalPlatform.readerAppearance)
+              Positioned(
+                left: 0,
+                width: 20,
+                top: MediaQuery.paddingOf(context).top + 80,
+                bottom: MediaQuery.paddingOf(context).bottom + 116,
+                child: ReaderBrightnessGesture(
+                  state: widget.state,
+                  onChanged: _applyReaderPreferences,
+                  onExitSwipe: LocalPlatform.ios ? _requestExit : null,
+                ),
+              ),
+            _readerScrollInformation(chapter),
+            _readerScrollInformation(chapter, footer: true),
+          ],
+        ),
+        overlay: Positioned.fill(
+          child: Stack(
+            children: [
+              Positioned(top: 0, left: 0, right: 0, child: _readerHeader(context)),
+              if (_canHandoff(context))
+                Positioned(
+                  top:
+                      _readerHeaderTop(context) +
+                      _readerHeaderExtent(context) +
+                      2,
+                  left: 0,
+                  right: 0,
+                  child: _readerHandoff(context),
+                ),
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    MediaQuery.paddingOf(context).left,
+                    0,
+                    MediaQuery.paddingOf(context).right,
+                    readerDockBottomPadding(context) -
+                        (LocalPlatform.ios ? readerDockPaintPadding.bottom : 0),
+                  ),
+                  child: Padding(
+                    key: const ValueKey('reader-chrome-dock'),
+                    padding: readerDockPaintPadding,
+                    child: _readerBottomControls(context),
+                  ),
+                ),
+              ),
+            ],
           ),
-          if (LocalPlatform.readerAppearance)
-            Positioned(
-              left: 0,
-              width: 20,
-              top: MediaQuery.paddingOf(context).top + 80,
-              bottom: MediaQuery.paddingOf(context).bottom + 116,
-              child: ReaderBrightnessGesture(
-                state: widget.state,
-                onChanged: _applyReaderPreferences,
-                onExitSwipe: LocalPlatform.ios ? _requestExit : null,
-              ),
-            ),
-          _readerScrollInformation(chapter),
-          _readerScrollInformation(chapter, footer: true),
-          Positioned(top: 0, left: 0, right: 0, child: _readerHeader(context)),
-          if (_canHandoff(context))
-            Positioned(
-              top: _readerHeaderTop(context) + _readerHeaderExtent(context) + 2,
-              left: 0,
-              right: 0,
-              child: _readerHandoff(context),
-            ),
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                MediaQuery.paddingOf(context).left,
-                0,
-                MediaQuery.paddingOf(context).right,
-                readerDockBottomPadding(context) -
-                    (LocalPlatform.ios ? readerDockPaintPadding.bottom : 0),
-              ),
-              child: Padding(
-                key: const ValueKey('reader-chrome-dock'),
-                padding: readerDockPaintPadding,
-                child: _readerBottomControls(context),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     ),
   );
